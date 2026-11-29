@@ -120,6 +120,9 @@ export component PlayerPage inherits Rectangle {
     callback skip();
     callback rate-click();
     callback screenshot();
+    // Subtitle size, without opening the Enhance panel (the video stays put).
+    callback sub-smaller();
+    callback sub-bigger();
     callback upnext-play();
     callback upnext-cancel();
     // Seek previews: the time under the mouse over the seek bar (seconds,
@@ -397,6 +400,18 @@ export component PlayerPage inherits Rectangle {
                         on: subs-on;
                         clicked => {
                             root.tracks();
+                        }
+                    }
+                    IconBtn {
+                        icon: Icons.text-smaller;
+                        clicked => {
+                            root.sub-smaller();
+                        }
+                    }
+                    IconBtn {
+                        icon: Icons.text-larger;
+                        clicked => {
+                            root.sub-bigger();
                         }
                     }
                     TrackBtn {

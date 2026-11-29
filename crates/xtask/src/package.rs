@@ -5,6 +5,7 @@
 //!   C:\anime-build\dist\VRV REBORN MP\           the portable app folder
 //!   C:\anime-build\dist\VRV-REBORN-MP-Setup.exe  with --installer
 //!
+//! --version V: the installer's version (default: today's date, yyyy.mm.dd).
 //! --public: the build to share (C:\anime-build\dist\public\...). It carries no
 //! NVIDIA files: NVIDIA licenses them separately, and the app's Settings →
 //! NVIDIA features downloads them from NVIDIA. runtime_local\ is still created
@@ -163,8 +164,13 @@ pub fn run(args: &Args) -> Result {
             .map(PathBuf::from)
             .find(|p| p.is_file())
             .ok_or("Inno Setup 6 (ISCC.exe) not found")?;
+        let mut iscc_cmd = Command::new(iscc);
+        // --version 2026.11.29.2: a second release on the same day still upgrades the first.
+        if let Some(v) = args.value("version") {
+            iscc_cmd.arg(format!("/DAppVersion={v}"));
+        }
         run_cmd(
-            Command::new(iscc)
+            iscc_cmd
                 .arg("/Q")
                 .arg(format!("/DStage={}", stage.display()))
                 .arg(format!("/DOutDir={}", out.display()))

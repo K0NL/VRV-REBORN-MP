@@ -286,6 +286,7 @@ export component Drawer inherits Rectangle {
     in-out property <string> open-ep;
     in-out property <length> scroll <=> body.content-y;
     callback tab-clicked(string);
+    callback close();
     callback set-bool(string, bool);
     callback set-str(string, string);
     callback set-index(string, int);
@@ -309,8 +310,8 @@ export component Drawer inherits Rectangle {
         // tabs
         VerticalLayout {
             HorizontalLayout {
-                padding: 12px;
-                spacing: 4px;
+                padding: 10px;
+                spacing: 3px;
                 for t in [{ value: "episodes", label: "Episodes" }, { value: "picture", label: "Picture" }, { value: "motion", label: "Motion" }, { value: "audio", label: "Audio & subs" }]: Rectangle {
                     horizontal-stretch: 1;
                     preferred-width: 1px;
@@ -326,6 +327,25 @@ export component Drawer inherits Rectangle {
                         mouse-cursor: pointer;
                         clicked => {
                             root.tab-clicked(t.value);
+                        }
+                    }
+                }
+                // Close the panel (fullscreen hides the top bar's Enhance button).
+                Rectangle {
+                    width: 30px;
+                    height: 34px;
+                    border-radius: 9px;
+                    background: close-ta.has-hover ? Theme.panel-2 : transparent;
+                    Icon {
+                        d: Icons.close;
+                        width: 16px;
+                        height: 16px;
+                        color: close-ta.has-hover ? Theme.text : Theme.muted;
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.close();
                         }
                     }
                 }

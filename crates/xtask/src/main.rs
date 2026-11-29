@@ -68,7 +68,7 @@ fn main() {
         std::process::exit(2);
     }
     let task = raw.remove(0);
-    let args = Args::parse(raw, &["root", "targets", "rtx-sdk-zip", "vfx-wheel", "out", "preset"]);
+    let args = Args::parse(raw, &["root", "targets", "rtx-sdk-zip", "vfx-wheel", "out", "preset", "version"]);
     let result = match task.as_str() {
         "deps" => deps::run(&args),
         "engine" => engine::run(&args),

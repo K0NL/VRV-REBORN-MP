@@ -103,7 +103,12 @@ Keyboard
   N             next episode          S             skip opening / ending
   P             screenshot            [ and ]       slower / faster
   Backspace     normal speed          1-5           presets
+  - and =       smaller / bigger subtitles (also the A- / A+ buttons next
+                to the subtitle button; 10% a step)
   Enter / Esc   on the "Up next" card: play now / cancel
+
+To close the Enhance panel (also in fullscreen): click the X at its top
+right, click the picture, or press Esc.
 
 
 Troubleshooting

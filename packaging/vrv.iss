@@ -13,7 +13,10 @@
 #endif
 #define AppName "VRV (REBORN MP)"
 #define AppExe "vrv-reborn.exe"
-#define AppVersion GetDateTimeString('yyyy.mm.dd', '', '')
+; xtask passes /DAppVersion=... (cargo xtask package --version X); else today's date.
+#ifndef AppVersion
+  #define AppVersion GetDateTimeString('yyyy.mm.dd', '', '')
+#endif
 
 [Setup]
 AppId={{6F3B2C1A-9D4E-4B7A-8C21-5E0F1A2B3C4D}

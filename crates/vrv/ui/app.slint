@@ -185,6 +185,9 @@ export component MainWindow inherits Window {
     callback skip();
     callback rate-click();
     callback screenshot();
+    callback sub-smaller();
+    callback sub-bigger();
+    callback drawer-close();
     callback upnext-play();
     callback upnext-cancel();
     callback seek-hover(float, length, length);
@@ -527,6 +530,12 @@ export component MainWindow inherits Window {
             screenshot => {
                 root.screenshot();
             }
+            sub-smaller => {
+                root.sub-smaller();
+            }
+            sub-bigger => {
+                root.sub-bigger();
+            }
             upnext-play => {
                 root.upnext-play();
             }
@@ -573,6 +582,9 @@ export component MainWindow inherits Window {
                 scroll <=> root.drawer-scroll;
                 tab-clicked(t) => {
                     root.drawer-tab-clicked(t);
+                }
+                close => {
+                    root.drawer-close();
                 }
                 set-bool(id, v) => {
                     root.set-bool(id, v);

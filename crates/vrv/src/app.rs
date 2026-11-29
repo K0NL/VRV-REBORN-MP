@@ -42,7 +42,15 @@ pub fn with_app(f: impl FnOnce(&mut App) + 'static) {
 
 pub fn on_video_event(e: VideoEvent) {
     with_app(move |a| match e {
-        VideoEvent::Click => a.toggle_pause(),
+        // With the Enhance panel open, a click on the picture closes it
+        // (fullscreen hides the top bar's Enhance button); otherwise it pauses.
+        VideoEvent::Click => {
+            if a.drawer_open {
+                a.set_drawer(false);
+            } else {
+                a.toggle_pause();
+            }
+        }
         VideoEvent::DoubleClick => a.toggle_fullscreen(None),
         VideoEvent::MouseMove => a.peek_controls(),
     });
@@ -609,6 +617,9 @@ fn wire(ui: &MainWindow) {
     ui.on_skip(|| with_app(|a| a.skip()));
     ui.on_rate_click(|| with_app(|a| a.cycle_rate()));
     ui.on_screenshot(|| with_app(|a| a.screenshot()));
+    ui.on_sub_smaller(|| with_app(|a| a.sub_size_step(-1)));
+    ui.on_sub_bigger(|| with_app(|a| a.sub_size_step(1)));
+    ui.on_drawer_close(|| with_app(|a| a.set_drawer(false)));
     ui.on_upnext_play(|| with_app(|a| a.upnext_play()));
     ui.on_upnext_cancel(|| with_app(|a| a.upnext_cancel()));
     ui.on_seek_hover(|t, x, y| with_app(move |a| a.seek_hover(t as f64, x, y)));
@@ -865,6 +876,10 @@ impl App {
                             if let Some(r) = std::env::var("VRV_TEST_RATE").ok().and_then(|v| v.parse::<f64>().ok()) {
                                 a.set_rate(r);
                             }
+                            // VRV_TEST_SUBSIZE=<steps>: as the A-/A+ buttons, 10% a step.
+                            if let Some(n) = std::env::var("VRV_TEST_SUBSIZE").ok().and_then(|v| v.parse::<i32>().ok()) {
+                                a.sub_size_step(n);
+                            }
                             // VRV_TEST_HOVER=<0..1>: a seek-bar preview there, 3 s later.
                             if let Some(f) = std::env::var("VRV_TEST_HOVER").ok().and_then(|v| v.parse::<f64>().ok()) {
                                 Timer::single_shot(Duration::from_secs(3), move || with_app(move |a| a.test_hover(f)));
@@ -895,6 +910,10 @@ impl App {
                     };
                     self.render_drawer();
                     self.set_drawer(true);
+                    // VRV_TEST_FULLSCREEN=1: the same, in fullscreen.
+                    if std::env::var_os("VRV_TEST_FULLSCREEN").is_some() {
+                        Timer::single_shot(Duration::from_secs(2), || with_app(|a| a.toggle_fullscreen(Some(true))));
+                    }
                     // VRV_TEST_SCROLL=<px>: scroll the drawer to a group further down.
                     if let Some(px) = std::env::var("VRV_TEST_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
                         Timer::single_shot(Duration::from_millis(400), move || {
@@ -2395,6 +2414,14 @@ impl App {
     }
 
     /// Subtitle look (saved for every file).
+    /// Subtitle size in 10% steps (40%-300%), from the player bar or - / = keys.
+    fn sub_size_step(&mut self, steps: i32) {
+        let now = (self.store.subtitles.scale * 10.0).round() as i32;
+        let next = (now + steps).clamp(4, 30);
+        self.sub_view(Some(next as f64 / 10.0), None, None);
+        self.toast(&format!("Subtitles {}%", next * 10));
+    }
+
     fn sub_view(&mut self, scale: Option<f64>, background: Option<bool>, language: Option<String>) {
         {
             let p = &mut self.store.subtitles;
@@ -2561,6 +2588,10 @@ impl App {
             self.skip();
         } else if lower == "p" {
             self.screenshot();
+        } else if text == "-" {
+            self.sub_size_step(-1);
+        } else if text == "=" || text == "+" {
+            self.sub_size_step(1);
         } else if text == "]" {
             self.step_rate(1);
         } else if text == "[" {

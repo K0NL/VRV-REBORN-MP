@@ -65,6 +65,7 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
   - **Methods:** NVIDIA VFG (2X–8X, quality tiers), DLSS Frame Generation with optical flow (2X–6X), Intel XeSS FG and AMD FSR FG.
   - **Timing tools:** adaptive multiplier, frame-pacing repair, duplicate-frame removal, motion refinement, subtitle hold.
 - **Presets** for one-click looks (keys 1–5), and a **live view** of the processing chain, the source and screen, and frame rate and pacing.
+- **Closing the Enhance panel:** its ✕ button, a click on the picture, or `Esc`. All three work in fullscreen.
 - **G-SYNC / variable refresh switch**, including NVIDIA's "G-SYNC in a window" driver-profile step (with backup and restore).
 
 ### Player features modelled on mpv
@@ -77,7 +78,7 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
   - Full ASS/SSA styling through libass, plus SRT, VTT and image subtitles.
   - Subtitle files next to the video, or in a `Subs` folder, load automatically.
   - **Two tracks at once:** your main track at the bottom and a second one at the top. Japanese is the default second track, and new episodes remember your choice.
-  - Size, background, delay and preferred language.
+  - Size straight from the player bar (**A− / A+**, or the `-` and `=` keys), so the video doesn't move while you adjust it. Subtitles stay centred at any size. Background, delay and preferred language are in the Enhance panel.
   - "Signs & Songs" tracks are skipped when VRV picks the default track.
 - **Audio:**
   - Output device (Windows default, or a specific device) and stereo downmix.
