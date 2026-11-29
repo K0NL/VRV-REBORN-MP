@@ -1,0 +1,305 @@
+<p align="center"><img src="ui/brand/icon-256.png" width="96" alt="VRV (REBORN MP) icon"></p>
+
+<h1 align="center">VRV (REBORN MP)</h1>
+
+<p align="center">
+A local anime and TV player for Windows that runs every episode through NVIDIA RTX upscaling,<br>
+RTX Video HDR and AI frame generation, using <a href="https://github.com/Likely7/Veyra-NRVideo">Veyra</a>'s video engine.
+</p>
+
+<p align="center">
+<b>Built for NVIDIA GeForce RTX.</b> Frame generation needs an RTX 40 or 50 card;<br>
+DLSS multi-frame generation (3X–6X, the "DLSS FG 4X" preset) needs an RTX 50 card.
+</p>
+
+<p align="center">
+<a href="../../releases/latest"><b>Download the installer</b></a> ·
+<a href="SETUP.txt">How to set it up</a> ·
+<a href="#what-has-been-tested">What's been tested</a> ·
+<a href="CREDITS.md">Credits</a>
+</p>
+
+![Call of the Night playing with English subtitles at the bottom and Japanese at the top, upscaled to 4K with NVIDIA VFG 5X frame generation (120 fps from 24)](docs/screenshots/01-player-dual-subs.jpg)
+
+> **Unofficial personal project.** Not affiliated with Crunchyroll (whose old streaming service was also called VRV), NVIDIA, or the Veyra authors. VRV plays video files you already have; it doesn't stream anything.
+
+---
+
+## Contents
+- [What it does](#what-it-does)
+- [Screenshots](#screenshots)
+- [What you need](#what-you-need)
+- [Which features need which RTX card](#which-features-need-which-rtx-card)
+- [Install](#install)
+- [What has been tested](#what-has-been-tested)
+- [Why NVIDIA's files aren't in the download](#why-nvidias-files-arent-in-the-download)
+- [Build from source](#build-from-source)
+- [Project layout](#project-layout)
+- [Credits and licence](#credits-and-licence)
+
+---
+
+## What it does
+
+### A library that looks like a streaming app, for your own files
+- **Folders become shows.** Add a folder (`E:\Anime`, for example) and each folder of episodes becomes a show. Seasons sort in order (S01, S02…), and loose files are grouped by name.
+- **Show info from AniList and Kitsu:** cover, banner, title (English and Japanese), synopsis, genres, score and year. For each episode: synopsis, Japanese title, air date and length. VRV only sends show names to AniList and AniList ids to Kitsu, and keeps the images on your PC. A wrong match is one click away from **Fix match**.
+- **Continue watching:**
+  - VRV remembers where you stopped in every episode.
+  - Episodes show watched progress, and you can mark them watched yourself.
+  - Enhancement settings can be saved per show.
+
+### Veyra's enhancement chain on every episode
+VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engine (DirectX 12) and lays out its features in a player made for watching:
+- **Upscaling:**
+  - **RTX Video Super Resolution**: Standard, High bitrate and Streaming families, Low to Ultra tiers, Smart SR.
+  - **Others:** DLSS Super Resolution, NVIDIA NIS and AMD FSR.
+  - **Double SR:** upscale, shrink, upscale again.
+  - **Output size:** 2K up to 8K.
+- **Picture:**
+  - video denoise (luma/chroma)
+  - **debanding** (Low/Medium/High), new in VRV
+  - anti-aliasing (FXAA, SMAA with optional temporal, MLAA, DLAA)
+  - **RTX Video HDR** (SDR to HDR on a Windows HDR screen)
+- **Frame generation:**
+  - **Methods:** NVIDIA VFG (2X–8X, quality tiers), DLSS Frame Generation with optical flow (2X–6X), Intel XeSS FG and AMD FSR FG.
+  - **Timing tools:** adaptive multiplier, frame-pacing repair, duplicate-frame removal, motion refinement, subtitle hold.
+- **Presets** for one-click looks (keys 1–5), and a **live view** of the processing chain, the source and screen, and frame rate and pacing.
+- **G-SYNC / variable refresh switch**, including NVIDIA's "G-SYNC in a window" driver-profile step (with backup and restore).
+
+### Player features modelled on mpv
+- **Chapters** are marked on the seek bar. **Skip opening / ending** (`S`) works from chapters, by name or by length and position.
+- **Up next:** at the end of an episode, an 8-second countdown plays the next one (with read-ahead so it starts fast). `Enter` plays it now, `Esc` cancels.
+- **Seek-bar previews:** hover the bar and a frame from that point appears above it.
+- **Playback speed** 0.5×–2.0× with the pitch kept (`[` `]`, `Backspace` resets).
+- **Screenshots** (`P`) of the processed frame, as PNG, to `Pictures\VRV Screenshots`.
+- **Subtitles:**
+  - Full ASS/SSA styling through libass, plus SRT, VTT and image subtitles.
+  - Subtitle files next to the video, or in a `Subs` folder, load automatically.
+  - **Two tracks at once:** your main track at the bottom and a second one at the top. Japanese is the default second track, and new episodes remember your choice.
+  - Size, background, delay and preferred language.
+  - "Signs & Songs" tracks are skipped when VRV picks the default track.
+- **Audio:**
+  - Output device (Windows default, or a specific device) and stereo downmix.
+  - Volume up to 200%.
+  - **Levelling / Night mode:** a compressor that brings dialogue up and explosions down.
+  - Automatic or manual audio sync.
+
+### NVIDIA setup inside the app
+NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in-the-download)). **Settings → NVIDIA features → Set up NVIDIA features** fetches them:
+- **DLSS** and **Video Effects** download straight from NVIDIA.
+- **RTX Video SDK:** NVIDIA asks for a free NVIDIA Developer sign-in, so VRV opens that page in your browser. It then installs the zip from your Downloads folder as soon as it arrives.
+- **Checked before use:** every file must carry NVIDIA's signature and match the exact version VRV was tested with.
+
+---
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Home page with Continue watching and the show grid](docs/screenshots/03-home.jpg) | ![Library page with folders and every show](docs/screenshots/04-library.jpg) |
+| **Home**: continue watching and your shows | **Library**: folders and every show |
+| ![Show page for Call of the Night with banner, cover, synopsis and episode list](docs/screenshots/05-show-page.jpg) | ![The Enhance drawer, Picture tab, during playback](docs/screenshots/02-enhance-drawer.jpg) |
+| **Show page**: info from AniList, episodes | **Enhance → Picture**: upscaling, double SR, denoise… |
+| ![Settings page with every engine feature green and all NVIDIA components installed](docs/screenshots/08-settings.jpg) | ![NVIDIA features panel while setting up](docs/screenshots/06-nvidia-setup.jpg) |
+| **Settings**: everything detected after the NVIDIA setup | **NVIDIA features**: setting up (browser open for the SDK) |
+
+**Seek-bar preview:** hover the bar and see the frame at that point.
+
+![The seek bar with a preview frame shown above it](docs/screenshots/07-seek-preview.jpg)
+
+---
+
+## What you need
+
+- **Windows 10 or 11, 64-bit** (tested on Windows 11).
+- **An NVIDIA GeForce RTX graphics card** and a current driver. VRV is built and tested on an **RTX 5070**.
+- **Windows HDR** turned on, if you want RTX Video HDR.
+- About **1 GB** free: the app is about 55 MB. NVIDIA's components take about 410 MB once installed (about 590 MB downloaded once).
+
+## Which features need which RTX card
+
+| Feature | RTX 20 | RTX 30 | RTX 40 | RTX 50 |
+|---|:---:|:---:|:---:|:---:|
+| RTX Video Super Resolution (all families), Smart SR | ✅ | ✅ | ✅ | ✅ |
+| RTX Video HDR | ✅ | ✅ | ✅ | ✅ |
+| DLSS Super Resolution, DLAA | ✅ | ✅ | ✅ | ✅ |
+| **NVIDIA VFG** frame generation (2X–8X) | — | — | ✅ | ✅ |
+| **DLSS Frame Generation** | — | — | 2X | **2X–6X** |
+| VRV's own effects (NIS, FSR, denoise, debanding, FXAA/SMAA/MLAA, levelling, subtitles…) | ✅ | ✅ | ✅ | ✅ |
+
+Sources:
+- RTX Video SDK: "GeForce RTX 20 series or newer" ([NVIDIA](https://developer.nvidia.com/rtx-video-sdk/getting-started)).
+- NVIDIA Video Effects: GPUs with Tensor Cores, Turing and later (NVIDIA's `nvidia-vfx` package).
+- NVIDIA VFG: Veyra only enables it on Ada and Blackwell (RTX 40/50) GPUs.
+- DLSS multi-frame generation (3X and up): RTX 50 only (NVIDIA). On other cards Veyra caps the multiplier at what the driver reports, and VRV tells you so.
+
+On cards other than the RTX 5070 these are NVIDIA's and Veyra's requirements, not something tested here (see [below](#what-has-been-tested)).
+
+### The presets
+
+| Key | Preset | What it does | Card |
+|:---:|---|---|---|
+| 1 | **Off** | The original picture | Any |
+| 2 | **Veyra parity** | RTX Video SR (High bitrate, Ultra) to 4K, down to 1440p and NIS back to 4K, denoise, RTX Video HDR, **NVIDIA VFG 4X** | RTX 40 / 50 |
+| 3 | **Anime 144** | RTX Video SR (High bitrate, Ultra) to 4K, **NVIDIA VFG 6X** (24 fps → 144 fps) | RTX 40 / 50 |
+| 4 | **Crisp** | RTX Video SR (High bitrate, Ultra) to 4K, light denoise, no frame generation | Any RTX |
+| 5 | **DLSS FG 4X** | RTX Video SR (Standard, needs the RTX Video SDK), **DLSS Frame Generation 4X** with optical flow | **RTX 50 only** |
+
+Anything can be changed in the **Enhance** panel (`E`). A preset is a starting point.
+
+---
+
+## Install
+
+1. Download **`VRV-REBORN-MP-Setup.exe`** from [Releases](../../releases/latest) and run it. It installs for your account only (no admin rights). The installer isn't code-signed, so SmartScreen may ask: **More info → Run anyway**.
+2. Open **Settings → NVIDIA features → Set up NVIDIA features**:
+   - **DLSS** (110 MB) and **NVIDIA Video Effects** (416 MB) download straight from NVIDIA.
+   - **RTX Video SDK** (61 MB): your browser opens **<https://developer.nvidia.com/rtx-video-sdk/getting-started>**. NVIDIA asks you to **sign in or create a free NVIDIA Developer account** before the download starts. Press **Download**, and VRV installs the zip from your Downloads folder by itself. If you saved it elsewhere, use **Add SDK zip…**.
+3. Click **Restart VRV now**. The cards under **Video engine** turn green.
+4. **Add folder** → pick your anime folder → open a show → Play.
+
+The RTX Video SDK is optional: without it you still get DLSS, NVIDIA VFG and RTX Video SR High bitrate/Streaming. It adds RTX Video HDR, the Standard SR tiers and Smart SR.
+
+The full step-by-step guide, keyboard shortcuts and troubleshooting are in **[SETUP.txt](SETUP.txt)**, which is also installed next to the app.
+
+---
+
+## What has been tested
+
+**Test PC:**
+- NVIDIA GeForce **RTX 5070** (12 GB)
+- Windows 11 Pro
+- a 2560×1440 160 Hz HDR monitor and a 1920×1080 240 Hz monitor
+
+Results come from the engine's own logs, measurements in test runs, and use by hand.
+
+| Area | Result | How it was checked |
+|---|---|---|
+| **NVIDIA VFG frame generation** | ✅ Works at 2X, 3X, 4X, 5X, 6X and 8X | Engine logs from real use. At 3840×2160, 5X from 23.976 fps: 120 fps out, 1% low about 103–107 |
+| VFG quality at 4K | ✅ Medium: 2X–5X without overload · ⚠️ High overloads at 4X (falls back to 2X) | Measured on 24 fps anime; the presets use Medium |
+| **DLSS Frame Generation** | ✅ Works at 4X | Checked by hand (the DLSS FG 4X preset) |
+| RTX Video SR High bitrate → NIS (double SR) to 4K | ✅ Works | Log: `firstRuntime=video-effects secondRuntime=nis` |
+| RTX Video HDR | ✅ Works with Windows HDR on | Checked by hand after the NGX setup fix |
+| Anti-aliasing | ✅ Works | Log: `[anti-alias] SMAA high` |
+| **Debanding** | ✅ Works | Same paused frame (dark gradient) with it off and on: average change 0.5/255, brightness unchanged, flat banding steps 34% → 20% |
+| **Levelling / Night mode** | ✅ Runs; not yet judged by ear | Tested offline: Night lifts quiet speech about 13 dB and lowers loud scenes about 7 dB, leaves hiss alone, never passes full scale. In the app: no audio underruns |
+| Chapters, Skip opening, Up next | ✅ Works | Skip plus the 8 s countdown auto-played the next episode |
+| Playback speed | ✅ Works, pitch kept | Engine log `playbackSpeed=1.501` |
+| Screenshots | ✅ Works | PNG saved |
+| Subtitle files auto-load | ✅ Works | The right episode's `.srt` loaded and the next episode's was left out |
+| **Two subtitle tracks** | ✅ Works | Call of the Night S2: English (libass) at the bottom, Japanese at the top |
+| Default subtitle pick | ✅ Skips "Signs & Songs" | Picks "Full Subtitles"/"Dialogue" tracks, which most releases list second |
+| **Seek-bar previews** | ✅ Works | Checked by hand. First picture in about 60 ms; the preview decoder (about 80 MB) closes 15 s after the last hover |
+| **In-app NVIDIA setup** | ✅ Works | Twice, end to end, on the public build with no NVIDIA files: DLSS downloaded from NVIDIA's GitHub, Video Effects and the SDK zip installed, then after **Restart** VFG 5X and RTX Video SR ran |
+| Audio output devices | ✅ Works | All outputs listed, Windows default selected |
+| Installer | ✅ Works | Per-user install, no admin rights |
+| App memory | ✅ About 160–185 MB idle | One process (the interface is native, not a web view) |
+| G-SYNC switch | ⚠️ Partly | NVIDIA profile read and backed up. The test monitors didn't offer VRV a variable-refresh mode, so the switch wasn't seen working |
+
+### Not tested yet
+- **Any GPU other than the RTX 5070** (RTX 20 / 30 / 40, laptops). The card table above is NVIDIA's and Veyra's requirements.
+- DLSS Frame Generation at 2X, 3X, 5X and 6X (4X was checked), DLSS Super Resolution, DLAA, and the Standard RTX Video SR tiers.
+- Intel XeSS and AMD FSR frame generation.
+- HDR10 / Dolby Vision source files with debanding on.
+- Night mode by ear, and Windows 10.
+- Installing "for all users" (into Program Files). The in-app NVIDIA setup needs to write next to the app, so it asks you to reinstall per user.
+
+Found a problem? Please open an issue with your GPU, what you did, and `%APPDATA%\VRV-REBORN\logs\engine.log`.
+
+---
+
+## Why NVIDIA's files aren't in the download
+
+NVIDIA's licences let apps include their runtime files (that's how games ship DLSS), but with conditions, and two of them clash with a public GPL-3.0 project like this one:
+- The **NVIDIA RTX SDKs License** (DLSS and the RTX Video SDK) forbids using the SDK in any way that makes it subject to an open-source licence. VRV is GPL-3.0 because Veyra is.
+- The **NVIDIA AI product terms** (Video Effects / `nvidia-vfx`) also restrict distributing it through public software repositories.
+
+So the public download carries none of NVIDIA's files, and the app fetches them from NVIDIA on your PC instead:
+- DLSS comes from [NVIDIA's own GitHub](https://github.com/NVIDIA/DLSS).
+- Video Effects comes from NVIDIA's package server.
+- The RTX Video SDK comes from [developer.nvidia.com](https://developer.nvidia.com/rtx-video-sdk/getting-started), where NVIDIA asks for a free sign-in.
+
+The files and their licence texts end up in `runtime_local\` next to the app, and uninstalling removes them.
+
+---
+
+## Build from source
+
+You only need this to change the app; the installer above is the normal way to get it.
+
+**Requirements:**
+- Windows 10/11 x64
+- [Visual Studio 2022 or newer](https://visualstudio.microsoft.com/) with *Desktop development with C++* (MSVC, Windows SDK, CMake and Ninja)
+- [Git](https://git-scm.com/) and [PowerShell 7](https://github.com/PowerShell/PowerShell)
+- [Rust](https://rustup.rs/) stable (2024 edition)
+- [Inno Setup 6](https://jrsoftware.org/isinfo.php), for the installer
+- About 20 GB free (vcpkg builds FFmpeg)
+
+Everything native lives in `C:\anime-build` (outside OneDrive and paths with spaces; `--root` changes it). The `cargo xtask` commands drive git, vcpkg, CMake and MSVC for you.
+
+```powershell
+# 1. This repo
+git clone https://github.com/K0NL/VRV-REBORN-MP
+cd VRV-REBORN-MP
+
+# 2. Veyra at the pinned commit, with VRV's patch (see veyra-patch/README.md)
+git clone https://github.com/Likely7/Veyra-NRVideo C:\anime-build\veyra
+git -C C:\anime-build\veyra checkout 52481824
+git -C C:\anime-build\veyra apply veyra-patch\vrv-veyra.patch
+
+# 3. The SDK headers Veyra's CMake expects (pinned commits; Veyra's own CI script)
+pwsh C:\anime-build\veyra\scripts\ci\fetch-sdks.ps1 -VeyraRoot C:\anime-build\veyra -WorkRoot C:\anime-build\sdk-src -ManifestOut C:\anime-build\sdk-manifest.json
+
+# 4. FFmpeg, dav1d and libass (vcpkg) and libdovi, built like Veyra's CI
+cargo xtask deps
+
+# 5. Veyra's engine, VRV's C bridge (veyra_capi) and the shaders
+cargo xtask engine --targets veyra_engine,veyra_capi --shaders
+
+# 6. Optional, for running from target\: NVIDIA's runtimes into C:\anime-build\runtime_local
+#    (downloads DLSS and nvidia-vfx; takes the RTX Video SDK zip from your Downloads)
+cargo xtask runtimes
+
+# 7. The app, and the tests
+cargo build -p vrv --release
+cargo test -p vrv -p nvsetup --release
+
+# 8. The public installer (no NVIDIA files) -> C:\anime-build\dist\public\VRV-REBORN-MP-Setup.exe
+cargo xtask package --public --installer
+```
+
+`cargo xtask` lists every task. `icon` renders the app icon; `testplayer` runs a bare engine test player.
+
+---
+
+## Project layout
+
+```
+crates/
+  vrv/        The app: Rust + Slint (ui/*.slint). Library, metadata, player, drawer,
+              seek previews (src/preview.rs), NVIDIA setup page (src/nvidia.rs)
+  player/     Safe Rust wrapper over the engine bridge (settings, tracks, chapters, thumbnails)
+  veyra-sys/  Raw FFI to veyra_capi.dll; build.rs stages the engine DLLs
+  nvsetup/    NVIDIA components: download, Authenticode + SHA-256 checks, install
+  xtask/      Build tasks in Rust: deps, engine, runtimes, icon, package, testplayer
+  testplayer/ Minimal player window for engine tests
+engine/capi/  The C bridge (veyra_capi.dll) compiled into Veyra's CMake build
+veyra-patch/  VRV's changes to Veyra (GPL-3.0), against commit 52481824
+packaging/    Inno Setup script
+ui/brand/     Icon and logo
+docs/         Screenshots
+```
+
+---
+
+## Credits and licence
+
+- **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** by Likely7 is the video engine behind everything you see. It is built from source with a small patch ([`veyra-patch/`](veyra-patch/)).
+- **[mpv](https://github.com/mpv-player/mpv)** inspired the player features: chapters and skip, speed, screenshots, subtitle auto-loading, a second subtitle track, debanding, levelling and seek previews. They were written from scratch; no mpv code is used.
+- **Show information:** [AniList](https://anilist.co) and [Kitsu](https://kitsu.io).
+- **Interface:** [Slint](https://slint.dev).
+- **Libraries:** FFmpeg, libass and the others listed in [CREDITS.md](CREDITS.md), with their licences.
+- **NVIDIA:** VRV uses NVIDIA DLSS, the NVIDIA RTX Video SDK and the NVIDIA Video Effects SDK, which you download from NVIDIA under NVIDIA's licences. NVIDIA, GeForce RTX and DLSS are trademarks of NVIDIA Corporation. VRV is not sponsored or endorsed by NVIDIA.
+
+VRV (REBORN MP) is free software under the **[GNU GPL v3](LICENSE)**, the same licence as Veyra. It comes with no warranty.

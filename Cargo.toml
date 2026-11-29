@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["crates/veyra-sys", "crates/player", "crates/testplayer", "crates/vrv", "crates/xtask", "crates/nvsetup"]
+# spikes/* are standalone throwaway projects with their own Cargo.toml.
+exclude = ["spikes"]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-only" # links Veyra (GPL-3.0); personal use
+

@@ -1,0 +1,665 @@
+// VRV (REBORN MP): the main window. Everything shown here is filled in by
+// the Rust side (src/view.rs); every action calls back into Rust.
+import { Theme, Icons } from "theme.slint";
+import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView } from "structs.slint";
+import { T, Icon, Btn } from "widgets.slint";
+import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
+import { PlayerPage } from "player.slint";
+import { Drawer } from "drawer.slint";
+import { MatchModal } from "modal.slint";
+import { Splash } from "splash.slint";
+
+export { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView }
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 36px;
+    border-radius: 9px;
+    background: on ? Theme.blue-soft : ta.has-hover ? Theme.panel : transparent;
+    border-width: on ? 1px : 0px;
+    border-color: #4cb8ff59;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        T {
+            text: root.text;
+            font-weight: 600;
+            color: on || ta.has-hover ? Theme.text : Theme.muted;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "VRV (REBORN MP)";
+    icon: @image-url("../../../ui/brand/icon-256.png");
+    preferred-width: 1440px;
+    preferred-height: 900px;
+    min-width: 960px;
+    min-height: 600px;
+    background: Theme.bg;
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    forward-focus: keys;
+
+    // ---- startup ----
+    in property <bool> show-splash: true;
+    in property <bool> splash-fading;
+    in property <float> boot-progress: -1;
+    in property <string> boot-status: "Starting up…";
+    in property <bool> app-visible;
+    // ---- pages ----
+    in property <string> page: "home";
+    in property <[ContinueCard]> continue-items;
+    in property <[ShowCard]> shows;
+    in property <[string]> folders;
+    in property <ShowDetail> detail;
+    in property <[EpRow]> detail-eps;
+    in-out property <length> show-scroll;
+    in-out property <string> show-open-ep;
+    in-out property <bool> show-desc-open;
+    in property <[Feature]> features;
+    in property <MetaInfo> meta;
+    // ---- player ----
+    in property <bool> player-visible;
+    in property <bool> fullscreen;
+    in property <bool> peek;
+    in property <string> now-show;
+    in property <string> now-title;
+    in property <string> video-hint;
+    in property <[ChipItem]> chips;
+    in property <bool> paused;
+    in property <float> position;
+    in property <float> duration;
+    in property <float> volume: 100;
+    in property <bool> muted;
+    in property <bool> has-next;
+    in property <string> audio-label: "Audio";
+    in property <string> sub-label: "Subtitles";
+    in property <bool> audio-visible;
+    in property <bool> audio-on;
+    in property <bool> subs-on;
+    in property <[KV]> sig;
+    in property <[KV]> fx;
+    in property <string> fps-now: "–";
+    in property <string> fps-low: "–";
+    in property <string> fps-summary;
+    in property <bool> status-cjk;
+    in property <string> graph-line;
+    in property <string> graph-area;
+    in property <string> graph-refs;
+    in property <[float]> chapter-marks;
+    in property <string> skip-label;
+    in property <string> rate-label: "1×";
+    in property <UpNextView> upnext;
+    in property <bool> autoplay: true;
+    in property <bool> auto-subs: true;
+    out property <length> graph-w: player.graph-w;
+    out property <length> graph-h: player.graph-h;
+    out property <length> video-x: player.vx;
+    out property <length> video-y: player.vy;
+    out property <length> video-w: player.vw;
+    out property <length> video-h: player.vh;
+    out property <length> seek-bar-x: player.bar-x;
+    out property <length> seek-bar-y: player.bar-y;
+    out property <length> seek-bar-w: player.bar-w;
+    // ---- NVIDIA components (Settings) and the drawer's hint about them ----
+    in property <NvView> nv;
+    in property <string> nv-hint;
+    // ---- drawer ----
+    in property <bool> drawer-open;
+    in property <string> drawer-tab: "picture";
+    in property <Enh> enh;
+    in property <[ChainRow]> chain;
+    in property <[Opt]> sr-families;
+    in property <[Opt]> tier-opts;
+    in property <[Opt]> targets;
+    in property <[Opt]> prescales;
+    in property <[Opt]> fg-methods;
+    in property <[Opt]> mult-opts;
+    in property <[Opt]> vfg-qualities;
+    in property <[Opt]> flow-opts;
+    in property <[Opt]> content-opts;
+    in property <[Opt]> hud-opts;
+    in property <[Opt]> sync-opts;
+    in property <[Opt]> sub-langs;
+    in property <[Opt]> aa-methods;
+    in property <[Opt]> aa-quality-opts;
+    in property <[Opt]> aa-temporal-opts;
+    in property <[Opt]> deband-opts;
+    in property <[Opt]> leveling-opts;
+    in property <VrrView> vrr;
+    in property <AudioOut> audio-out;
+    in property <[TrackItem]> audio-tracks;
+    in property <[TrackItem]> sub-tracks;
+    in property <SubView> subv;
+    in property <bool> scope-show;
+    in property <string> scope-note;
+    in property <EpisodesHead> eps-head;
+    in property <[EpRow]> eps;
+    in-out property <string> drawer-open-ep;
+    in-out property <length> drawer-scroll;
+    // ---- Fix match ----
+    in property <bool> match-open;
+    in-out property <string> match-query;
+    in property <string> match-title;
+    in property <string> match-status;
+    in property <bool> match-warn;
+    in property <[MatchResult]> match-results;
+    // ---- toasts ----
+    in property <[string]> toasts;
+
+    // navigation and library
+    callback navigate(string);
+    callback open-show(string);
+    callback play(string);
+    callback add-folder();
+    callback remove-folder(string);
+    callback open-file();
+    callback set-watched(string, bool);
+    callback fix-match(string);
+    callback meta-enabled(bool);
+    callback meta-refresh();
+    // player
+    callback video-moved();
+    callback player-back();
+    callback chip(string);
+    callback enhance();
+    callback play-pause();
+    callback seek-by(float);
+    callback seek-to(float);
+    callback next();
+    callback episodes();
+    callback tracks();
+    callback mute();
+    callback set-volume(float);
+    callback toggle-fullscreen();
+    callback controls-hover(bool);
+    callback skip();
+    callback rate-click();
+    callback screenshot();
+    callback upnext-play();
+    callback upnext-cancel();
+    callback seek-hover(float, length, length);
+    callback nv-setup();
+    callback nv-page();
+    callback nv-zip();
+    callback nv-cancel();
+    callback nv-restart();
+    callback autoplay-changed(bool);
+    callback auto-subs-changed(bool);
+    // drawer
+    callback drawer-tab-clicked(string);
+    callback set-bool(string, bool);
+    callback set-str(string, string);
+    callback set-index(string, int);
+    callback set-num(string, float);
+    callback audio(int);
+    callback sub(int);
+    callback add-sub();
+    callback vrr-allow();
+    callback vrr-restore();
+    // Fix match
+    callback match-search(string);
+    callback match-choose(int);
+    callback match-none();
+    callback match-close();
+    // keyboard: returns true when the key was used
+    callback key(string, bool) -> bool;
+
+    public function focus-keys() {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if root.key(e.text, e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
+                return accept;
+            }
+            return reject;
+        }
+        // ---------------- library side ----------------
+        Rectangle {
+            visible: app-visible;
+            // soft blue light from the top right (radial-gradient at 70% -10%)
+            Rectangle {
+                property <length> r: 720px;
+                x: parent.width * 0.7 - r;
+                y: -parent.height * 0.1 - r;
+                width: r * 2;
+                height: r * 2;
+                background: @radial-gradient(circle, #2f8bff1f 0%, #2f8bff00 100%);
+            }
+            VerticalLayout {
+                // top bar
+                Rectangle {
+                    height: 60px;
+                    background: #070a12bf;
+                    HorizontalLayout {
+                        padding-left: 22px;
+                        padding-right: 22px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 28px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            horizontal-stretch: 0;
+                            VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 26px;
+                                height: 30px;
+                                Path {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewbox-width: 140;
+                                    viewbox-height: 160;
+                                    commands: "M70 0L140 40L140 120L70 160L0 120L0 40Z";
+                                    fill: @linear-gradient(161deg, #6fd3ff 0%, #2f8bff 100%);
+                                }
+                                Path {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewbox-width: 140;
+                                    viewbox-height: 160;
+                                    commands: "M28 76L70 98L112 76L112 106L70 128L28 106Z";
+                                    fill: #ffffff;
+                                }
+                            }
+                            }
+                            T {
+                                text: "VRV";
+                                font-size: 16px;
+                                font-weight: 800;
+                                letter-spacing: 0.64px;
+                            }
+                            T {
+                                text: "REBORN";
+                                font-size: 11px;
+                                font-weight: 800;
+                                letter-spacing: 2px;
+                                color: Theme.blue;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.navigate("home");
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            horizontal-stretch: 0;
+                            Tab {
+                                text: "Home";
+                                on: page == "home";
+                                clicked => {
+                                    root.navigate("home");
+                                }
+                            }
+                            Tab {
+                                text: "Library";
+                                on: page == "library" || page == "show";
+                                clicked => {
+                                    root.navigate("library");
+                                }
+                            }
+                            Tab {
+                                text: "Settings";
+                                on: page == "settings";
+                                clicked => {
+                                    root.navigate("settings");
+                                }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            horizontal-stretch: 0;
+                            Btn {
+                                text: "Open file";
+                                kind: "ghost";
+                                icon: Icons.folder;
+                                clicked => {
+                                    root.open-file();
+                                }
+                            }
+                            Btn {
+                                text: "Add folder";
+                                kind: "primary";
+                                icon: Icons.plus;
+                                clicked => {
+                                    root.add-folder();
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.line;
+                    }
+                }
+                // page
+                Rectangle {
+                    vertical-stretch: 1;
+                    if page == "home": HomePage {
+                        continue-items: continue-items;
+                        shows: shows;
+                        play(f) => {
+                            root.play(f);
+                        }
+                        open-show(k) => {
+                            root.open-show(k);
+                        }
+                        add-folder => {
+                            root.add-folder();
+                        }
+                    }
+                    if page == "library": LibraryPage {
+                        folders: folders;
+                        shows: shows;
+                        open-show(k) => {
+                            root.open-show(k);
+                        }
+                        add-folder => {
+                            root.add-folder();
+                        }
+                        remove-folder(f) => {
+                            root.remove-folder(f);
+                        }
+                    }
+                    if page == "show": ShowPage {
+                        show: detail;
+                        episodes: detail-eps;
+                        scroll <=> root.show-scroll;
+                        open-ep <=> root.show-open-ep;
+                        desc-open <=> root.show-desc-open;
+                        play(f) => {
+                            root.play(f);
+                        }
+                        watched(f, w) => {
+                            root.set-watched(f, w);
+                        }
+                        fix-match(k) => {
+                            root.fix-match(k);
+                        }
+                        library => {
+                            root.navigate("library");
+                        }
+                    }
+                    if page == "settings": SettingsPage {
+                        features: features;
+                        meta: meta;
+                        folders: folders;
+                        nv: nv;
+                        nv-setup => {
+                            root.nv-setup();
+                        }
+                        nv-page => {
+                            root.nv-page();
+                        }
+                        nv-zip => {
+                            root.nv-zip();
+                        }
+                        nv-cancel => {
+                            root.nv-cancel();
+                        }
+                        nv-restart => {
+                            root.nv-restart();
+                        }
+                        autoplay: autoplay;
+                        autoplay-changed(on) => {
+                            root.autoplay-changed(on);
+                        }
+                        auto-subs: auto-subs;
+                        auto-subs-changed(on) => {
+                            root.auto-subs-changed(on);
+                        }
+                        meta-enabled(on) => {
+                            root.meta-enabled(on);
+                        }
+                        meta-refresh => {
+                            root.meta-refresh();
+                        }
+                        add-folder => {
+                            root.add-folder();
+                        }
+                        remove-folder(f) => {
+                            root.remove-folder(f);
+                        }
+                    }
+                }
+            }
+        }
+        // ---------------- player (kept alive so the video area stays measurable) ----------------
+        player := PlayerPage {
+            visible: player-visible;
+            fs: fullscreen;
+            peek: peek;
+            now-show: now-show;
+            now-title: now-title;
+            video-hint: video-hint;
+            chips: chips;
+            enhance-on: drawer-open && drawer-tab != "episodes";
+            episodes-on: drawer-open && drawer-tab == "episodes";
+            paused: paused;
+            position: position;
+            duration: duration;
+            volume: volume;
+            muted: muted;
+            has-next: has-next;
+            audio-label: audio-label;
+            sub-label: sub-label;
+            audio-visible: audio-visible;
+            audio-on: audio-on;
+            subs-on: subs-on;
+            sig: sig;
+            fx: fx;
+            fps-now: fps-now;
+            fps-low: fps-low;
+            fps-summary: fps-summary;
+            status-cjk: status-cjk;
+            graph-line: graph-line;
+            graph-area: graph-area;
+            graph-refs: graph-refs;
+            chapter-marks: chapter-marks;
+            skip-label: skip-label;
+            rate-label: rate-label;
+            upnext: upnext;
+            video-moved => {
+                root.video-moved();
+            }
+            back => {
+                root.player-back();
+            }
+            chip(id) => {
+                root.chip(id);
+            }
+            enhance => {
+                root.enhance();
+            }
+            play-pause => {
+                root.play-pause();
+            }
+            seek-by(d) => {
+                root.seek-by(d);
+            }
+            seek-to(t) => {
+                root.seek-to(t);
+            }
+            next => {
+                root.next();
+            }
+            episodes => {
+                root.episodes();
+            }
+            tracks => {
+                root.tracks();
+            }
+            mute => {
+                root.mute();
+            }
+            set-volume(v) => {
+                root.set-volume(v);
+            }
+            fullscreen => {
+                root.toggle-fullscreen();
+            }
+            controls-hover(h) => {
+                root.controls-hover(h);
+            }
+            skip => {
+                root.skip();
+            }
+            rate-click => {
+                root.rate-click();
+            }
+            screenshot => {
+                root.screenshot();
+            }
+            upnext-play => {
+                root.upnext-play();
+            }
+            upnext-cancel => {
+                root.upnext-cancel();
+            }
+            seek-hover(t, x, y) => {
+                root.seek-hover(t, x, y);
+            }
+            if drawer-open: Drawer {
+                tab: drawer-tab;
+                enh: enh;
+                chain: chain;
+                sr-families: sr-families;
+                tier-opts: tier-opts;
+                targets: targets;
+                prescales: prescales;
+                fg-methods: fg-methods;
+                mult-opts: mult-opts;
+                vfg-qualities: vfg-qualities;
+                flow-opts: flow-opts;
+                content-opts: content-opts;
+                hud-opts: hud-opts;
+                sync-opts: sync-opts;
+                sub-langs: sub-langs;
+                aa-methods: aa-methods;
+                aa-quality-opts: aa-quality-opts;
+                aa-temporal-opts: aa-temporal-opts;
+                deband-opts: deband-opts;
+                nv-hint: nv-hint;
+                leveling-opts: leveling-opts;
+                vrr: vrr;
+                audio-out: audio-out;
+                audio-tracks: audio-tracks;
+                sub-tracks: sub-tracks;
+                subv: subv;
+                volume: volume;
+                muted: muted;
+                scope-show: scope-show;
+                scope-note: scope-note;
+                eps-head: eps-head;
+                eps: eps;
+                open-ep <=> root.drawer-open-ep;
+                scroll <=> root.drawer-scroll;
+                tab-clicked(t) => {
+                    root.drawer-tab-clicked(t);
+                }
+                set-bool(id, v) => {
+                    root.set-bool(id, v);
+                }
+                set-str(id, v) => {
+                    root.set-str(id, v);
+                }
+                set-index(id, v) => {
+                    root.set-index(id, v);
+                }
+                set-num(id, v) => {
+                    root.set-num(id, v);
+                }
+                audio(s) => {
+                    root.audio(s);
+                }
+                sub(i) => {
+                    root.sub(i);
+                }
+                add-sub => {
+                    root.add-sub();
+                }
+                play-ep(f) => {
+                    root.play(f);
+                }
+                add-folder => {
+                    root.add-folder();
+                }
+                vrr-allow => {
+                    root.vrr-allow();
+                }
+                vrr-restore => {
+                    root.vrr-restore();
+                }
+            }
+        }
+        // ---------------- Fix match ----------------
+        if match-open: MatchModal {
+            title: match-title;
+            query <=> root.match-query;
+            status: match-status;
+            status-warn: match-warn;
+            results: match-results;
+            search(q) => {
+                root.match-search(q);
+            }
+            choose(id) => {
+                root.match-choose(id);
+            }
+            none => {
+                root.match-none();
+            }
+            close => {
+                root.match-close();
+            }
+        }
+        // ---------------- toasts ----------------
+        VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 22px;
+            width: self.preferred-width;
+            height: self.preferred-height;
+            spacing: 8px;
+            for t in toasts: Rectangle {
+                border-radius: 10px;
+                background: #1a2540;
+                border-width: 1px;
+                border-color: #2c3b63;
+                drop-shadow-blur: 30px;
+                drop-shadow-offset-y: 10px;
+                drop-shadow-color: #00000066;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    T {
+                        text: t;
+                    }
+                }
+            }
+        }
+        // ---------------- loading screen ----------------
+        if show-splash: Splash {
+            progress: boot-progress;
+            status: boot-status;
+            fading: splash-fading;
+        }
+    }
+}

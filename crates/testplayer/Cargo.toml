@@ -1,0 +1,15 @@
+[package]
+name = "testplayer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "VRV (REBORN) engine test player: one window, one file, presets and live stats"
+
+[[bin]]
+name = "vrv-testplayer"
+path = "src/main.rs"
+
+[dependencies]
+player = { path = "../player" }
+tao = "0.38.0"
+windows = { version = "0.62.2", features = ["Win32_System_Com"] }

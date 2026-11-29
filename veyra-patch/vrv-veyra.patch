@@ -1,0 +1,309 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d032aa5b..5afbedd1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2247,3 +2247,8 @@ if(TARGET veyra_qml_ui)
+   target_link_options(veyra_portable_launcher PRIVATE "/MANIFESTUAC:NO" "/MANIFESTINPUT:veyra-qml.manifest")
+   target_link_options(veyra_update_worker PRIVATE "/MANIFESTUAC:NO" "/MANIFESTINPUT:veyra-qml.manifest")
+ endif()
++
++# VRV (REBORN) capi hook
++if(VRV_CAPI_DIR AND TARGET veyra_engine)
++  add_subdirectory("${VRV_CAPI_DIR}" vrv_capi)
++endif()
+diff --git a/include/veyra/engine/VideoDenoiseSettings.h b/include/veyra/engine/VideoDenoiseSettings.h
+index 303c76ad..2e074a8f 100644
+--- a/include/veyra/engine/VideoDenoiseSettings.h
++++ b/include/veyra/engine/VideoDenoiseSettings.h
+@@ -5,11 +5,20 @@ namespace veyra::engine {
+ struct VideoDenoiseSettings {
+     float luma = 0.20f;
+     float chroma = 0.60f;
++    // VRV debanding, in the same source-size pass (shaders/VideoDenoise.hlsl).
++    // threshold 0 = off; on sqrt(linear) values (about 0.002-0.006 is typical).
++    // range: ring radius in source pixels; grain: dither added after.
++    float debandThreshold = 0.0f;
++    float debandRange = 16.0f;
++    float debandGrain = 0.0f;
+ 
+     bool operator==(const VideoDenoiseSettings&) const = default;
+     bool valid() const {
+         return std::isfinite(luma) && luma >= 0 && luma <= 1 &&
+-               std::isfinite(chroma) && chroma >= 0 && chroma <= 1;
++               std::isfinite(chroma) && chroma >= 0 && chroma <= 1 &&
++               std::isfinite(debandThreshold) && debandThreshold >= 0 && debandThreshold <= 0.05f &&
++               std::isfinite(debandRange) && debandRange >= 1 && debandRange <= 64 &&
++               std::isfinite(debandGrain) && debandGrain >= 0 && debandGrain <= 0.05f;
+     }
+ };
+ }
+diff --git a/include/veyra/sink/WasapiAudioSink.h b/include/veyra/sink/WasapiAudioSink.h
+index 59e4cd2e..0747380e 100644
+--- a/include/veyra/sink/WasapiAudioSink.h
++++ b/include/veyra/sink/WasapiAudioSink.h
+@@ -28,6 +28,7 @@
+ #include "veyra/sink/AudioPcmSource.h"
+ #include "veyra/sink/AudioFrameTimeline.h"
+ #include "veyra/sink/CaptureAudioDsp.h"
++#include "veyra/sink/AudioLeveler.h"
+ #include "veyra/media/AudioTrack.h"
+ 
+ struct AVFormatContext;
+@@ -67,6 +68,10 @@ std::wstring preferredRenderEndpoint();
+ // device), instead of mapping channels to the device layout.
+ void setForceStereoDownmix(bool enabled);
+ bool forceStereoDownmix();
++// VRV loudness levelling (AudioLeveler.h): 0 off, 1 level, 2 night. Takes
++// effect on the next render period; no endpoint rebuild.
++void setAudioLeveling(LevelingMode mode);
++LevelingMode audioLeveling();
+ // What the most recently opened renderer actually uses.
+ struct ActiveRenderEndpoint { std::wstring id, name; bool fallback = false; unsigned channels = 0; bool downmix = false; bool valid = false; };
+ ActiveRenderEndpoint activeRenderEndpoint();
+@@ -382,6 +387,7 @@ private:
+     bool timedPcm_=false;
+     std::atomic<uint64_t> timelineWriteFrame_{0};
+     std::atomic<float> gain_{1};float smoothedGain_=1,loggedGain_=-1;
++    AudioLeveler leveler_;LevelingMode loggedLeveling_=LevelingMode::Off;
+     IMMDeviceEnumerator* enum_ = nullptr;
+     // Default-endpoint change notification: flags the renderer as invalidated
+     // so the existing recovery path rebuilds the endpoint promptly instead of
+diff --git a/shaders/VideoDenoise.hlsl b/shaders/VideoDenoise.hlsl
+index 2c78e65d..d99b1e73 100644
+--- a/shaders/VideoDenoise.hlsl
++++ b/shaders/VideoDenoise.hlsl
+@@ -8,6 +8,10 @@ cbuffer Params : register(b0) {
+     float lumaStrength;
+     float chromaStrength;
+     float hdrWorking;
++    // VRV debanding (0 threshold = off): see Deband() below.
++    float debandThreshold;
++    float debandRange;
++    float debandGrain;
+ };
+ 
+ static const uint Block = 8;
+@@ -20,6 +24,46 @@ static const float Spatial[5] = {0.13533528, 0.60653066, 1.0, 0.60653066, 0.1353
+ // across the group and preserve the centre's alpha and signed scRGB channels.
+ groupshared float4 pixels[Tile][Tile];
+ 
++// --- VRV debanding (after mpv's deband, itself after flash3kyuu) ---------
++// Banding is a staircase of tiny steps in smooth gradients, worst in dark
++// anime skies after 8-bit encoding. For each pixel, compare it with points on
++// rings of growing radius; while the ring average differs by less than the
++// threshold, the pixel takes that average (a step is smoothed, a real edge is
++// left alone). Then a little static grain keeps the new gradient from banding
++// again at output. Works on sqrt(linear), close to how encoders quantise.
++float Hash(uint2 p, uint salt)
++{
++    uint h = p.x * 1664525u + p.y * 1013904223u + salt * 2654435761u;
++    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
++    return float(h & 0x00FFFFFFu) / 16777216.0;
++}
++
++float3 ToPerceptual(float3 c, bool hdr) { return sqrt(max(c * (hdr ? 0.4 : 1.0), 0.0)); }
++float3 ToLinear(float3 p, bool hdr) { return (p * p) * (hdr ? 2.5 : 1.0); }
++
++float3 Deband(uint2 at, float3 linearRgb, bool hdr)
++{
++    float3 p = ToPerceptual(linearRgb, hdr);
++    const int2 last = int2(extent) - 1;
++    [unroll]
++    for (uint i = 1; i <= 2; ++i) {
++        const float radius = debandRange * (float(i) / 2.0) * (0.5 + 0.5 * Hash(at, i * 2u));
++        const float angle = 6.2831853 * Hash(at, i * 2u + 1u);
++        const int2 o = int2(round(float2(cos(angle), sin(angle)) * radius));
++        const float3 a = ToPerceptual(Input.Load(int3(clamp(int2(at) + o, 0, last), 0)).rgb, hdr);
++        const float3 b = ToPerceptual(Input.Load(int3(clamp(int2(at) - o, 0, last), 0)).rgb, hdr);
++        const float3 c = ToPerceptual(Input.Load(int3(clamp(int2(at) + int2(o.y, -o.x), 0, last), 0)).rgb, hdr);
++        const float3 d = ToPerceptual(Input.Load(int3(clamp(int2(at) + int2(-o.y, o.x), 0, last), 0)).rgb, hdr);
++        const float3 avg = (a + b + c + d) * 0.25;
++        const float3 diff = abs(avg - p);
++        // Each ring widens the search; a smaller threshold keeps far rings honest.
++        if (all(diff < debandThreshold / float(i)))
++            p = avg;
++    }
++    p += (Hash(at, 97u) - 0.5) * debandGrain;
++    return ToLinear(max(p, 0.0), hdr);
++}
++
+ [numthreads(8, 8, 1)]
+ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint thread : SV_GroupIndex)
+ {
+@@ -36,8 +80,9 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint thread
+     if (any(at >= extent))
+         return;
+     const float4 source = Input.Load(int3(at, 0));
++    const bool debanding = debandThreshold > 0;
+     if (lumaStrength == 0 && chromaStrength == 0) {
+-        Output[at] = source;
++        Output[at] = debanding ? float4(Deband(at, source.rgb, hdrWorking > 0.5), source.a) : source;
+         return;
+     }
+ 
+@@ -64,5 +109,6 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint thread
+     }
+     const float3 change = sum / weights; // centre weight is 1
+     const float y = dot(change, Luma709);
+-    Output[at] = float4(source.rgb + chromaStrength * (change - y) + lumaStrength * y, source.a);
++    const float3 denoised = source.rgb + chromaStrength * (change - y) + lumaStrength * y;
++    Output[at] = float4(debanding ? Deband(at, denoised, hdr) : denoised, source.a);
+ }
+diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
+index 01cbc8d6..00a0547d 100644
+--- a/src/pipeline/EnhanceGraph.cpp
++++ b/src/pipeline/EnhanceGraph.cpp
+@@ -759,7 +759,9 @@ bool EnhanceGraph::dispatchSlotPasses(ID3D12GraphicsCommandList* list,const std:
+             tracker_.transition(list,videoDenoiseInput_,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+             tracker_.transition(list,pass.output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+             const float constants[8]={uintBits(pass.width),uintBits(pass.height),desc_.videoDenoise.luma,
+-                desc_.videoDenoise.chroma,desc_.hdrWorking()?1.0f:0.0f};
++                desc_.videoDenoise.chroma,desc_.hdrWorking()?1.0f:0.0f,
++                // VRV debanding (the shader's last three constants; threshold 0 = off).
++                desc_.videoDenoise.debandThreshold,desc_.videoDenoise.debandRange,desc_.videoDenoise.debandGrain};
+             videoDenoisePass_.bind(list,constants,gpuHandleOf(videoDenoisePass_,0).ptr,gpuHandleOf(videoDenoisePass_,1).ptr);
+             list->Dispatch((pass.width+7)/8,(pass.height+7)/8,1);
+             tracker_.uavBarrier(list,pass.output);
+diff --git a/src/sink/WasapiAudioSink.cpp b/src/sink/WasapiAudioSink.cpp
+index 824b79cb..18ba1ee3 100644
+--- a/src/sink/WasapiAudioSink.cpp
++++ b/src/sink/WasapiAudioSink.cpp
+@@ -811,6 +811,7 @@ std::mutex gEndpointMutex;
+ std::wstring gPreferredEndpoint;
+ std::wstring gBitstreamEndpoint;
+ bool gForceStereo = false;
++std::atomic<uint8_t> gLeveling{0};
+ ActiveRenderEndpoint gActiveEndpoint;
+ std::atomic<uint64_t> gEndpointGeneration{1};
+ std::wstring endpointName(IMMDevice* device){
+@@ -874,6 +875,11 @@ void setForceStereoDownmix(bool enabled){
+     log::info("audio-endpoint",std::format("force stereo downmix={}",enabled));
+ }
+ bool forceStereoDownmix(){std::lock_guard lock(gEndpointMutex);return gForceStereo;}
++void setAudioLeveling(LevelingMode mode){
++    if(gLeveling.exchange(uint8_t(mode))!=uint8_t(mode))
++        log::info("audio-leveling",std::format("mode={}",mode==LevelingMode::Night?"night":mode==LevelingMode::Level?"level":"off"));
++}
++LevelingMode audioLeveling(){const uint8_t m=gLeveling.load();return m<=2?LevelingMode(m):LevelingMode::Off;}
+ ActiveRenderEndpoint activeRenderEndpoint(){std::lock_guard lock(gEndpointMutex);return gActiveEndpoint;}
+ uint64_t renderEndpointGeneration(){return gEndpointGeneration.load();}
+ void setBitstreamRenderEndpoint(const std::wstring& id){
+@@ -1147,6 +1153,10 @@ bool AudioRenderer::pumpOnce(AudioPcmSource& pipeline, double* firstWrittenPtsMs
+         for(unsigned c=0;c<inputFormat_.channels;++c)lastRaw_[c]=chunk_[(got-1)*inputFormat_.channels+c];
+         const float target=clampAudioGain(gain_.load());
+         const bool boosted=std::max(target,smoothedGain_)>1.0f;
++        // Levelling works on the source level, before the user's volume.
++        const LevelingMode leveling=audioLeveling();
++        leveler_.process(chunk_.data(),got,inputFormat_.channels,sampleRate_,leveling);
++        if(leveling!=loggedLeveling_){loggedLeveling_=leveling;log::info("audio-leveling",std::format("renderer applies mode={} channels={} rate={}",int(leveling),inputFormat_.channels,sampleRate_));}
+         applyPcmGain(chunk_.data(),got,inputFormat_.channels,target,smoothedGain_);
+         if(fadeInRemaining_)fadePcmHead(chunk_.data(),got,inputFormat_.channels,fadeInRemaining_);
+         if(target!=loggedGain_&&std::abs(smoothedGain_-target)<.00001f){loggedGain_=target;log::info("audio-gain",std::format("target={} reached={} framesWritten={} clockPreserved=true applicationPCM=true",target,smoothedGain_,framesWritten_.load()));}
+@@ -1235,6 +1245,7 @@ AudioFadeResult AudioRenderer::fadeAndReset(AudioPcmSource& source,const std::at
+             if(!checked(render_->GetBuffer(frames,&dest),"Fade GetBuffer")){result=AudioFadeResult::Failed;break;}
+             double pts=-1;const size_t got=source.pull(tail.data(),frames,&pts);
+             for(unsigned c=0;c<inputFormat_.channels;++c){const float last=got?tail[(got-1)*inputFormat_.channels+c]:(padding?lastRaw_[c]:0);for(size_t i=got;i<frames;++i)tail[i*inputFormat_.channels+c]=last;}
++            leveler_.process(tail.data(),frames,inputFormat_.channels,sampleRate_,audioLeveling());
+             fadePcmTail(tail.data(),frames,inputFormat_.channels,smoothedGain_);
+             if(!copyPcm(dest,tail.data(),frames,smoothedGain_>1.0f)){render_->ReleaseBuffer(0,0);result=AudioFadeResult::Failed;break;}
+             if(!checked(render_->ReleaseBuffer(frames,0),"Fade ReleaseBuffer")){result=AudioFadeResult::Failed;break;}
+diff --git a/include/veyra/sink/AudioLeveler.h b/include/veyra/sink/AudioLeveler.h
+new file mode 100644
+index 00000000..6d613845
+--- /dev/null
++++ b/include/veyra/sink/AudioLeveler.h
+@@ -0,0 +1,94 @@
++#pragma once
++// VRV loudness levelling / night mode: a feed-forward compressor on the decoded
++// PCM, before the user volume. Loud passages are turned down and the whole
++// signal brought back up (makeup gain), so dialogue and explosions sit closer
++// together. Channel-linked (one gain for every channel) so the stereo/surround
++// image does not move. A soft ceiling keeps transients that get through the
++// attack below full scale instead of hard clipping.
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++
++namespace veyra::sink {
++
++enum class LevelingMode : uint8_t { Off = 0, Level = 1, Night = 2 };
++
++struct LevelerParams {
++    float thresholdDb, ratio, kneeDb, makeupDb, attackMs, releaseMs;
++};
++
++// Level: gentle, for content with a wide range at normal volume.
++// Night: strong, so quiet speech is audible without loud scenes waking anyone.
++inline LevelerParams levelerParams(LevelingMode mode)
++{
++    switch (mode) {
++    case LevelingMode::Level: return {-24.0f, 2.5f, 8.0f, 6.0f, 15.0f, 400.0f};
++    case LevelingMode::Night: return {-34.0f, 5.0f, 8.0f, 13.0f, 5.0f, 250.0f};
++    default: return {0.0f, 1.0f, 0.0f, 0.0f, 15.0f, 250.0f};
++    }
++}
++
++class AudioLeveler {
++public:
++    void reset() { levelSq_ = 0.0f; gainDb_ = 0.0f; }
++    bool idle() const { return gainDb_ == 0.0f; }
++    float gainDb() const { return gainDb_; }
++
++    // Interleaved float PCM in place. With the mode off the gain glides back
++    // to 0 dB at the release rate, so switching off is not a jump.
++    void process(float* samples, size_t frames, unsigned channels, uint32_t rate, LevelingMode mode)
++    {
++        if (!frames || !channels || !rate) return;
++        if (mode == LevelingMode::Off && idle()) return;
++        const LevelerParams p = levelerParams(mode);
++        const float fs = float(rate);
++        // 10 ms RMS detector; attack/release act on the gain in dB.
++        const float detect = std::exp(-1.0f / (0.010f * fs));
++        const float attack = std::exp(-1.0f / (p.attackMs * 0.001f * fs));
++        const float release = std::exp(-1.0f / (p.releaseMs * 0.001f * fs));
++        const float slope = 1.0f - 1.0f / p.ratio;
++        for (size_t i = 0; i < frames; ++i) {
++            float* f = samples + i * channels;
++            float peakSq = 0.0f;
++            for (unsigned c = 0; c < channels; ++c) {
++                if (!std::isfinite(f[c])) f[c] = 0.0f;
++                peakSq = std::max(peakSq, f[c] * f[c]);
++            }
++            levelSq_ = detect * levelSq_ + (1.0f - detect) * peakSq;
++            float target = 0.0f;
++            if (mode != LevelingMode::Off) {
++                const float levelDb = 10.0f * std::log10(levelSq_ + 1e-12f);
++                const float over = levelDb - p.thresholdDb;
++                float reduction = 0.0f;
++                if (over >= p.kneeDb * 0.5f) reduction = slope * over;
++                else if (over > -p.kneeDb * 0.5f) {
++                    const float x = over + p.kneeDb * 0.5f;
++                    reduction = slope * x * x / (2.0f * p.kneeDb);
++                }
++                // Makeup fades out below -50 dB so room tone and hiss are not lifted.
++                const float makeup = p.makeupDb * std::clamp((levelDb + 70.0f) / 20.0f, 0.0f, 1.0f);
++                target = makeup - reduction;
++            }
++            const float k = target < gainDb_ ? attack : release;
++            gainDb_ = k * gainDb_ + (1.0f - k) * target;
++            if (mode == LevelingMode::Off && std::abs(gainDb_) < 0.01f) gainDb_ = 0.0f;
++            const float g = std::pow(10.0f, gainDb_ * 0.05f);
++            for (unsigned c = 0; c < channels; ++c) f[c] = softCeiling(f[c] * g);
++        }
++    }
++
++private:
++    // Identity below 0.9; above it bends smoothly toward 1.0, never past it.
++    static float softCeiling(float x)
++    {
++        const float a = std::abs(x);
++        if (a <= 0.9f) return x;
++        return std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) / 0.1f), x);
++    }
++
++    float levelSq_ = 0.0f;
++    float gainDb_ = 0.0f;
++};
++
++} // namespace veyra::sink

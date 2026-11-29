@@ -1,0 +1,1107 @@
+// The side drawer in the player: Episodes, Picture, Motion, Audio & subs
+// (web UI: renderDrawer / episodesPanel / tracksPanel).
+import { Theme, Icons, Fmt } from "theme.slint";
+import { Opt, Enh, ChainRow, TrackItem, EpRow, SubView, EpisodesHead, VrrView, AudioOut } from "structs.slint";
+import { T, Icon, Btn, Toggle, Seg, Select, Slider, ProgressBar, ScrollThumb } from "widgets.slint";
+import { Art } from "cards.slint";
+import { EpisodeDetails } from "pages.slint";
+
+component Group inherits Rectangle {
+    border-radius: 12px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 10px;
+        @children
+    }
+}
+
+// .group-head: a title (or label) and an optional switch.
+component Head inherits HorizontalLayout {
+    in property <string> title;
+    in property <bool> label-style: false;
+    in property <bool> has-toggle: true;
+    in property <bool> checked;
+    in property <string> help;
+    callback toggled(bool);
+    spacing: 10px;
+    T {
+        horizontal-stretch: 1;
+        text: root.title;
+        font-size: label-style ? 12.5px : 14px;
+        font-weight: label-style ? 400 : 700;
+        color: label-style ? Theme.muted : Theme.text;
+        wrap: word-wrap;
+    }
+    if help != "": T {
+        text: root.help;
+        color: Theme.faint;
+        font-size: 11.5px;
+    }
+    if has-toggle: VerticalLayout {
+        alignment: center;
+        Toggle {
+            checked: root.checked;
+            toggled(on) => {
+                root.toggled(on);
+            }
+        }
+    }
+}
+
+component Lbl inherits T {
+    color: Theme.muted;
+    font-size: 12.5px;
+    wrap: word-wrap;
+}
+
+component Help inherits T {
+    color: Theme.faint;
+    font-size: 11.5px;
+    wrap: word-wrap;
+    vertical-alignment: top;
+}
+
+// A labelled slider with its value printed on the right.
+component SliderRow inherits HorizontalLayout {
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in property <bool> enabled: true;
+    in property <string> suffix: "%";
+    in property <bool> delay-format: false;
+    callback moved(float);
+    spacing: 10px;
+    property <float> shown: sl.dragging ? sl.drag-value : value;
+    sl := Slider {
+        horizontal-stretch: 1;
+        y: (parent.height - self.height) / 2;
+        value: root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        enabled: root.enabled;
+        moved(v) => {
+            root.moved(v);
+        }
+    }
+    T {
+        width: 52px;
+        horizontal-alignment: right;
+        color: Theme.muted;
+        font-size: 12.5px;
+        text: delay-format ? Fmt.delay(shown) : "\{Math.round(shown)}\{suffix}";
+    }
+}
+
+component TrackRow inherits Rectangle {
+    in property <TrackItem> t;
+    callback clicked();
+    height: tl.preferred-height;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: t.on ? #4cb8ff99 : ta.has-hover && t.enabled ? Theme.line-hover : transparent;
+    background: t.on ? Theme.blue-soft : Theme.well;
+    opacity: t.enabled ? 1 : 0.45;
+    tl := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 10px;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            border-width: 2px;
+            border-color: t.on ? Theme.blue : Theme.faint;
+            if t.on: Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.blue;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            T {
+                text: t.title;
+                overflow: elide;
+            }
+            if t.sub != "": T {
+                text: t.sub;
+                color: Theme.faint;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+        }
+        for g in t.tags: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 18px;
+                border-radius: 5px;
+                background: #1c2742;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    T {
+                        text: g;
+                        font-size: 10.5px;
+                        font-weight: 700;
+                        color: Theme.muted;
+                    }
+                }
+            }
+        }
+    }
+    ta := TouchArea {
+        enabled: t.enabled;
+        mouse-cursor: t.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component EpItem inherits Rectangle {
+    in property <EpRow> ep;
+    in property <bool> open;
+    callback play();
+    callback details();
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: ep.now ? #4cb8ff99 : ta.has-hover || open ? Theme.line-hover : transparent;
+    background: ep.now ? Theme.blue-soft : Theme.well;
+    VerticalLayout {
+        top := Rectangle {
+            height: 44px;
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.play();
+                }
+            }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                spacing: 10px;
+                T {
+                    width: 36px;
+                    text: ep.n;
+                    color: Theme.blue;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    alignment: center;
+                    spacing: 5px;
+                    T {
+                        text: ep.title;
+                        color: ep.watched ? Theme.faint : Theme.text;
+                        overflow: elide;
+                    }
+                    if ep.pct > 0 && !ep.watched && !ep.now: ProgressBar {
+                        pct: ep.pct;
+                    }
+                }
+                T {
+                    text: ep.state;
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: ep.now ? Theme.blue : Theme.faint;
+                }
+                if ep.has-details: Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    background: ia.has-hover ? Theme.line : transparent;
+                    Icon {
+                        d: Icons.chevron-down;
+                        width: 14px;
+                        height: 14px;
+                        color: Theme.muted;
+                    }
+                    ia := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.details();
+                        }
+                    }
+                }
+            }
+        }
+        if open: EpisodeDetails {
+            ep: ep;
+            indent: 56px;
+            padding-right: 10px;
+            padding-bottom: 10px;
+        }
+    }
+}
+
+export component Drawer inherits Rectangle {
+    in property <string> tab;
+    in property <Enh> enh;
+    in property <[ChainRow]> chain;
+    in property <[Opt]> sr-families;
+    in property <[Opt]> tier-opts;
+    in property <[Opt]> targets;
+    in property <[Opt]> prescales;
+    in property <[Opt]> fg-methods;
+    in property <[Opt]> mult-opts;
+    in property <[Opt]> vfg-qualities;
+    in property <[Opt]> flow-opts;
+    in property <[Opt]> content-opts;
+    in property <[Opt]> hud-opts;
+    in property <[Opt]> sync-opts;
+    in property <[Opt]> sub-langs;
+    in property <[Opt]> aa-methods;
+    in property <[Opt]> aa-quality-opts;
+    in property <[Opt]> aa-temporal-opts;
+    in property <[Opt]> deband-opts;
+    in property <[Opt]> leveling-opts;
+    in property <string> nv-hint;
+    in property <VrrView> vrr;
+    in property <AudioOut> audio-out;
+    in property <[TrackItem]> audio-tracks;
+    in property <[TrackItem]> sub-tracks;
+    in property <SubView> subv;
+    in property <float> volume;
+    in property <bool> muted;
+    in property <bool> scope-show;
+    in property <string> scope-note;
+    in property <EpisodesHead> eps-head;
+    in property <[EpRow]> eps;
+    in property <int> now-index: -1;
+    in-out property <string> open-ep;
+    in-out property <length> scroll <=> body.content-y;
+    callback tab-clicked(string);
+    callback set-bool(string, bool);
+    callback set-str(string, string);
+    callback set-index(string, int);
+    callback set-num(string, float);
+    callback audio(int);
+    callback sub(int);
+    callback add-sub();
+    callback play-ep(string);
+    callback add-folder();
+    callback vrr-allow();
+    callback vrr-restore();
+    width: 380px;
+    background: Theme.bg-2;
+    Rectangle {
+        x: 0;
+        width: 1px;
+        background: Theme.line;
+    }
+    VerticalLayout {
+        padding-left: 1px;
+        // tabs
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 4px;
+                for t in [{ value: "episodes", label: "Episodes" }, { value: "picture", label: "Picture" }, { value: "motion", label: "Motion" }, { value: "audio", label: "Audio & subs" }]: Rectangle {
+                    horizontal-stretch: 1;
+                    preferred-width: 1px;
+                    height: 34px;
+                    border-radius: 9px;
+                    background: root.tab == t.value ? Theme.blue-soft : transparent;
+                    T {
+                        text: t.label;
+                        font-weight: 650;
+                        color: root.tab == t.value ? Theme.blue : tab-ta.has-hover ? Theme.text : Theme.muted;
+                    }
+                    tab-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.tab-clicked(t.value);
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+        // processing chain
+        if tab != "episodes" && enh.loaded: VerticalLayout {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+                for row in chain: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for n in row.nodes: HorizontalLayout {
+                        spacing: 6px;
+                        if !n.first: T {
+                            text: "→";
+                            color: Theme.faint;
+                            font-size: 12px;
+                        }
+                        Rectangle {
+                            height: 24px;
+                            border-radius: 7px;
+                            border-width: 1px;
+                            border-color: n.on && n.live ? #4cb8ff99 : n.on ? Theme.line-hover : Theme.line;
+                            background: n.on ? Theme.panel : transparent;
+                            drop-shadow-blur: n.on && n.live ? 10px : 0px;
+                            drop-shadow-color: #4cb8ff40;
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                T {
+                                    text: n.name;
+                                    font-size: 12px;
+                                    color: n.on && n.live ? Theme.blue : n.on ? Theme.text : Theme.faint;
+                                }
+                            }
+                            // line-through for steps that are off
+                            if !n.on: Rectangle {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                height: 1px;
+                                background: Theme.faint;
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+        // body
+        Rectangle {
+            vertical-stretch: 1;
+            body := Flickable {
+                content-width: self.width;
+                content-height: bl.preferred-height;
+                bl := VerticalLayout {
+                    width: body.width;
+                    padding: 12px;
+                    spacing: 10px;
+                    if tab != "episodes" && !enh.loaded: Lbl {
+                        text: "Engine settings load when a video opens.";
+                    }
+                    // ---------------- Episodes ----------------
+                    if tab == "episodes" && !eps-head.in-library: Group {
+                        T {
+                            text: "Not in your library";
+                            font-weight: 700;
+                        }
+                        Help {
+                            text: "This file was opened directly. Add its folder in Library to browse its episodes here.";
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Btn {
+                                text: "Add a folder";
+                                clicked => {
+                                    root.add-folder();
+                                }
+                            }
+                        }
+                    }
+                    if tab == "episodes" && eps-head.in-library: HorizontalLayout {
+                        spacing: 12px;
+                        Art {
+                            width: 44px;
+                            height: 64px;
+                            border-radius: 8px;
+                            img: eps-head.img;
+                            has-img: eps-head.has-img;
+                            c1: eps-head.c1;
+                            c2: eps-head.c2;
+                            show-initials: false;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            T {
+                                text: eps-head.title;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Help {
+                                text: eps-head.help;
+                            }
+                        }
+                    }
+                    if tab == "episodes" && eps-head.in-library: VerticalLayout {
+                        spacing: 4px;
+                        for e in eps: EpItem {
+                            ep: e;
+                            open: root.open-ep == e.file;
+                            play => {
+                                if !e.now {
+                                    root.play-ep(e.file);
+                                }
+                            }
+                            details => {
+                                root.open-ep = root.open-ep == e.file ? "" : e.file;
+                            }
+                        }
+                    }
+                    // ---------------- Picture ----------------
+                    if (tab == "picture" || tab == "motion") && nv-hint != "": Group {
+                        Help {
+                            text: nv-hint;
+                            color: Theme.warn;
+                        }
+                    }
+                    if tab == "picture" && enh.loaded: Group {
+                        Head {
+                            title: "Super resolution";
+                            checked: enh.sr;
+                            toggled(on) => {
+                                root.set-bool("fSr", on);
+                            }
+                        }
+                        Lbl {
+                            text: "Upscaling algorithm";
+                        }
+                        Select {
+                            options: sr-families;
+                            index: enh.sr-fam;
+                            selected(i) => {
+                                root.set-index("fSrFam", i);
+                            }
+                        }
+                        Lbl {
+                            text: "Tier";
+                        }
+                        Seg {
+                            options: tier-opts;
+                            value: enh.sr-tier;
+                            enabled: enh.tiers-enabled;
+                            selected(v) => {
+                                root.set-str("fSrTier", v);
+                            }
+                        }
+                        Help {
+                            text: "Higher tiers are sharper and take longer. Streaming only has Medium and Ultra.";
+                        }
+                        Lbl {
+                            text: "Target size";
+                        }
+                        Seg {
+                            options: targets;
+                            value: enh.sr-target;
+                            selected(v) => {
+                                root.set-str("fSrTarget", v);
+                            }
+                        }
+                        Head {
+                            title: "Smart SR (undo a source’s own upscale first; Standard only)";
+                            label-style: true;
+                            checked: enh.smart;
+                            toggled(on) => {
+                                root.set-bool("fSmart", on);
+                            }
+                        }
+                    }
+                    if tab == "picture" && enh.loaded: Group {
+                        Head {
+                            title: "Double super resolution";
+                            checked: enh.dual;
+                            toggled(on) => {
+                                root.set-bool("fDual", on);
+                            }
+                        }
+                        Help {
+                            text: "Finish the first SR, reduce it, then run SR again. Costs more GPU time and memory.";
+                        }
+                        if enh.dual: Lbl {
+                            text: "Reduce the first result to";
+                        }
+                        if enh.dual: Seg {
+                            options: prescales;
+                            value: enh.prescale;
+                            selected(v) => {
+                                root.set-str("fPrescale", v);
+                            }
+                        }
+                        if enh.dual: Lbl {
+                            text: "Second SR algorithm";
+                        }
+                        if enh.dual: Select {
+                            options: sr-families;
+                            index: enh.dual-fam;
+                            selected(i) => {
+                                root.set-index("fDualFam", i);
+                            }
+                        }
+                        if enh.dual: Lbl {
+                            text: "Second SR target";
+                        }
+                        if enh.dual: Seg {
+                            options: targets;
+                            value: enh.dual-target;
+                            selected(v) => {
+                                root.set-str("fDualTarget", v);
+                            }
+                        }
+                    }
+                    if tab == "picture" && enh.loaded: Group {
+                        Head {
+                            title: "Video denoise";
+                            checked: enh.den;
+                            toggled(on) => {
+                                root.set-bool("fDen", on);
+                            }
+                        }
+                        if enh.den: Lbl {
+                            text: "Luma";
+                        }
+                        if enh.den: SliderRow {
+                            value: enh.luma;
+                            minimum: 0;
+                            maximum: 100;
+                            moved(v) => {
+                                root.set-num("fLuma", v);
+                            }
+                        }
+                        if enh.den: Lbl {
+                            text: "Chroma";
+                        }
+                        if enh.den: SliderRow {
+                            value: enh.chroma;
+                            minimum: 0;
+                            maximum: 100;
+                            moved(v) => {
+                                root.set-num("fChroma", v);
+                            }
+                        }
+                    }
+                    if tab == "picture" && enh.loaded: Group {
+                        Head {
+                            title: "Debanding";
+                            checked: enh.deband;
+                            toggled(on) => {
+                                root.set-bool("fDeband", on);
+                            }
+                        }
+                        Help {
+                            text: "Smooths the colour steps in dark skies and gradients that 8-bit encodes leave, then adds a fine grain so they don’t come back.";
+                        }
+                        if enh.deband: Lbl {
+                            text: "Strength";
+                        }
+                        if enh.deband: Seg {
+                            options: deband-opts;
+                            value: enh.deband-level;
+                            selected(v) => {
+                                root.set-str("fDebandLevel", v);
+                            }
+                        }
+                    }
+                    if tab == "picture" && enh.loaded: Group {
+                        Head {
+                            title: "Anti-aliasing";
+                            checked: enh.aa;
+                            toggled(on) => {
+                                root.set-bool("fAa", on);
+                            }
+                        }
+                        Help {
+                            text: "Smooths jagged edges on the original frame, before upscaling enlarges them.";
+                        }
+                        if enh.aa: Lbl {
+                            text: "Method";
+                        }
+                        if enh.aa: Select {
+                            options: aa-methods;
+                            index: enh.aa-method;
+                            selected(i) => {
+                                root.set-index("fAaMethod", i);
+                            }
+                        }
+                        if enh.aa && enh.aa-has-quality: Lbl {
+                            text: "Quality";
+                        }
+                        if enh.aa && enh.aa-has-quality: Seg {
+                            options: aa-quality-opts;
+                            value: enh.aa-quality;
+                            selected(v) => {
+                                root.set-str("fAaQuality", v);
+                            }
+                        }
+                        if enh.aa && enh.aa-is-mlaa: Lbl {
+                            text: "Edge threshold (lower finds more edges)";
+                        }
+                        if enh.aa && enh.aa-is-mlaa: SliderRow {
+                            value: enh.aa-threshold;
+                            minimum: 2;
+                            maximum: 30;
+                            suffix: "";
+                            moved(v) => {
+                                root.set-num("fAaThreshold", v);
+                            }
+                        }
+                        if enh.aa && enh.aa-is-mlaa: Lbl {
+                            text: "Strength";
+                        }
+                        if enh.aa && enh.aa-is-mlaa: SliderRow {
+                            value: enh.aa-strength;
+                            minimum: 0;
+                            maximum: 100;
+                            moved(v) => {
+                                root.set-num("fAaStrength", v);
+                            }
+                        }
+                        if enh.aa && enh.aa-is-smaa: Lbl {
+                            text: "Temporal (experimental)";
+                        }
+                        if enh.aa && enh.aa-is-smaa: Seg {
+                            options: aa-temporal-opts;
+                            value: enh.aa-temporal;
+                            selected(v) => {
+                                root.set-str("fAaTemporal", v);
+                            }
+                        }
+                        if enh.aa && enh.aa-method == 3: Help {
+                            text: "DLAA runs NVIDIA DLSS at the video’s own size with optical-flow motion. The heaviest method; RTX GPUs only.";
+                        }
+                    }
+                    if tab == "picture" && enh.loaded: Group {
+                        Head {
+                            title: "RTX Video HDR";
+                            checked: enh.hdr;
+                            toggled(on) => {
+                                root.set-bool("fHdr", on);
+                            }
+                        }
+                        Help {
+                            text: "SDR → HDR. Shows as HDR only with Windows HDR turned on.";
+                        }
+                    }
+                    // ---------------- Motion ----------------
+                    if tab == "motion" && enh.loaded: Group {
+                        Head {
+                            title: "Frame generation";
+                            checked: enh.fg;
+                            toggled(on) => {
+                                root.set-bool("fFg", on);
+                            }
+                        }
+                        Lbl {
+                            text: "Method";
+                        }
+                        Select {
+                            options: fg-methods;
+                            index: enh.fg-method;
+                            selected(i) => {
+                                root.set-index("fFgMethod", i);
+                            }
+                        }
+                        Lbl {
+                            text: "Multiplier";
+                        }
+                        Seg {
+                            options: mult-opts;
+                            value: enh.mult;
+                            enabled: enh.fg;
+                            selected(v) => {
+                                root.set-str("fMult", v);
+                            }
+                        }
+                        Help {
+                            text: enh.mult-help;
+                        }
+                        if enh.is-vfg: Lbl {
+                            text: "VFG quality";
+                        }
+                        if enh.is-vfg: Select {
+                            options: vfg-qualities;
+                            index: enh.vfg-q;
+                            selected(i) => {
+                                root.set-index("fVfgQ", i);
+                            }
+                        }
+                        if enh.is-vfg && enh.vfg-warn: Help {
+                            color: Theme.warn;
+                            text: "High is much heavier per frame. Measured on your RTX 5070 at 4K output: High couldn’t hold 4X or more on 24 fps video, so the engine fell back to 2X (48 fps). Use Medium for 4X–6X.";
+                        }
+                        Head {
+                            title: "Adaptive multiplier";
+                            label-style: true;
+                            checked: enh.adaptive;
+                            toggled(on) => {
+                                root.set-bool("fAdaptive", on);
+                            }
+                        }
+                        Head {
+                            title: "Frame pacing repair";
+                            label-style: true;
+                            checked: enh.pacing;
+                            toggled(on) => {
+                                root.set-bool("fPacing", on);
+                            }
+                        }
+                    }
+                    if tab == "motion" && enh.loaded: Group {
+                        Head {
+                            title: "G-SYNC / variable refresh";
+                            checked: vrr.on;
+                            toggled(on) => {
+                                root.set-bool("fVrr", on);
+                            }
+                        }
+                        Help {
+                            text: "Lets the screen refresh when each frame is ready: smooth, no tearing. Used on whichever screen the video is on, where that screen supports it; anywhere else playback runs as usual.";
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Lbl {
+                                text: "This screen";
+                                horizontal-stretch: 0;
+                            }
+                            T {
+                                horizontal-stretch: 1;
+                                text: vrr.screen;
+                                font-size: 12.5px;
+                                wrap: word-wrap;
+                                horizontal-alignment: right;
+                                color: vrr.screen-tone == 1 ? Theme.good : vrr.screen-tone == 2 ? Theme.faint : vrr.screen-tone == 3 ? Theme.warn : Theme.text;
+                            }
+                        }
+                        Lbl {
+                            text: "NVIDIA driver setting for VRV";
+                        }
+                        Help {
+                            text: vrr.profile;
+                            color: vrr.profile-tone == 1 ? Theme.good : vrr.profile-tone == 3 ? Theme.warn : Theme.faint;
+                        }
+                        if vrr.can-allow || vrr.can-restore: HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            if vrr.can-allow: Btn {
+                                text: vrr.busy ? "Working…" : "Allow G-SYNC in a window";
+                                enabled: !vrr.busy;
+                                clicked => {
+                                    root.vrr-allow();
+                                }
+                            }
+                            if vrr.can-restore: Btn {
+                                text: "Restore driver setting";
+                                kind: "ghost";
+                                enabled: !vrr.busy;
+                                clicked => {
+                                    root.vrr-restore();
+                                }
+                            }
+                        }
+                    }
+                    if tab == "motion" && enh.loaded: Group {
+                        Head {
+                            title: "Timing";
+                            has-toggle: false;
+                        }
+                        Lbl {
+                            text: "Duplicate frames";
+                        }
+                        Select {
+                            options: content-opts;
+                            index: enh.content;
+                            selected(i) => {
+                                root.set-index("fContent", i);
+                            }
+                        }
+                        Help {
+                            text: "Anime is often drawn on 2s/3s. Keeping the file’s timing interpolates between real 24 fps frames; removal smooths held drawings too.";
+                        }
+                    }
+                    if tab == "motion" && enh.loaded: Group {
+                        Head {
+                            title: "Optical flow";
+                            has-toggle: false;
+                        }
+                        Help {
+                            text: "Used by DLSS, FSR and XeSS frame generation. VFG estimates motion itself.";
+                        }
+                        Lbl {
+                            text: "Motion estimation quality";
+                        }
+                        Seg {
+                            options: flow-opts;
+                            value: enh.flow;
+                            selected(v) => {
+                                root.set-str("fFlow", v);
+                            }
+                        }
+                        Head {
+                            title: "Edge refinement (stops “jelly” edges)";
+                            label-style: true;
+                            checked: enh.refine;
+                            toggled(on) => {
+                                root.set-bool("fRefine", on);
+                            }
+                        }
+                    }
+                    if tab == "motion" && enh.loaded: Group {
+                        Head {
+                            title: "Protection";
+                            has-toggle: false;
+                        }
+                        Head {
+                            title: "Protect subtitles and logos";
+                            label-style: true;
+                            checked: enh.subhold;
+                            toggled(on) => {
+                                root.set-bool("fSubHold", on);
+                            }
+                        }
+                        Lbl {
+                            text: "HUD protection";
+                        }
+                        Seg {
+                            options: hud-opts;
+                            value: enh.hud;
+                            selected(v) => {
+                                root.set-str("fHud", v);
+                            }
+                        }
+                    }
+                    // ---------------- Audio & subs ----------------
+                    if tab == "audio" && enh.loaded: Group {
+                        Head {
+                            title: "Audio track";
+                            has-toggle: false;
+                            help: "\{audio-tracks.length} found · A cycles";
+                        }
+                        if audio-tracks.length == 0: Help {
+                            text: "No audio tracks found yet.";
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            for t in audio-tracks: TrackRow {
+                                t: t;
+                                clicked => {
+                                    root.audio(t.id);
+                                }
+                            }
+                        }
+                    }
+                    if tab == "audio" && enh.loaded: Group {
+                        Head {
+                            title: "Subtitles";
+                            has-toggle: false;
+                            help: "\{sub-tracks.length - 1} found · C cycles";
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            for t in sub-tracks: TrackRow {
+                                t: t;
+                                clicked => {
+                                    root.sub(t.id);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Btn {
+                                text: "Load subtitle file…";
+                                icon: Icons.plus;
+                                clicked => {
+                                    root.add-sub();
+                                }
+                            }
+                        }
+                        Head {
+                            title: "Second subtitle track";
+                            label-style: true;
+                            checked: subv.second;
+                            toggled(on) => {
+                                root.set-bool("fSub2", on);
+                            }
+                        }
+                        if subv.second: Select {
+                            options: subv.second-opts;
+                            index: subv.second-index;
+                            selected(i) => {
+                                root.set-index("fSub2Track", i);
+                            }
+                        }
+                        Help {
+                            text: subv.second-enabled || subv.second ? "Shown at the top as plain text (dialogue only) while the main track stays at the bottom. New episodes use the language you picked last, Japanese to start. Turn it off for one track." : "Needs a second readable subtitle track in this file (or a loaded file).";
+                        }
+                        Lbl {
+                            text: "Size";
+                        }
+                        SliderRow {
+                            value: subv.scale;
+                            minimum: 50;
+                            maximum: 250;
+                            step: 5;
+                            moved(v) => {
+                                root.set-num("fSubSize", v);
+                            }
+                        }
+                        Lbl {
+                            text: "Delay (positive shows them later)";
+                        }
+                        SliderRow {
+                            value: subv.delay;
+                            minimum: -10000;
+                            maximum: 10000;
+                            step: 100;
+                            enabled: subv.delay-enabled;
+                            delay-format: true;
+                            moved(v) => {
+                                root.set-num("fSubDelay", v);
+                            }
+                        }
+                        Head {
+                            title: "Background box behind text";
+                            label-style: true;
+                            checked: subv.background;
+                            toggled(on) => {
+                                root.set-bool("fSubBg", on);
+                            }
+                        }
+                        Lbl {
+                            text: "Pick this language by default";
+                        }
+                        Select {
+                            options: sub-langs;
+                            index: subv.lang;
+                            selected(i) => {
+                                root.set-index("fSubLang", i);
+                            }
+                        }
+                        Help {
+                            text: "Subtitles are drawn over the finished picture, after upscaling and frame generation, so they stay sharp and never warp. ASS/SSA tracks use full libass styling.";
+                        }
+                    }
+                    if tab == "audio" && enh.loaded: Group {
+                        Head {
+                            title: "Output device";
+                            has-toggle: false;
+                        }
+                        Select {
+                            options: audio-out.devices;
+                            index: audio-out.index;
+                            selected(i) => {
+                                root.set-index("fAudioDev", i);
+                            }
+                        }
+                        if audio-out.note != "": Help {
+                            text: audio-out.note;
+                            color: audio-out.note-warn ? Theme.warn : Theme.faint;
+                        }
+                        Head {
+                            title: "Mix down to stereo (headphones on a 5.1 / 7.1 device)";
+                            label-style: true;
+                            checked: audio-out.downmix;
+                            toggled(on) => {
+                                root.set-bool("fDownmix", on);
+                            }
+                        }
+                    }
+                    if tab == "audio" && enh.loaded: Group {
+                        Head {
+                            title: "Volume";
+                            checked: !muted;
+                            toggled(on) => {
+                                root.set-bool("fMute", on);
+                            }
+                        }
+                        SliderRow {
+                            value: volume;
+                            minimum: 0;
+                            maximum: 200;
+                            moved(v) => {
+                                root.set-num("fVol", v);
+                            }
+                        }
+                        Lbl {
+                            text: "Levelling";
+                        }
+                        Seg {
+                            options: leveling-opts;
+                            value: audio-out.leveling;
+                            selected(v) => {
+                                root.set-str("fLeveling", v);
+                            }
+                        }
+                        Help {
+                            text: audio-out.leveling == "2" ? "Night: loud scenes are held down hard and quiet speech lifted, for late-night listening." : audio-out.leveling == "1" ? "Level: evens out loud and quiet scenes a little; dialogue comes up, explosions come down." : "Off: the soundtrack’s own dynamics.";
+                        }
+                    }
+                    if tab == "audio" && enh.loaded: Group {
+                        Head {
+                            title: "Audio sync";
+                            has-toggle: false;
+                        }
+                        Seg {
+                            options: sync-opts;
+                            value: enh.sync;
+                            selected(v) => {
+                                root.set-str("fSync", v);
+                            }
+                        }
+                        Lbl {
+                            text: "Offset (positive delays the audio)";
+                        }
+                        SliderRow {
+                            value: enh.offset;
+                            minimum: -500;
+                            maximum: 500;
+                            step: 5;
+                            suffix: " ms";
+                            moved(v) => {
+                                root.set-num("fOffset", v);
+                            }
+                        }
+                    }
+                }
+            }
+            ScrollThumb {
+                x: parent.width - 9px;
+                content-y: body.content-y;
+                content-height: body.content-height;
+                view-height: body.height;
+            }
+        }
+        // where changes are saved
+        if tab != "episodes" && enh.loaded: VerticalLayout {
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked: scope-show;
+                        toggled(on) => {
+                            root.set-bool("fScope", on);
+                        }
+                    }
+                }
+                T {
+                    horizontal-stretch: 1;
+                    text: scope-note;
+                    color: Theme.faint;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

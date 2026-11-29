@@ -1,0 +1,7 @@
+[target.x86_64-pc-windows-msvc]
+# Tests and `cargo run` need the engine DLLs on PATH; see runner.ps1.
+runner = ".cargo/runner.cmd"
+
+[alias]
+# cargo xtask <task>: build/package tasks in Rust (crates/xtask).
+xtask = "run --quiet --release -p xtask --"

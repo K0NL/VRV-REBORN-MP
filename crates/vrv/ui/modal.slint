@@ -1,0 +1,198 @@
+// "Fix match": search AniList and pick the right show (web UI: openMatch).
+import { Theme, Icons } from "theme.slint";
+import { MatchResult } from "structs.slint";
+import { T, Icon, Btn, IconBtn, ScrollThumb } from "widgets.slint";
+
+export component MatchModal inherits Rectangle {
+    in property <string> title;
+    in-out property <string> query;
+    in property <string> status;
+    in property <bool> status-warn;
+    in property <[MatchResult]> results;
+    callback search(string);
+    callback choose(int);
+    callback none();
+    callback close();
+    background: #03050aa8;
+    // a click outside the card closes it
+    TouchArea {
+        clicked => {
+            root.close();
+        }
+    }
+    card := Rectangle {
+        width: Math.min(640px, root.width * 0.92);
+        height: Math.min(lay.preferred-height, root.height * 0.82);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.bg-2;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 80px;
+        drop-shadow-offset-y: 30px;
+        drop-shadow-color: #0000008c;
+        TouchArea { }
+        lay := VerticalLayout {
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                padding-top: 14px;
+                padding-bottom: 6px;
+                T {
+                    horizontal-stretch: 1;
+                    text: "Match “" + root.title + "” on AniList";
+                    font-size: 16px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                IconBtn {
+                    icon: Icons.close;
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 8px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 38px;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: input.has-focus ? Theme.blue : Theme.line;
+                    background: Theme.panel;
+                    input := TextInput {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text <=> root.query;
+                        color: Theme.text;
+                        font-size: 14px;
+                        selection-background-color: #2f8bff80;
+                        single-line: true;
+                        accepted => {
+                            root.search(self.text);
+                        }
+                    }
+                    if root.query == "": T {
+                        x: 12px;
+                        text: "Search AniList…";
+                        color: Theme.faint;
+                    }
+                }
+                Btn {
+                    text: "Search";
+                    kind: "primary";
+                    clicked => {
+                        root.search(root.query);
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                preferred-height: rl.preferred-height;
+                min-height: 60px;
+                fl := Flickable {
+                    content-width: self.width;
+                    content-height: rl.preferred-height;
+                    rl := VerticalLayout {
+                        width: fl.width;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: 8px;
+                        spacing: 6px;
+                        if root.status != "": T {
+                            text: root.status;
+                            color: root.status-warn ? Theme.warn : Theme.faint;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                        for r in root.results: Rectangle {
+                            height: 82px;
+                            border-radius: 10px;
+                            background: Theme.panel;
+                            border-width: 1px;
+                            border-color: mta.has-hover ? #4cb8ff8c : transparent;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 46px;
+                                    height: 66px;
+                                    border-radius: 6px;
+                                    clip: true;
+                                    background: Theme.well;
+                                    if r.has-cover: Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: r.cover;
+                                        image-fit: cover;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    T {
+                                        text: r.title;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                    }
+                                    if r.romaji != "": T {
+                                        text: r.romaji;
+                                        color: Theme.faint;
+                                        font-size: 12.5px;
+                                        overflow: elide;
+                                    }
+                                    T {
+                                        text: r.info;
+                                        color: Theme.faint;
+                                        font-size: 12.5px;
+                                    }
+                                }
+                            }
+                            mta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.choose(r.id);
+                                }
+                            }
+                        }
+                    }
+                }
+                ScrollThumb {
+                    x: parent.width - 9px;
+                    content-y: fl.content-y;
+                    content-height: fl.content-height;
+                    view-height: fl.height;
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 14px;
+                alignment: end;
+                Btn {
+                    text: "None of these: don’t match this show";
+                    kind: "ghost";
+                    clicked => {
+                        root.none();
+                    }
+                }
+            }
+        }
+    }
+    init => {
+        input.focus();
+    }
+}

@@ -1,0 +1,293 @@
+// Library cards and page headings (web UI: .wide-card, .poster, .grid, h1/h2).
+import { Theme, Icons } from "theme.slint";
+import { ContinueCard, ShowCard } from "structs.slint";
+import { T, Icon, ProgressBar, Badge, Btn } from "widgets.slint";
+
+// Poster / banner art: the image when there is one, else generated art
+// (a soft glow from the top-left over a dark diagonal gradient) with initials.
+export component Art inherits Rectangle {
+    in property <image> img;
+    in property <bool> has-img;
+    in property <color> c1: #3a5a99;
+    in property <color> c2: #1d2c4a;
+    in property <string> initials;
+    in property <bool> show-initials: true;
+    in property <length> initials-size: 34px;
+    clip: true;
+    background: @linear-gradient(160deg, c2 0%, #0b1222 75%);
+    if !has-img: Rectangle {
+        property <length> r: (parent.width * 1.2 + parent.height * 0.9) * 0.36;
+        x: parent.width * 0.2 - r;
+        y: -r;
+        width: r * 2;
+        height: r * 2;
+        background: @radial-gradient(circle, c1 0%, c1.transparentize(1) 100%);
+    }
+    if has-img: Image {
+        width: parent.width;
+        height: parent.height;
+        source: img;
+        image-fit: cover;
+    }
+    if !has-img && show-initials: T {
+        x: 14px;
+        y: parent.height - self.height - 12px;
+        text: initials;
+        font-size: initials-size;
+        font-weight: 800;
+    }
+}
+
+export component H1 inherits VerticalLayout {
+    in property <string> text;
+    padding-bottom: 6px;
+    T {
+        text: root.text;
+        font-size: 28px;
+        font-weight: 700;
+        overflow: elide;
+    }
+}
+
+// h2 with its 30 px top / 14 px bottom margin and an optional count.
+export component H2 inherits HorizontalLayout {
+    in property <string> text;
+    in property <int> count: -1;
+    padding-top: 30px;
+    padding-bottom: 14px;
+    spacing: 10px;
+    alignment: start;
+    T {
+        text: root.text;
+        font-size: 18px;
+        font-weight: 700;
+    }
+    if count >= 0: T {
+        text: "\{count}";
+        font-size: 13px;
+        font-weight: 500;
+        color: Theme.faint;
+        vertical-alignment: bottom;
+    }
+}
+
+export component Lede inherits T {
+    color: Theme.muted;
+    wrap: word-wrap;
+    vertical-alignment: top;
+}
+
+// Continue watching card (16:9).
+export component WideCard inherits Rectangle {
+    in property <ContinueCard> item;
+    callback clicked();
+    width: 320px;
+    height: 180px;
+    Rectangle {
+        y: ta.has-hover ? -2px : 0px;
+        animate y { duration: 150ms; easing: ease; }
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius;
+        clip: true;
+        background: Theme.panel;
+        Art {
+            width: parent.width;
+            height: parent.height;
+            img: item.img;
+            has-img: item.has-img;
+            c1: item.c1;
+            c2: item.c2;
+            show-initials: false;
+        }
+        Rectangle {
+            background: @linear-gradient(180deg, #05080f00 30%, #05080feb 100%);
+        }
+        Rectangle {
+            x: parent.width - 48px;
+            y: 12px;
+            width: 36px;
+            height: 36px;
+            border-radius: 18px;
+            background: #4cb8ffe6;
+            opacity: ta.has-hover ? 1 : 0;
+            animate opacity { duration: 150ms; }
+            Icon {
+                d: Icons.play;
+                filled: true;
+                color: #04101f;
+            }
+        }
+        VerticalLayout {
+            x: 14px;
+            width: parent.width - 28px;
+            height: self.preferred-height;
+            y: parent.height - self.height - 14px;
+            T {
+                text: item.show;
+                font-size: 15px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            T {
+                text: item.ep;
+                font-size: 13px;
+                color: Theme.muted;
+                overflow: elide;
+            }
+            if item.pct > 0: VerticalLayout {
+                padding-top: 8px;
+                ProgressBar {
+                    pct: item.pct;
+                }
+            }
+        }
+        Rectangle {
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: ta.has-hover ? #4cb8ff80 : Theme.line;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Poster card (2:3 art, title, episode count).
+export component PosterCard inherits Rectangle {
+    in property <ShowCard> show;
+    callback clicked();
+    property <length> art-h: self.width * 1.5;
+    Rectangle {
+        y: ta.has-hover ? -3px : 0px;
+        animate y { duration: 150ms; easing: ease; }
+        width: parent.width;
+        height: art-h;
+        Art {
+            width: parent.width;
+            height: parent.height;
+            border-radius: Theme.radius;
+            img: show.img;
+            has-img: show.has-img;
+            c1: show.c1;
+            c2: show.c2;
+            initials: show.initials;
+        }
+        Rectangle {
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: ta.has-hover ? #4cb8ff8c : Theme.line;
+        }
+    }
+    T {
+        x: 0;
+        y: art-h + 10px;
+        width: parent.width;
+        text: show.title;
+        font-weight: 650;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: 0;
+        y: art-h + 31px;
+        width: parent.width;
+        height: 20px;
+        spacing: 6px;
+        alignment: start;
+        T {
+            text: show.sub;
+            font-size: 12.5px;
+            color: Theme.faint;
+            overflow: elide;
+        }
+        if show.preset: Badge {
+            text: "preset";
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// .grid: auto-fill columns of at least 170 px, 20 px gaps.
+export component PosterGrid inherits Rectangle {
+    in property <[ShowCard]> shows;
+    callback open(string);
+    property <int> cols: Math.max(1, Math.floor((self.width + 20px) / 190px));
+    property <length> cw: (self.width - 20px * (cols - 1)) / cols;
+    property <length> ch: cw * 1.5 + 54px;
+    height: shows.length == 0 ? 0px : Math.ceil(shows.length / cols) * (ch + 20px) - 20px;
+    for s[i] in shows: PosterCard {
+        x: Math.mod(i, cols) * (cw + 20px);
+        y: Math.floor(i / cols) * (ch + 20px);
+        width: cw;
+        height: ch;
+        show: s;
+        clicked => {
+            root.open(s.key);
+        }
+    }
+}
+
+// .empty: dashed box with a call to action.
+export component EmptyBox inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <string> action;
+    callback act();
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: #2a3a60;
+    background: #11182980;
+    VerticalLayout {
+        padding: 48px;
+        spacing: 6px;
+        alignment: center;
+        T {
+            text: root.title;
+            font-size: 18px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        T {
+            text: root.body;
+            color: Theme.muted;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        if action != "": HorizontalLayout {
+            padding-top: 18px;
+            alignment: center;
+            Btn {
+                text: root.action;
+                kind: "primary";
+                clicked => {
+                    root.act();
+                }
+            }
+        }
+    }
+}
+
+// .list .item: a panel row (folder lines, settings switches).
+export component ListItem inherits Rectangle {
+    border-radius: 10px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    min-height: 48px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 14px;
+        @children
+    }
+}

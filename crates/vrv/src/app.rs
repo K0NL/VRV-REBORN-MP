@@ -1,0 +1,3151 @@
+//! The app: its state, what the window shows, and what each control does.
+//! (The earlier WebView build split this between a JavaScript UI and the
+//! shell's main.rs, see archive\webview-ui-2026-11-28.zip; here it is one
+//! Rust module driving the Slint window.)
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::Value;
+use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use windows::Win32::Foundation::HWND;
+
+use crate::art::{self, ArtCache, Kind};
+use crate::library::{self, Store};
+use crate::meta::{self, MetaEvent, MetaStore};
+use crate::presets::{self, PRESETS};
+use crate::video::{VideoEvent, VideoWindow};
+use crate::{
+    AudioOut, ChainNode, ChainRow, ChipItem, ContinueCard, Enh, EpRow, EpisodesHead, Feature, KV, MainWindow, MatchResult, MetaInfo,
+    Opt, ShowCard, ShowDetail, SubView, TrackItem, VrrView,
+};
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the app. A call made while the app is already busy (for
+/// example from inside a file dialog's message loop) runs right after.
+pub fn with_app(f: impl FnOnce(&mut App) + 'static) {
+    APP.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut guard) => {
+            if let Some(app) = guard.as_mut() {
+                f(app);
+            }
+        }
+        Err(_) => Timer::single_shot(Duration::ZERO, move || with_app(f)),
+    })
+}
+
+pub fn on_video_event(e: VideoEvent) {
+    with_app(move |a| match e {
+        VideoEvent::Click => a.toggle_pause(),
+        VideoEvent::DoubleClick => a.toggle_fullscreen(None),
+        VideoEvent::MouseMove => a.peek_controls(),
+    });
+}
+
+/// Progress / results from the NVIDIA components installer threads.
+pub fn on_nvidia(e: crate::nvidia::NvEvent) {
+    with_app(move |a| a.nvidia_event(e));
+}
+
+/// A seek-bar preview frame from the preview worker.
+pub fn on_preview_frame(generation: u64, slot: i64, frame: Option<crate::preview::Frame>) {
+    tlog(&format!("preview frame slot={slot} ok={}", frame.is_some()));
+    with_app(move |a| a.preview.frame(generation, slot, frame));
+}
+
+pub fn on_art_ready(key: String, buf: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>) {
+    with_app(move |a| {
+        if a.art.finish(key, buf) {
+            a.schedule_art_render();
+        }
+    });
+}
+
+fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(v))
+}
+fn ss(s: impl AsRef<str>) -> SharedString {
+    SharedString::from(s.as_ref())
+}
+fn opts<V: ToString>(items: impl IntoIterator<Item = (V, &'static str)>) -> ModelRc<Opt> {
+    model(items.into_iter().map(|(v, l)| Opt { value: ss(v.to_string()), label: ss(l) }).collect())
+}
+
+/// 83 -> "1:23", 3700 -> "1:01:40".
+fn fmt_time(t: f64) -> String {
+    let t = if t.is_finite() && t > 0.0 { t } else { 0.0 } as u64;
+    let (h, m, s) = (t / 3600, (t % 3600) / 60, t % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// 1234567 -> "1,234,567".
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// "2023-09-29" -> "Aired 29 Sep 2023" ("Airs …" for a future date).
+fn air_date(ymd: &str, today: &str) -> String {
+    let p: Vec<&str> = ymd.split('-').collect();
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (Some(y), Some(m), Some(d)) = (p.first(), p.get(1).and_then(|m| m.parse::<usize>().ok()), p.get(2).and_then(|d| d.parse::<u32>().ok())) else {
+        return String::new();
+    };
+    let Some(mon) = months.get(m.wrapping_sub(1)) else { return String::new() };
+    format!("{} {d} {mon} {y}", if ymd > today { "Airs" } else { "Aired" })
+}
+
+const LANGS: [(&str, &str); 41] = [
+    ("en", "English"), ("eng", "English"), ("ja", "Japanese"), ("jpn", "Japanese"), ("es", "Spanish"), ("spa", "Spanish"),
+    ("fr", "French"), ("fre", "French"), ("fra", "French"), ("de", "German"), ("ger", "German"), ("deu", "German"),
+    ("pt", "Portuguese"), ("por", "Portuguese"), ("it", "Italian"), ("ita", "Italian"), ("ru", "Russian"), ("rus", "Russian"),
+    ("zh", "Chinese"), ("chi", "Chinese"), ("zho", "Chinese"), ("ko", "Korean"), ("kor", "Korean"), ("ar", "Arabic"),
+    ("ara", "Arabic"), ("hi", "Hindi"), ("hin", "Hindi"), ("pl", "Polish"), ("pol", "Polish"), ("tr", "Turkish"),
+    ("tur", "Turkish"), ("th", "Thai"), ("tha", "Thai"), ("vi", "Vietnamese"), ("vie", "Vietnamese"), ("id", "Indonesian"),
+    ("ind", "Indonesian"), ("ms", "Malay"), ("may", "Malay"), ("nl", "Dutch"), ("dut", "Dutch"),
+];
+/// A subtitle track's language as shown on the button ("English").
+fn sub_lang(s: &player::Track) -> String {
+    if s.embedded { lang_name(&s.language) } else { file_lang(&s.name).unwrap_or_else(|| lang_name(&s.language)) }
+}
+
+/// Release groups put a "Signs & Songs" track (on-screen text only, for dub
+/// viewers) next to the full one: the last choice when dialogue is wanted.
+/// Same rule as the bridge's default pick (veyra_capi.cpp signsOnly).
+fn signs_only(t: &player::Track) -> bool {
+    let n = t.name.to_lowercase();
+    (n.contains("sign") || n.contains("song") || n.contains("forced")) && !n.contains("full") && !n.contains("dialog")
+}
+
+/// Tracks that can be the second one: readable, and not the main track.
+fn second_choices(subs: &[player::Track], primary: Option<usize>) -> Vec<usize> {
+    (0..subs.len()).filter(|&i| subs[i].usable && Some(i) != primary).collect()
+}
+
+/// The first of `choices` that `keep` accepts, tracks with dialogue first.
+fn first_dialogue(subs: &[player::Track], choices: &[usize], keep: impl Fn(&player::Track) -> bool) -> Option<usize> {
+    choices.iter().copied().filter(|&i| keep(&subs[i])).min_by_key(|&i| signs_only(&subs[i]))
+}
+
+/// A second track in `want` (a language as the button shows it, "Japanese"),
+/// if this file has one: what a new episode gets.
+fn second_in(subs: &[player::Track], primary: Option<usize>, want: &str) -> Option<usize> {
+    if want.is_empty() {
+        return None;
+    }
+    first_dialogue(subs, &second_choices(subs, primary), |t| sub_lang(t) == want)
+}
+
+/// For the switch: the remembered language if this file has it; else a
+/// different language from the main track; else any other readable track.
+fn second_candidate(subs: &[player::Track], primary: Option<usize>, want: &str) -> Option<usize> {
+    let choices = second_choices(subs, primary);
+    let main = primary.and_then(|p| subs.get(p)).map(sub_lang).unwrap_or_default();
+    second_in(subs, primary, want)
+        .or_else(|| first_dialogue(subs, &choices, |t| sub_lang(t) != main))
+        .or_else(|| first_dialogue(subs, &choices, |_| true))
+}
+
+fn lang_name(code: &str) -> String {
+    let c = code.to_ascii_lowercase();
+    let find = |k: &str| LANGS.iter().find(|(a, _)| *a == k).map(|(_, n)| n.to_string());
+    find(&c)
+        .or_else(|| find(c.split('-').next().unwrap_or("")))
+        .unwrap_or_else(|| if c.is_empty() || c == "und" { String::new() } else { c.to_uppercase() })
+}
+fn chan_name(n: u32) -> String {
+    match n {
+        0 => String::new(),
+        1 => "Mono".into(),
+        2 => "Stereo".into(),
+        6 => "5.1".into(),
+        8 => "7.1".into(),
+        n => format!("{n} ch"),
+    }
+}
+/// Language of a subtitle file from its name: "Show - 05.en.srt" -> English.
+fn file_lang(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split('.').collect();
+    parts.iter().rev().skip(1).take(2).find_map(|p| {
+        let l = lang_name(p);
+        (!l.is_empty() && l.chars().any(|c| c.is_lowercase())).then_some(l)
+    })
+}
+
+fn track_title(t: &player::Track, i: usize, kind: &str) -> String {
+    // A loaded file: its language (from the name) rather than the whole file name.
+    if !t.embedded {
+        return match file_lang(&t.name).or_else(|| Some(lang_name(&t.language)).filter(|l| !l.is_empty())) {
+            Some(l) => format!("{l} · file"),
+            None => t.name.clone(),
+        };
+    }
+    let lang = lang_name(&t.language);
+    if !t.name.is_empty() && !lang.is_empty() && !t.name.to_lowercase().contains(&lang.to_lowercase()) {
+        return format!("{lang} · {}", t.name);
+    }
+    if !t.name.is_empty() {
+        t.name.clone()
+    } else if !lang.is_empty() {
+        lang
+    } else {
+        format!("{kind} {}", i + 1)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Page {
+    Home,
+    Library,
+    Show(String),
+    Settings,
+}
+
+#[derive(Default)]
+struct Tracks {
+    audio: Vec<player::Track>,
+    audio_sel: Option<i32>,
+    subs: Vec<player::Track>,
+    sub_sel: Option<usize>,
+    /// Second track shown at the same time.
+    sub2: Option<usize>,
+}
+
+pub struct App {
+    ui: slint::Weak<MainWindow>,
+    data_dir: PathBuf,
+    store: Store,
+    meta: MetaStore,
+    meta_jobs: Sender<meta::Job>,
+    meta_error: Option<String>,
+    art: ArtCache,
+    art_timer: Timer,
+    engine: Option<player::Engine>,
+    video: Option<VideoWindow>,
+    hwnd: Option<HWND>,
+    view: library::View,
+    runtime: Option<player::RuntimeInfo>,
+    page: Page,
+    boot_start: Instant,
+    booted: bool,
+    // playback
+    file: Option<String>,
+    player_visible: bool,
+    resume: Option<f64>,
+    resumed: bool,
+    last_record: Instant,
+    last_save: Instant,
+    last_tracks: String,
+    settings: Option<player::Settings>,
+    show_key: Option<String>,
+    show_has_own: bool,
+    scope_show: bool,
+    scope_for: Option<Option<String>>,
+    stats: Option<player::Snapshot>,
+    paused: bool,
+    volume: f32,
+    muted: bool,
+    fps_history: VecDeque<f64>,
+    /// The open file failed in the engine (its window stays hidden).
+    failed: bool,
+    tracks: Tracks,
+    sub_offset: i32,
+    /// The saved "second track" preference still has to be applied to this file.
+    sub2_auto: bool,
+    /// Seek-bar preview pictures.
+    preview: crate::preview::Preview,
+    /// Settings → NVIDIA features, and the timer that watches Downloads.
+    nvidia: crate::nvidia::NvidiaSetup,
+    nv_timer: Timer,
+    drawer_open: bool,
+    drawer_tab: &'static str,
+    fullscreen: bool,
+    controls_hovered: bool,
+    tick_timer: Timer,
+    sub_timer: Timer,
+    push_timer: Timer,
+    peek_timer: Timer,
+    toasts: Vec<(u64, String)>,
+    toast_seq: u64,
+    // Fix match
+    match_key: Option<String>,
+    match_results: Vec<Value>,
+    match_status: (String, bool),
+    placement: Option<library::WindowPlacement>,
+    shut_down: bool,
+    // G-SYNC driver profile (read on a worker thread: NVAPI calls can stall)
+    vrr_profile: Option<player::VrrProfile>,
+    vrr_checking: bool,
+    vrr_busy: bool,
+    vrr_message: Option<(String, i32)>,
+    // audio outputs, refreshed when the Audio & subs tab is drawn
+    audio_devices: Vec<player::AudioDevice>,
+    audio_seen: Option<String>,
+    // chapters of the playing file (raw from the file, classified once its length is known)
+    chapters_raw: Option<Vec<player::Chapter>>,
+    chapters: Vec<crate::chapters::Chapter>,
+    chapter_now: Option<usize>,
+    upnext_shown: bool,
+    /// You cancelled the card for this file: don't show it again when it ends.
+    upnext_dismissed: bool,
+    upnext_count: i32,
+    upnext_timer: Timer,
+    prefetched: Option<String>,
+    rate: f64,
+    shot_waiting: Option<String>,
+    // the monitor the window is on: (monitor handle, width, height, HDR on)
+    screen: Option<crate::display::Screen>,
+}
+
+/// Starts the app and runs until the window closes.
+pub fn run() {
+    unsafe {
+        // Veyra's own UI thread is apartment-threaded COM; match it.
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let data_dir = library::data_dir();
+    let logs = data_dir.join("logs");
+    let _ = std::fs::create_dir_all(&logs);
+    // Veyra opens its log write-locked, so a second (or still-closing) VRV
+    // can't use engine.log; fall back to a per-process file so every run logs.
+    if player::open_log(&logs.join("engine.log").to_string_lossy()).is_err() {
+        let _ = player::open_log(&logs.join(format!("engine-{}.log", std::process::id())).to_string_lossy());
+    }
+
+    let ui = MainWindow::new().expect("main window");
+    let store = Store::load();
+    let placement = store.ui.window;
+    if let Some(p) = placement {
+        if on_a_monitor(&p) && p.width >= 640 && p.height >= 400 {
+            ui.window().set_position(slint::PhysicalPosition::new(p.x, p.y));
+            ui.window().set_size(slint::PhysicalSize::new(p.width, p.height));
+        }
+    }
+    let meta_store = MetaStore::load(&data_dir);
+    let meta_jobs = meta::spawn_worker(meta_store.cache_dir.clone(), |e: MetaEvent| {
+        let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.on_meta(e)));
+    });
+    set_static_options(&ui);
+    wire(&ui);
+    ui.window().on_close_requested(|| {
+        with_app(|a| a.shutdown());
+        slint::CloseRequestResponse::HideWindow
+    });
+    let (volume, muted) = (store.ui.volume, store.ui.muted);
+    APP.with(|cell| {
+        *cell.borrow_mut() = Some(App {
+            ui: ui.as_weak(),
+            data_dir,
+            store,
+            meta: meta_store,
+            meta_jobs,
+            meta_error: None,
+            art: ArtCache::new(),
+            art_timer: Timer::default(),
+            engine: None,
+            video: None,
+            hwnd: None,
+            view: library::View::default(),
+            runtime: None,
+            page: Page::Home,
+            boot_start: Instant::now(),
+            booted: false,
+            file: None,
+            player_visible: false,
+            resume: None,
+            resumed: false,
+            last_record: Instant::now(),
+            last_save: Instant::now(),
+            last_tracks: String::new(),
+            settings: None,
+            show_key: None,
+            show_has_own: false,
+            scope_show: false,
+            scope_for: None,
+            stats: None,
+            paused: false,
+            volume,
+            muted,
+            fps_history: VecDeque::new(),
+            failed: false,
+            tracks: Tracks::default(),
+            sub_offset: 0,
+            sub2_auto: false,
+            preview: Default::default(),
+            nvidia: crate::nvidia::NvidiaSetup::new(library::data_dir().join("downloads")),
+            nv_timer: Timer::default(),
+            drawer_open: false,
+            drawer_tab: "picture",
+            fullscreen: false,
+            controls_hovered: false,
+            tick_timer: Timer::default(),
+            sub_timer: Timer::default(),
+            push_timer: Timer::default(),
+            peek_timer: Timer::default(),
+            toasts: Vec::new(),
+            toast_seq: 0,
+            match_key: None,
+            match_results: Vec::new(),
+            match_status: (String::new(), false),
+            placement,
+            shut_down: false,
+            vrr_profile: None,
+            vrr_checking: false,
+            vrr_busy: false,
+            vrr_message: None,
+            audio_devices: Vec::new(),
+            audio_seen: None,
+            chapters_raw: None,
+            chapters: Vec::new(),
+            chapter_now: None,
+            upnext_shown: false,
+            upnext_dismissed: false,
+            upnext_count: -1,
+            upnext_timer: Timer::default(),
+            prefetched: None,
+            rate: 1.0,
+            shot_waiting: None,
+            screen: None,
+        });
+    });
+    ui.show().expect("show window");
+    // The native window exists once the event loop runs.
+    Timer::single_shot(Duration::from_millis(20), || with_app(|a| a.start()));
+    let _ = slint::run_event_loop();
+    APP.with(|cell| {
+        if let Some(a) = cell.borrow_mut().as_mut() {
+            a.shutdown();
+        }
+    });
+    // Everything is saved. Veyra's engine teardown can raise exception
+    // 0x87A in KERNELBASE after a video has played (seen since the first
+    // build, in the old app and the test player too; it does not happen
+    // under a debugger, so the cause inside the engine is still open).
+    // End the process here instead of tearing the engine down; Windows frees
+    // its GPU memory. Veyra does the same when its own shutdown hangs.
+    unsafe {
+        let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
+    }
+}
+
+/// The window's saved place is on a connected monitor (an unplugged screen
+/// must not leave the window off-screen).
+fn on_a_monitor(p: &library::WindowPlacement) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+    let pt = POINT { x: p.x + p.width as i32 / 2, y: p.y + p.height as i32 / 2 };
+    !unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+fn set_static_options(ui: &MainWindow) {
+    ui.set_sr_families(model(presets::FAMILIES.iter().map(|f| Opt { value: ss(f.id), label: ss(f.label) }).collect()));
+    ui.set_tier_opts(opts(presets::TIER_NAMES.iter().enumerate().map(|(i, n)| (i, *n))));
+    ui.set_targets(model(presets::TARGETS.iter().map(|t| Opt { value: ss(t.1), label: ss(t.2) }).collect()));
+    ui.set_prescales(opts(presets::PRESCALES));
+    ui.set_fg_methods(model(presets::FG_METHODS.iter().map(|m| Opt { value: ss(format!("{:?}", m.0)), label: ss(m.1) }).collect()));
+    ui.set_vfg_qualities(opts(presets::VFG_QUALITIES));
+    ui.set_flow_opts(opts(presets::FLOW));
+    ui.set_content_opts(opts(presets::CONTENT));
+    ui.set_hud_opts(opts(presets::HUD));
+    ui.set_sync_opts(opts(presets::SYNC));
+    ui.set_sub_langs(opts(presets::SUB_LANGS));
+    ui.set_aa_methods(model(presets::AA_METHODS.iter().enumerate().map(|(i, m)| Opt { value: ss(i.to_string()), label: ss(m.1) }).collect()));
+    ui.set_aa_temporal_opts(opts(presets::AA_TEMPORAL));
+    ui.set_deband_opts(opts(presets::DEBAND));
+    ui.set_leveling_opts(opts([(0, "Off"), (1, "Level"), (2, "Night")]));
+}
+
+/// Connects every callback of the window to the app.
+fn wire(ui: &MainWindow) {
+    ui.on_navigate(|p| {
+        with_app(move |a| {
+            a.navigate(match p.as_str() {
+                "library" => Page::Library,
+                "settings" => Page::Settings,
+                _ => Page::Home,
+            })
+        })
+    });
+    ui.on_open_show(|k| with_app(move |a| a.navigate(Page::Show(k.to_string()))));
+    ui.on_play(|f| with_app(move |a| a.play(f.as_str())));
+    // File dialogs run their own message loop: open them outside the app.
+    ui.on_add_folder(|| {
+        if let Some(folder) = rfd::FileDialog::new().set_title("Add a folder to your VRV library").pick_folder() {
+            with_app(move |a| {
+                a.store.add_folder(&folder);
+                a.store.save();
+                a.refresh_library();
+            });
+        }
+    });
+    ui.on_remove_folder(|f| {
+        with_app(move |a| {
+            a.store.remove_folder(&f);
+            a.store.save();
+            a.refresh_library();
+        })
+    });
+    ui.on_open_file(|| {
+        if let Some(f) = rfd::FileDialog::new().add_filter("Video", &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts"]).pick_file() {
+            with_app(move |a| a.play(&f.to_string_lossy()));
+        }
+    });
+    ui.on_set_watched(|f, w| {
+        with_app(move |a| {
+            a.store.set_watched(&f, w);
+            a.store.save();
+            a.refresh_library();
+        })
+    });
+    ui.on_fix_match(|k| with_app(move |a| a.open_match(k.to_string())));
+    ui.on_meta_enabled(|on| {
+        with_app(move |a| {
+            a.meta.enabled = on;
+            a.meta.save();
+            a.refresh_library();
+            a.render_meta_status();
+        })
+    });
+    ui.on_meta_refresh(|| {
+        with_app(|a| {
+            let shows: Vec<(String, String)> = a.view.shows.iter().map(|s| (s.key.clone(), s.search.clone())).collect();
+            a.meta.refresh_all(&shows, &a.meta_jobs);
+            a.render_meta_status();
+            a.toast("Refreshing show info from AniList…");
+        })
+    });
+    // player
+    ui.on_video_moved(|| with_app(|a| a.place_video()));
+    ui.on_player_back(|| with_app(|a| a.close_player()));
+    ui.on_chip(|id| with_app(move |a| a.apply_preset(id.as_str())));
+    ui.on_enhance(|| with_app(|a| a.enhance()));
+    ui.on_play_pause(|| with_app(|a| a.toggle_pause()));
+    ui.on_seek_by(|d| with_app(move |a| a.seek_by(d as f64)));
+    ui.on_seek_to(|t| {
+        with_app(move |a| {
+            if let Some(e) = &a.engine {
+                let _ = e.seek((t as f64).max(0.0));
+            }
+        })
+    });
+    ui.on_next(|| with_app(|a| a.play_next()));
+    ui.on_episodes(|| {
+        tlog("episodes button");
+        with_app(|a| a.toggle_episodes())
+    });
+    ui.on_tracks(|| with_app(|a| a.open_tracks()));
+    ui.on_mute(|| with_app(|a| a.set_volume(a.volume, !a.muted)));
+    ui.on_set_volume(|v| with_app(move |a| a.set_volume(v / 100.0, a.muted)));
+    ui.on_toggle_fullscreen(|| with_app(|a| a.toggle_fullscreen(None)));
+    ui.on_controls_hover(|h| {
+        with_app(move |a| {
+            a.controls_hovered = h;
+            if a.fullscreen {
+                a.peek_controls();
+            }
+        })
+    });
+    // drawer
+    ui.on_drawer_tab_clicked(|t| {
+        tlog(&format!("tab clicked {t}"));
+        with_app(move |a| {
+            a.drawer_tab = match t.as_str() {
+                "episodes" => "episodes",
+                "motion" => "motion",
+                "audio" => "audio",
+                _ => "picture",
+            };
+            a.render_drawer();
+            a.set_drawer(true);
+        })
+    });
+    ui.on_set_bool(|id, v| with_app(move |a| a.field_bool(id.as_str(), v)));
+    ui.on_set_str(|id, v| with_app(move |a| a.field_str(id.as_str(), v.as_str())));
+    ui.on_set_index(|id, i| with_app(move |a| a.field_index(id.as_str(), i)));
+    ui.on_set_num(|id, v| with_app(move |a| a.field_num(id.as_str(), v)));
+    ui.on_audio(|stream| {
+        with_app(move |a| {
+            if let Some(e) = &a.engine {
+                let session = e.snapshot().map(|s| s.session_id).unwrap_or(0);
+                if e.select_audio_track(session, stream).is_err() {
+                    a.toast("Could not switch the audio track");
+                }
+            }
+            a.send_tracks(true);
+        })
+    });
+    ui.on_sub(|i| with_app(move |a| a.select_sub(i)));
+    ui.on_add_sub(|| {
+        let start = APP.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().and_then(|a| a.file.clone())));
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Load a subtitle file")
+            .add_filter("Subtitles", &["srt", "ass", "ssa", "vtt", "sup", "idx", "sub", "smi", "txt"]);
+        if let Some(dir) = start.as_deref().and_then(|f| Path::new(f).parent()) {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(f) = dlg.pick_file() {
+            with_app(move |a| {
+                if let Some(e) = &a.engine {
+                    let _ = e.add_subtitle_file(&f.to_string_lossy());
+                    let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    a.toast(&format!("Loading {name}"));
+                }
+            });
+        }
+    });
+    ui.on_skip(|| with_app(|a| a.skip()));
+    ui.on_rate_click(|| with_app(|a| a.cycle_rate()));
+    ui.on_screenshot(|| with_app(|a| a.screenshot()));
+    ui.on_upnext_play(|| with_app(|a| a.upnext_play()));
+    ui.on_upnext_cancel(|| with_app(|a| a.upnext_cancel()));
+    ui.on_seek_hover(|t, x, y| with_app(move |a| a.seek_hover(t as f64, x, y)));
+    ui.on_nv_setup(|| with_app(|a| a.nv_setup()));
+    ui.on_nv_page(|| open_or_log(nvsetup::RTX_SDK_PAGE));
+    ui.on_nv_zip(|| {
+        let f = rfd::FileDialog::new()
+            .set_title("Pick the RTX Video SDK zip you downloaded from NVIDIA")
+            .add_filter("RTX Video SDK", &["zip"])
+            .set_directory(downloads_dir())
+            .pick_file();
+        if let Some(f) = f {
+            with_app(move |a| a.nv_install_zip(f));
+        }
+    });
+    ui.on_nv_cancel(|| {
+        with_app(|a| {
+            a.nvidia.cancel();
+            a.nv_timer.stop();
+            a.render_nvidia();
+        })
+    });
+    ui.on_nv_restart(|| with_app(|a| a.restart_app()));
+    ui.on_autoplay_changed(|on| {
+        with_app(move |a| {
+            a.store.playback.autoplay_next = on;
+            a.store.save();
+            if let Some(ui) = a.ui() {
+                ui.set_autoplay(on);
+            }
+        })
+    });
+    ui.on_auto_subs_changed(|on| {
+        with_app(move |a| {
+            a.store.playback.auto_subs = on;
+            a.store.save();
+            if let Some(ui) = a.ui() {
+                ui.set_auto_subs(on);
+            }
+        })
+    });
+    ui.on_vrr_allow(|| with_app(|a| a.vrr_change(true)));
+    ui.on_vrr_restore(|| with_app(|a| a.vrr_change(false)));
+    // Fix match
+    ui.on_match_search(|q| with_app(move |a| a.match_search(q.to_string())));
+    ui.on_match_choose(|id| with_app(move |a| a.match_choose(id as i64)));
+    ui.on_match_none(|| with_app(|a| a.match_none()));
+    ui.on_match_close(|| with_app(|a| a.close_match()));
+    // keyboard
+    ui.on_key(|text, modded| {
+        let mut used = false;
+        APP.with(|cell| {
+            if let Ok(mut g) = cell.try_borrow_mut() {
+                if let Some(a) = g.as_mut() {
+                    used = a.key(text.as_str(), modded);
+                }
+            }
+        });
+        used
+    });
+}
+
+/// Test runs (VRV_TEST_PAGE set) note what happened in <data dir>\test.log.
+/// The Downloads folder VRV watches for NVIDIA's SDK zip (VRV_DOWNLOADS_DIR
+/// overrides it for test runs).
+fn downloads_dir() -> PathBuf {
+    std::env::var_os("VRV_DOWNLOADS_DIR").map(PathBuf::from).unwrap_or_else(crate::display::downloads_dir)
+}
+
+/// Opens a page in the browser (test runs only log it).
+fn open_or_log(url: &str) {
+    if std::env::var_os("VRV_TEST_PAGE").is_some() {
+        tlog(&format!("would open {url}"));
+    } else {
+        crate::display::open_url(url);
+    }
+}
+
+fn tlog(msg: &str) {
+    if std::env::var_os("VRV_TEST_PAGE").is_some() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(library::data_dir().join("test.log")) {
+            let _ = writeln!(f, "{:?} {msg}", std::time::SystemTime::now());
+        }
+    }
+}
+
+fn is_key(text: &str, key: slint::platform::Key) -> bool {
+    let c: char = key.into();
+    let mut it = text.chars();
+    it.next() == Some(c) && it.next().is_none()
+}
+
+impl App {
+    fn ui(&self) -> Option<MainWindow> {
+        self.ui.upgrade()
+    }
+
+    // ---------------------------------------------------------------- startup
+
+    fn start(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let hwnd = match ui.window().window_handle().window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as *mut _)),
+            _ => None,
+        };
+        self.hwnd = hwnd;
+        self.video = hwnd.and_then(|h| VideoWindow::create(h).ok());
+        if self.placement.is_some_and(|p| p.maximized) {
+            ui.window().set_maximized(true);
+        }
+        ui.set_volume(self.volume * 100.0);
+        ui.set_muted(self.muted);
+        ui.set_autoplay(self.store.playback.autoplay_next);
+        ui.set_auto_subs(self.store.playback.auto_subs);
+        self.tick_timer.start(TimerMode::Repeated, Duration::from_millis(500), || with_app(|a| a.tick()));
+        self.boot(1);
+    }
+
+    /// Startup steps, one per event-loop turn so the splash animates between them.
+    fn boot(&mut self, step: u8) {
+        let Some(ui) = self.ui() else { return };
+        let next = |n: u8| Timer::single_shot(Duration::from_millis(16), move || with_app(move |a| a.boot(n)));
+        match step {
+            1 => {
+                ui.set_boot_progress(0.15);
+                ui.set_boot_status(ss("Loading video engine…"));
+                match player::Engine::new() {
+                    Ok(e) => {
+                        if let Some(s) = self.store.global_settings.clone() {
+                            let _ = e.set_settings(&s);
+                        }
+                        let _ = e.set_volume(self.volume, self.muted);
+                        let p = self.store.subtitles.clone();
+                        let _ = e.set_subtitle_view(p.scale, p.background, p.bottom_margin);
+                        let _ = e.set_subtitle_language(&p.language);
+                        // G-SYNC switch and audio device (shared by every file).
+                        let pb = self.store.playback.clone();
+                        let _ = e.set_presentation(&player::Presentation { variable_refresh: pb.variable_refresh, display_sync: 2 });
+                        let _ = player::set_audio_output(&pb.audio_device);
+                        let _ = player::set_stereo_downmix(pb.stereo_downmix);
+                        let _ = player::set_audio_leveling(pb.audio_leveling);
+                        self.engine = Some(e);
+                    }
+                    Err(e) => self.toast(&format!("Video engine failed to start: {e}")),
+                }
+                next(2);
+            }
+            2 => {
+                ui.set_boot_progress(0.4);
+                ui.set_boot_status(ss("Checking NVIDIA runtimes…"));
+                self.runtime = player::runtime_info().ok();
+                self.render_features();
+                next(3);
+            }
+            3 => {
+                ui.set_boot_progress(0.8);
+                ui.set_boot_status(ss("Opening your library…"));
+                self.refresh_library();
+                self.render_meta_status();
+                next(4);
+            }
+            _ => {
+                ui.set_boot_progress(1.0);
+                ui.set_boot_status(ss("Ready"));
+                // The intro animation takes about 2.4 s; startup is often
+                // faster, so the splash stays at least 2.9 s.
+                let wait = 2900u64.saturating_sub(self.boot_start.elapsed().as_millis() as u64).max(450);
+                Timer::single_shot(Duration::from_millis(wait), || {
+                    with_app(|a| {
+                        a.booted = true;
+                        if let Some(ui) = a.ui() {
+                            ui.set_app_visible(true);
+                            ui.set_splash_fading(true);
+                            ui.invoke_focus_keys();
+                        }
+                        a.render_library();
+                        a.test_hook();
+                    });
+                    Timer::single_shot(Duration::from_millis(700), || with_app(|a| {
+                        if let Some(ui) = a.ui() {
+                            ui.set_show_splash(false);
+                        }
+                    }));
+                });
+            }
+        }
+    }
+
+    /// For screenshots of each screen: VRV_TEST_PAGE = library | settings |
+    /// show (first show) | show-details | match | play:<file> | drawer:<tab>:<file>.
+    fn test_hook(&mut self) {
+        let Ok(v) = std::env::var("VRV_TEST_PAGE") else { return };
+        // VRV_TEST_NVIDIA=setup: Settings → Set up NVIDIA features, 3 s in.
+        if std::env::var("VRV_TEST_NVIDIA").as_deref() == Ok("setup") {
+            Timer::single_shot(Duration::from_secs(3), || with_app(|a| a.nv_setup()));
+        }
+        let first = self.view.shows.first().map(|s| s.key.clone()).unwrap_or_default();
+        match v.as_str() {
+            "library" => self.navigate(Page::Library),
+            "settings" => self.navigate(Page::Settings),
+            "show" => self.navigate(Page::Show(first)),
+            // show:<part of a title>: that show's page.
+            s if s.starts_with("show:") => {
+                let want = s[5..].to_lowercase();
+                // The title the app shows (AniList's once matched), exact first.
+                let shows = &self.view.shows;
+                let key = shows
+                    .iter()
+                    .find(|x| self.show_title(x).to_lowercase() == want)
+                    .or_else(|| shows.iter().find(|x| self.show_title(x).to_lowercase().contains(&want)))
+                    .or_else(|| shows.iter().find(|x| x.key.to_lowercase().contains(&want)))
+                    .map(|x| x.key.clone())
+                    .unwrap_or(first);
+                self.navigate(Page::Show(key));
+            }
+            "show-details" => {
+                self.navigate(Page::Show(first.clone()));
+                let ep = self.view.shows.first().and_then(|s| s.episodes.first()).map(|e| e.file.clone()).unwrap_or_default();
+                if let Some(ui) = self.ui() {
+                    ui.set_show_open_ep(ss(ep));
+                }
+            }
+            "match" => {
+                self.navigate(Page::Show(first.clone()));
+                self.open_match(first);
+            }
+            other => {
+                if let Some(f) = other.strip_prefix("play:") {
+                    self.play(f);
+                    // VRV_TEST_SEEK=<s> (negative: from the end), VRV_TEST_SHOT=1: after 5 s.
+                    // VRV_TEST_PAUSE=1: pause after the seek and save the frame 3 s
+                    // later, so runs with different settings capture the same frame.
+                    let seek = std::env::var("VRV_TEST_SEEK").ok().and_then(|v| v.parse::<f64>().ok());
+                    let shot = std::env::var_os("VRV_TEST_SHOT").is_some();
+                    let pause = std::env::var_os("VRV_TEST_PAUSE").is_some();
+                    Timer::single_shot(Duration::from_secs(5), move || {
+                        with_app(move |a| {
+                            if let (Some(t), Some(e), Some(s)) = (seek, &a.engine, &a.stats) {
+                                let to = if t < 0.0 { s.duration_s + t } else { t };
+                                tlog(&format!("test seek {to:.1}"));
+                                let _ = e.seek(to.max(0.0));
+                            }
+                            if pause {
+                                if let Some(e) = &a.engine {
+                                    let _ = e.pause(true);
+                                }
+                                if shot {
+                                    Timer::single_shot(Duration::from_secs(3), || with_app(|a| a.screenshot()));
+                                }
+                            } else if shot {
+                                a.screenshot();
+                            }
+                            if let Some(r) = std::env::var("VRV_TEST_RATE").ok().and_then(|v| v.parse::<f64>().ok()) {
+                                a.set_rate(r);
+                            }
+                            // VRV_TEST_HOVER=<0..1>: a seek-bar preview there, 3 s later.
+                            if let Some(f) = std::env::var("VRV_TEST_HOVER").ok().and_then(|v| v.parse::<f64>().ok()) {
+                                Timer::single_shot(Duration::from_secs(3), move || with_app(move |a| a.test_hover(f)));
+                            }
+                        })
+                    });
+                } else if let Some(rest) = other.strip_prefix("drawer:") {
+                    let (tab, f) = rest.split_once(':').unwrap_or(("picture", ""));
+                    let first_ep = self.view.shows.first().and_then(|s| s.episodes.first()).map(|e| e.file.clone()).unwrap_or_default();
+                    let f = if f == "first" { first_ep.as_str() } else { f };
+                    tlog(&format!("test drawer tab={tab} file={f}"));
+                    self.play(f);
+                    // VRV_TEST_SEEK=<s>: as for play:, 5 s in.
+                    if let Some(t) = std::env::var("VRV_TEST_SEEK").ok().and_then(|v| v.parse::<f64>().ok()) {
+                        Timer::single_shot(Duration::from_secs(5), move || {
+                            with_app(move |a| {
+                                if let Some(e) = &a.engine {
+                                    let _ = e.seek(t.max(0.0));
+                                }
+                            })
+                        });
+                    }
+                    self.drawer_tab = match tab {
+                        "episodes" => "episodes",
+                        "motion" => "motion",
+                        "audio" => "audio",
+                        _ => "picture",
+                    };
+                    self.render_drawer();
+                    self.set_drawer(true);
+                    // VRV_TEST_SCROLL=<px>: scroll the drawer to a group further down.
+                    if let Some(px) = std::env::var("VRV_TEST_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+                        Timer::single_shot(Duration::from_millis(400), move || {
+                            with_app(move |a| {
+                                if let Some(ui) = a.ui() {
+                                    ui.set_drawer_scroll(-px);
+                                }
+                            })
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Saves everything (watch progress, volume, window place) and stops
+    /// playback. Runs once, when the window closes.
+    fn shutdown(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        self.shut_down = true;
+        self.remember_placement();
+        if let Some(mut p) = self.placement {
+            p.maximized = !self.fullscreen && self.ui().is_some_and(|u| u.window().is_maximized());
+            self.store.ui.window = Some(p);
+        }
+        self.store.ui.volume = self.volume;
+        self.store.ui.muted = self.muted;
+        self.stop_playback(false);
+        self.store.save();
+        self.meta.save();
+    }
+
+    /// The window's normal place and size (not while fullscreen/maximized/minimized).
+    fn remember_placement(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let w = ui.window();
+        if self.fullscreen || w.is_maximized() || w.is_minimized() {
+            return;
+        }
+        let (pos, size) = (w.position(), w.size());
+        if size.width < 200 || size.height < 200 {
+            return;
+        }
+        self.placement = Some(library::WindowPlacement { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false });
+    }
+
+    fn toast(&mut self, text: &str) {
+        self.toast_seq += 1;
+        let id = self.toast_seq;
+        self.toasts.push((id, text.to_string()));
+        self.render_toasts();
+        Timer::single_shot(Duration::from_millis(4200), move || {
+            with_app(move |a| {
+                a.toasts.retain(|(i, _)| *i != id);
+                a.render_toasts();
+            })
+        });
+    }
+
+    fn render_toasts(&self) {
+        if let Some(ui) = self.ui() {
+            ui.set_toasts(model(self.toasts.iter().map(|(_, t)| ss(t)).collect()));
+        }
+    }
+
+    // ---------------------------------------------------------------- library
+
+    fn navigate(&mut self, page: Page) {
+        self.page = page;
+        self.preview.hide();
+        if let Some(ui) = self.ui() {
+            ui.set_page(ss(match self.page {
+                Page::Home => "home",
+                Page::Library => "library",
+                Page::Show(_) => "show",
+                Page::Settings => "settings",
+            }));
+            ui.set_show_scroll(0.0);
+            ui.set_show_open_ep(ss(""));
+            ui.set_show_desc_open(false);
+        }
+        self.render_library();
+    }
+
+    /// Re-reads the library folders, queues AniList lookups for new shows
+    /// and redraws everything that lists shows or episodes.
+    fn refresh_library(&mut self) {
+        let mut view = self.store.view();
+        for show in &mut view.shows {
+            let titles: Vec<&str> = show.episodes.iter().map(|e| e.title.as_str()).collect();
+            show.search = meta::search_name(&show.title, &titles);
+        }
+        let shows: Vec<(String, String)> = view.shows.iter().map(|s| (s.key.clone(), s.search.clone())).collect();
+        self.view = view;
+        if self.meta.queue_missing(&shows, &self.meta_jobs) > 0 {
+            self.render_meta_status();
+        }
+        self.render_library();
+        if self.file.is_some() {
+            self.update_next_button();
+            if self.drawer_open && self.drawer_tab == "episodes" {
+                self.render_drawer();
+            }
+        }
+    }
+
+    /// AniList data of a show when it is matched.
+    fn matched(&self, key: &str) -> Option<&meta::ShowMeta> {
+        self.meta.shows.get(key).filter(|m| m.id.is_some() && !m.not_found && self.meta.enabled)
+    }
+
+    fn meta_file(&self, rel: &Option<String>) -> Option<String> {
+        rel.as_ref().map(|r| self.meta.cache_dir.join(r).to_string_lossy().into_owned())
+    }
+
+    fn show_title(&self, s: &library::Show) -> String {
+        self.matched(&s.key).map(|m| m.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| s.title.clone())
+    }
+
+    /// (image, has image, glow colour, base colour) for a show's poster.
+    fn show_art(&mut self, s: &library::Show, kind: Kind) -> (Image, bool, slint::Color, slint::Color) {
+        let title = self.show_title(s);
+        let (c1, c2) = art::colors(&title);
+        let cover = self.matched(&s.key).and_then(|m| self.meta_file(&m.cover));
+        let banner = self.matched(&s.key).and_then(|m| self.meta_file(&m.banner));
+        let path = match kind {
+            Kind::Banner => s.poster.clone().or(banner).or(cover),
+            _ => s.poster.clone().or(cover),
+        };
+        let img = path.and_then(|p| self.art.file(&p, kind));
+        (img.clone().unwrap_or_default(), img.is_some(), c1, c2)
+    }
+
+    fn episode_title(&self, show_key: &str, e: &library::Episode) -> String {
+        e.number
+            .and_then(|n| self.matched(show_key).and_then(|m| m.episode_titles.get(&n).filter(|t| !t.is_empty()).cloned()))
+            .unwrap_or_else(|| e.title.clone())
+    }
+
+    fn ep_row(&mut self, show_key: &str, e: &library::Episode, now: bool, today: &str) -> EpRow {
+        let pct = if e.dur > 0.0 { (e.pos / e.dur * 100.0).min(100.0) } else { 0.0 };
+        let m = self.matched(show_key).cloned();
+        let thumb_path = e.number.and_then(|n| m.as_ref().and_then(|m| m.episode_thumbs.get(&n).cloned())).map(|f| self.meta.cache_dir.join(f).to_string_lossy().into_owned());
+        let thumb = thumb_path.and_then(|p| self.art.file(&p, Kind::Thumb));
+        let info = e.number.and_then(|n| m.as_ref().and_then(|m| m.episode_info.get(&n).cloned()));
+        let state = if now {
+            "Playing".to_string()
+        } else if e.watched {
+            "Watched".to_string()
+        } else if pct > 0.0 {
+            format!("{} left", fmt_time(e.dur - e.pos))
+        } else {
+            String::new()
+        };
+        let info = info.unwrap_or_default();
+        EpRow {
+            file: ss(&e.file),
+            n: ss(e.number.map(|n| n.to_string()).unwrap_or_else(|| "•".into())),
+            title: ss(self.episode_title(show_key, e)),
+            has_thumb: thumb.is_some(),
+            thumb: thumb.unwrap_or_default(),
+            pct: pct as f32,
+            watched: e.watched,
+            now,
+            state: ss(state),
+            has_details: !info.synopsis.is_empty() || !info.aired.is_empty() || !info.title_ja.is_empty() || info.length_min.is_some(),
+            title_ja: ss(&info.title_ja),
+            aired: ss(air_date(&info.aired, today)),
+            length: ss(info.length_min.map(|l| format!("{l} min")).unwrap_or_default()),
+            synopsis: ss(&info.synopsis),
+        }
+    }
+
+    fn render_library(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let view = self.view.clone();
+        let today = meta::ymd(library::now() as i64);
+        // Continue watching
+        let mut cont = Vec::new();
+        for c in &view.continue_watching {
+            let show = view.shows.iter().find(|s| s.key == c.show_key);
+            let pct = if c.dur > 0.0 { (c.pos / c.dur * 100.0).min(100.0) } else { 0.0 };
+            let show_name = show.map(|s| self.show_title(s)).unwrap_or_else(|| c.show.clone());
+            let meta_title = show.and_then(|s| s.episodes.iter().find(|e| e.file == c.file)).and_then(|e| {
+                let t = self.episode_title(&c.show_key, e);
+                (t != e.title).then_some(t)
+            });
+            let mut ep = c.number.map(|n| format!("Episode {n}")).unwrap_or_default();
+            match (&meta_title, c.number) {
+                (Some(t), Some(_)) => ep.push_str(&format!(" · {t}")),
+                (Some(t), None) => ep.push_str(t),
+                (None, None) => ep.push_str(&c.title),
+                _ => {}
+            }
+            if c.dur > 0.0 && c.pos > 0.0 {
+                ep.push_str(&format!(" · {} left", fmt_time(c.dur - c.pos)));
+            }
+            let (img, has_img, c1, c2) = match show {
+                Some(s) => {
+                    let mut s2 = s.clone();
+                    if c.poster.is_some() {
+                        s2.poster = c.poster.clone();
+                    }
+                    self.show_art(&s2, Kind::Banner)
+                }
+                None => {
+                    let (c1, c2) = art::colors(&show_name);
+                    (Image::default(), false, c1, c2)
+                }
+            };
+            cont.push(ContinueCard { file: ss(&c.file), show: ss(&show_name), ep: ss(ep), pct: pct as f32, img, has_img, c1, c2 });
+        }
+        ui.set_continue_items(model(cont));
+        // Show posters
+        let mut cards = Vec::new();
+        for s in &view.shows {
+            let title = self.show_title(s);
+            let n = s.episodes.len();
+            let watched = s.episodes.iter().filter(|e| e.watched).count();
+            let mut sub = format!("{n} episode{}", if n == 1 { "" } else { "s" });
+            if watched > 0 {
+                sub.push_str(&format!(" · {watched} watched"));
+            }
+            if let Some(y) = self.matched(&s.key).and_then(|m| m.year) {
+                sub.push_str(&format!(" · {y}"));
+            }
+            let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
+            cards.push(ShowCard { key: ss(&s.key), title: ss(&title), sub: ss(sub), preset: s.has_settings, img, has_img, c1, c2, initials: ss(art::initials(&title)) });
+        }
+        ui.set_shows(model(cards));
+        ui.set_folders(model(view.folders.iter().map(ss).collect()));
+        // Show page
+        if let Page::Show(key) = self.page.clone() {
+            match view.shows.iter().find(|s| s.key == key) {
+                None => ui.set_detail(ShowDetail { found: false, ..Default::default() }),
+                Some(s) => {
+                    let title = self.show_title(s);
+                    let m = self.matched(&s.key).cloned();
+                    let next = s.episodes.iter().find(|e| !e.watched && e.pos > 20.0)
+                        .or_else(|| s.episodes.iter().find(|e| !e.watched))
+                        .or_else(|| s.episodes.first());
+                    let label = match next {
+                        Some(e) if e.pos > 20.0 && !e.watched => format!("Resume{}", e.number.map(|n| format!(" episode {n}")).unwrap_or_default()),
+                        Some(e) => format!("Play {}", e.number.map(|n| format!("episode {n}")).unwrap_or_else(|| "next".into())),
+                        None => "Play".into(),
+                    };
+                    let watched = s.episodes.iter().filter(|e| e.watched).count();
+                    let mut facts: Vec<String> = Vec::new();
+                    if let Some(m) = &m {
+                        if let Some(y) = m.year {
+                            facts.push(y.to_string());
+                        }
+                        if !m.format.is_empty() {
+                            facts.push(m.format.clone());
+                        }
+                        if let Some(sc) = m.score {
+                            facts.push(format!("{sc}% on AniList"));
+                        }
+                    }
+                    let total = m.as_ref().and_then(|m| m.episodes).map(|e| e as usize).unwrap_or(s.episodes.len());
+                    facts.push(format!("{watched} of {total} watched"));
+                    facts.push(format!("{} file{}", s.episodes.len(), if s.episodes.len() == 1 { "" } else { "s" }));
+                    let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
+                    let banner = m.as_ref().and_then(|m| self.meta_file(&m.banner)).and_then(|p| self.art.file(&p, Kind::Banner));
+                    ui.set_detail(ShowDetail {
+                        found: true,
+                        key: ss(&s.key),
+                        title: ss(&title),
+                        romaji: ss(m.as_ref().map(|m| m.romaji.clone()).filter(|r| !r.is_empty() && *r != title).unwrap_or_default()),
+                        facts: ss(facts.join(" · ")),
+                        preset: s.has_settings,
+                        genres: model(m.as_ref().map(|m| m.genres.iter().map(ss).collect()).unwrap_or_default()),
+                        desc: ss(m.as_ref().map(|m| m.description.clone()).unwrap_or_default()),
+                        has_banner: banner.is_some(),
+                        banner: banner.unwrap_or_default(),
+                        img,
+                        has_img,
+                        c1,
+                        c2,
+                        initials: ss(art::initials(&title)),
+                        play_label: ss(label),
+                        play_file: ss(next.map(|e| e.file.clone()).unwrap_or_default()),
+                        matched: m.is_some(),
+                    });
+                    let rows: Vec<EpRow> = s.episodes.clone().iter().map(|e| self.ep_row(&s.key, e, false, &today)).collect();
+                    ui.set_detail_eps(model(rows));
+                }
+            }
+        }
+    }
+
+    fn render_features(&self) {
+        let Some(ui) = self.ui() else { return };
+        let r = self.runtime.clone();
+        let f = |ok: Option<bool>, name: &str, sub: &str| Feature { ok: ok.unwrap_or(false), name: ss(name), sub: ss(sub) };
+        ui.set_features(model(vec![
+            f(r.as_ref().map(|r| r.shaders_present), "Veyra shaders", r.as_ref().map(|r| r.shader_dir.as_str()).unwrap_or("")),
+            f(r.as_ref().map(|r| r.rtx_video_sr), "RTX Video Super Resolution", "RTX Video SDK 1.1 · Standard tiers, Smart SR"),
+            f(r.as_ref().map(|r| r.vfx_video_sr), "RTX Video SR · High bitrate / Streaming", "NVIDIA Video Effects SDK 1.3"),
+            f(r.as_ref().map(|r| r.rtx_video_hdr), "RTX Video HDR", "needs Windows HDR on for HDR output"),
+            f(r.as_ref().map(|r| r.vfg), "NVIDIA VFG frame generation", "2X–8X, from nvidia-vfx 0.2.0.0"),
+            f(r.as_ref().map(|r| r.dlss_fg), "DLSS Frame Generation", "2X–6X on RTX 50, uses optical flow"),
+            f(r.as_ref().map(|r| r.dlss_sr), "DLSS Super Resolution", "DLSS 310.9.16"),
+        ]));
+        self.render_nvidia();
+    }
+
+    // ---------------------------------------------------------------- NVIDIA components
+
+    fn render_nvidia(&self) {
+        let Some(ui) = self.ui() else { return };
+        ui.set_nv(self.nvidia.view());
+        ui.set_nv_hint(ss(self.nvidia.hint()));
+    }
+
+    /// Settings → Set up NVIDIA features: DLSS and Video Effects download from
+    /// NVIDIA now; for the RTX Video SDK the browser opens NVIDIA's page (it
+    /// asks for a sign-in) and VRV installs the zip once it is in Downloads.
+    fn nv_setup(&mut self) {
+        if self.nvidia.busy() || self.nvidia.watching() {
+            return;
+        }
+        if !nvsetup::writable(&self.nvidia.root) {
+            self.nvidia.note(
+                format!(
+                    "VRV can’t write to {} (installed for all users?). Reinstall it for your account only, or start VRV once as administrator to set this up.",
+                    self.nvidia.root.display()
+                ),
+                true,
+            );
+            return self.render_nvidia();
+        }
+        let _ = nvsetup::ensure_ngx_identity(&self.nvidia.root);
+        let missing = self.nvidia.missing();
+        tlog(&format!("nvidia setup root={} missing={missing:?}", self.nvidia.root.display()));
+        self.nvidia.download(missing.clone());
+        if missing.contains(&nvsetup::Part::RtxSdk) {
+            if let Some(zip) = nvsetup::find_sdk_zip(&downloads_dir()) {
+                tlog(&format!("nvidia sdk zip already in Downloads: {}", zip.display()));
+                self.nvidia.note("Found the RTX Video SDK in your Downloads folder: installing it.", false);
+                self.nvidia.install_zip(zip);
+            } else {
+                open_or_log(nvsetup::RTX_SDK_PAGE);
+                self.nvidia.watch();
+                self.nv_timer.start(TimerMode::Repeated, Duration::from_secs(2), || with_app(|a| a.nv_poll()));
+                self.nvidia.note(
+                    "Your browser is opening NVIDIA’s RTX Video SDK page. Sign in (or create a free NVIDIA Developer account) and press Download: VRV installs it from your Downloads folder as soon as it’s there.",
+                    false,
+                );
+            }
+        } else if !missing.is_empty() {
+            self.nvidia.note("Downloading from NVIDIA…", false);
+        }
+        self.render_nvidia();
+    }
+
+    /// While waiting for the SDK download: install it once it's complete.
+    fn nv_poll(&mut self) {
+        if let Some(zip) = self.nvidia.poll(&downloads_dir()) {
+            self.nv_timer.stop();
+            tlog(&format!("nvidia sdk zip arrived: {}", zip.display()));
+            self.nvidia.note("The RTX Video SDK download is in: installing it.", false);
+            self.nvidia.install_zip(zip);
+            self.render_nvidia();
+        } else if !self.nvidia.watching() {
+            self.nv_timer.stop();
+            self.render_nvidia();
+        }
+    }
+
+    /// Settings → Add SDK zip….
+    fn nv_install_zip(&mut self, zip: PathBuf) {
+        if self.nvidia.busy() && !self.nvidia.watching() {
+            return;
+        }
+        if !nvsetup::writable(&self.nvidia.root) {
+            self.nvidia.note(format!("VRV can’t write to {}.", self.nvidia.root.display()), true);
+            return self.render_nvidia();
+        }
+        let _ = nvsetup::ensure_ngx_identity(&self.nvidia.root);
+        self.nv_timer.stop();
+        tlog(&format!("nvidia sdk zip picked: {}", zip.display()));
+        self.nvidia.install_zip(zip);
+        self.render_nvidia();
+    }
+
+    fn nvidia_event(&mut self, e: crate::nvidia::NvEvent) {
+        match &e {
+            crate::nvidia::NvEvent::Done(p) => tlog(&format!("nvidia installed {p:?}")),
+            crate::nvidia::NvEvent::Failed(p, err) => tlog(&format!("nvidia failed {p:?}: {err}")),
+            crate::nvidia::NvEvent::Progress(..) => {}
+        }
+        self.nvidia.event(e);
+        self.render_nvidia();
+    }
+
+    /// Starts a fresh VRV and closes this one (the engine loads newly
+    /// installed NVIDIA components when it starts).
+    fn restart_app(&mut self) {
+        let Ok(exe) = std::env::current_exe() else { return };
+        self.shutdown();
+        let _ = std::process::Command::new(exe).spawn();
+        let _ = slint::quit_event_loop();
+    }
+
+    fn render_meta_status(&self) {
+        let Some(ui) = self.ui() else { return };
+        let busy = self.meta.busy();
+        ui.set_meta(MetaInfo {
+            enabled: self.meta.enabled,
+            busy: ss(if busy > 0 { format!("looking up {busy} show{}…", if busy == 1 { "" } else { "s" }) } else { String::new() }),
+            error: ss(self.meta_error.clone().unwrap_or_default()),
+        });
+    }
+
+    fn schedule_art_render(&mut self) {
+        // Images arrive in bursts: redraw once per burst.
+        if !self.art_timer.running() {
+            self.art_timer.start(TimerMode::SingleShot, Duration::from_millis(40), || {
+                with_app(|a| {
+                    a.render_library();
+                    if a.drawer_open && a.drawer_tab == "episodes" {
+                        a.render_drawer();
+                    }
+                    a.render_match_results();
+                })
+            });
+        }
+    }
+
+    fn on_meta(&mut self, e: MetaEvent) {
+        match e {
+            MetaEvent::Updated { key, meta } => {
+                if let Some(id) = meta.id {
+                    // New images can reuse the old file names.
+                    let dir = self.meta.cache_dir.join(id.to_string()).to_string_lossy().into_owned();
+                    self.art.forget_prefix(&dir);
+                }
+                self.meta.accept(&key, meta);
+                self.meta_error = None;
+                self.refresh_library();
+                self.render_meta_status();
+            }
+            MetaEvent::SearchResults { results, .. } => {
+                self.match_results = results;
+                self.match_status = if self.match_results.is_empty() {
+                    ("Nothing found. Try another name (English or Japanese title).".into(), false)
+                } else {
+                    (String::new(), false)
+                };
+                self.render_match_results();
+            }
+            MetaEvent::Failed { key, error } => {
+                match &key {
+                    Some(k) => self.meta.done(k),
+                    None => {
+                        self.match_results.clear();
+                        self.match_status = (error.clone(), true);
+                        self.render_match_results();
+                    }
+                }
+                self.meta_error = Some(error);
+                self.render_meta_status();
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Fix match
+
+    fn open_match(&mut self, key: String) {
+        let Some(show) = self.view.shows.iter().find(|s| s.key == key).cloned() else { return };
+        let q = self.meta.shows.get(&key).map(|m| m.query.clone()).filter(|q| !q.is_empty())
+            .or_else(|| (!show.search.is_empty()).then(|| show.search.clone()))
+            .unwrap_or_else(|| show.title.clone());
+        self.match_key = Some(key);
+        if let Some(ui) = self.ui() {
+            ui.set_match_title(ss(self.show_title(&show)));
+            ui.set_match_query(ss(&q));
+            ui.set_match_open(true);
+        }
+        self.match_search(q);
+    }
+
+    fn match_search(&mut self, q: String) {
+        self.match_results.clear();
+        self.match_status = ("Searching…".into(), false);
+        self.render_match_results();
+        if !q.trim().is_empty() {
+            let _ = self.meta_jobs.send(meta::Job::Search { query: q });
+        }
+    }
+
+    fn render_match_results(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        if self.match_key.is_none() {
+            return;
+        }
+        let results = self.match_results.clone();
+        let rows: Vec<MatchResult> = results
+            .iter()
+            .map(|r| {
+                let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let title = s("title");
+                let romaji = s("romaji");
+                let mut info: Vec<String> = Vec::new();
+                if let Some(y) = r.get("year").and_then(Value::as_i64) {
+                    info.push(y.to_string());
+                }
+                if !s("format").is_empty() {
+                    info.push(s("format").replace('_', " "));
+                }
+                if let Some(e) = r.get("episodes").and_then(Value::as_i64) {
+                    info.push(format!("{e} episodes"));
+                }
+                let cover = self.art.url(&s("cover"), Kind::Small);
+                MatchResult {
+                    id: r.get("id").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    romaji: ss(if romaji != title { romaji } else { String::new() }),
+                    title: ss(title),
+                    info: ss(info.join(" · ")),
+                    has_cover: cover.is_some(),
+                    cover: cover.unwrap_or_default(),
+                }
+            })
+            .collect();
+        ui.set_match_results(model(rows));
+        ui.set_match_status(ss(&self.match_status.0));
+        ui.set_match_warn(self.match_status.1);
+    }
+
+    fn match_choose(&mut self, id: i64) {
+        let Some(key) = self.match_key.clone() else { return };
+        let query = self.ui().map(|u| u.get_match_query().to_string()).unwrap_or_default();
+        let _ = self.meta_jobs.send(meta::Job::Fetch { key, id, manual: true, query });
+        self.close_match();
+        self.render_meta_status();
+        self.toast("Loading show info…");
+    }
+
+    fn match_none(&mut self) {
+        let Some(key) = self.match_key.clone() else { return };
+        // "Not this show": keep it unmatched; no automatic re-match.
+        self.meta.accept(&key, meta::ShowMeta { manual: true, not_found: true, fetched: library::now(), ..Default::default() });
+        self.close_match();
+        self.refresh_library();
+        self.toast("This show stays unmatched");
+    }
+
+    fn close_match(&mut self) {
+        self.match_key = None;
+        if let Some(ui) = self.ui() {
+            ui.set_match_open(false);
+            ui.invoke_focus_keys();
+        }
+    }
+
+    // ---------------------------------------------------------------- player
+
+    fn find_episode(&self, file: &str) -> Option<(library::Show, library::Episode)> {
+        self.view.shows.iter().find_map(|s| s.episodes.iter().find(|e| e.file == file).map(|e| (s.clone(), e.clone())))
+    }
+
+    fn play(&mut self, file: &str) {
+        let Some(ui) = self.ui() else { return };
+        let found = self.find_episode(file);
+        let name = Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string());
+        match &found {
+            Some((s, e)) => {
+                ui.set_now_show(ss(self.show_title(s)));
+                let t = self.episode_title(&s.key, e);
+                ui.set_now_title(ss(match e.number {
+                    Some(n) => format!("Episode {n} · {t}"),
+                    None => t,
+                }));
+            }
+            None => {
+                ui.set_now_show(ss(&name));
+                ui.set_now_title(ss(file));
+            }
+        }
+        self.stats = None;
+        self.failed = false;
+        self.fps_history.clear();
+        // Chapters load from the file in the background (a container read).
+        self.chapters_raw = None;
+        self.chapters.clear();
+        self.chapter_now = None;
+        self.hide_upnext();
+        self.upnext_dismissed = false;
+        ui.set_chapter_marks(model(Vec::new()));
+        ui.set_skip_label(ss(""));
+        let f = file.to_string();
+        std::thread::spawn(move || {
+            let found = player::chapters(&f).unwrap_or_default();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if a.file.as_deref() == Some(f.as_str()) {
+                        a.chapters_raw = Some(found);
+                    }
+                })
+            });
+        });
+        self.tracks = Tracks::default();
+        self.sub_offset = 0;
+        self.sub2_auto = self.store.subtitles.second;
+        self.paused = false;
+        ui.set_paused(false);
+        ui.set_position(0.0);
+        ui.set_duration(0.0);
+        ui.set_sig(model(Vec::new()));
+        ui.set_fx(model(Vec::new()));
+        ui.set_fps_now(ss("–"));
+        ui.set_fps_low(ss("–"));
+        ui.set_fps_summary(ss(""));
+        ui.set_graph_line(ss(""));
+        ui.set_graph_area(ss(""));
+        ui.set_graph_refs(ss(""));
+        ui.set_video_hint(ss("Opening…"));
+        self.player_visible = true;
+        ui.set_player_visible(true);
+        self.start_playback(file);
+        self.update_track_buttons();
+        self.update_next_button();
+        if self.drawer_open && self.drawer_tab == "episodes" {
+            self.render_drawer();
+        }
+        self.refresh_settings();
+    }
+
+    fn start_playback(&mut self, file: &str) {
+        let switching = self.file.is_some();
+        self.stop_playback(false);
+        if switching {
+            // The previous episode's progress was just saved.
+            self.refresh_library();
+        }
+        let Some(video_hwnd) = self.video.as_ref().map(|v| v.hwnd) else {
+            self.toast("Video window is not ready");
+            return;
+        };
+        // Place the video before opening: Veyra sizes its swap chain from it.
+        self.file = Some(file.to_string());
+        self.place_video();
+        let Some(engine) = &self.engine else {
+            self.file = None;
+            self.place_video();
+            self.toast("Video engine is not running");
+            return;
+        };
+        if let Some(s) = self.store.settings_for(file) {
+            let _ = engine.set_settings(&s);
+        }
+        match engine.open(video_hwnd.0, file) {
+            Ok(()) => {
+                self.last_tracks.clear();
+                self.resume = self.store.resume_at(file);
+                self.resumed = false;
+                // Keep the chosen speed across episodes.
+                if (self.rate - 1.0).abs() > 0.001 {
+                    let _ = engine.set_playback_rate(self.rate);
+                }
+                // Subtitle files next to the video (looked up off the UI thread).
+                if self.store.playback.auto_subs {
+                    let f = file.to_string();
+                    std::thread::spawn(move || {
+                        let found = crate::subs::find(Path::new(&f));
+                        if found.is_empty() {
+                            return;
+                        }
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_app(move |a| {
+                                if a.file.as_deref() != Some(f.as_str()) {
+                                    return;
+                                }
+                                if let Some(e) = &a.engine {
+                                    let n = found.iter().filter(|p| e.add_subtitle_file(&p.to_string_lossy()).is_ok()).count();
+                                    if n > 0 {
+                                        a.toast(&format!("Loaded {n} subtitle file{} from the folder", if n == 1 { "" } else { "s" }));
+                                    }
+                                }
+                            })
+                        });
+                    });
+                }
+                if let Some(ui) = self.ui() {
+                    ui.set_video_hint(ss(""));
+                }
+                self.sub_timer.start(TimerMode::Repeated, Duration::from_millis(33), || {
+                    // Subtitles are drawn ~30x/s on the window's thread.
+                    with_app(|a| {
+                        if let (Some(e), Some(_)) = (&a.engine, &a.file) {
+                            let _ = e.subtitle_tick();
+                        }
+                    });
+                });
+            }
+            Err(e) => {
+                self.file = None;
+                self.place_video();
+                self.toast(&format!("Could not open: {e}"));
+            }
+        }
+    }
+
+    fn stop_playback(&mut self, notify: bool) {
+        self.sub_timer.stop();
+        self.preview.reset();
+        if let (Some(e), Some(f)) = (&self.engine, self.file.take()) {
+            if let Ok(s) = e.snapshot() {
+                self.store.record(&f, s.position_s, s.duration_s);
+                self.store.save();
+            }
+            let _ = e.stop();
+        }
+        self.place_video();
+        if notify {
+            self.refresh_library();
+        }
+    }
+
+    fn close_player(&mut self) {
+        if self.fullscreen {
+            self.toggle_fullscreen(Some(false));
+        }
+        self.stop_playback(true);
+        self.player_visible = false;
+        self.set_drawer(false);
+        if let Some(ui) = self.ui() {
+            ui.set_player_visible(false);
+        }
+        self.place_video();
+        self.render_library();
+    }
+
+    /// Puts Veyra's window over the player's video area (physical pixels).
+    fn place_video(&self) {
+        let (Some(v), Some(ui)) = (&self.video, self.ui()) else { return };
+        tlog(&format!("place_video visible={} file={} failed={} upnext={}", self.player_visible, self.file.is_some(), self.failed, self.upnext_shown));
+        if !(self.player_visible && self.file.is_some()) || self.failed || self.upnext_shown {
+            v.place(0, 0, 1, 1, false);
+            return;
+        }
+        let s = ui.window().scale_factor();
+        let r = |l: f32| (l * s).round() as i32;
+        let (x, y) = (r(ui.get_video_x()), r(ui.get_video_y()));
+        let (w, h) = (r(ui.get_video_x() + ui.get_video_w()) - x, r(ui.get_video_y() + ui.get_video_h()) - y);
+        v.place(x, y, w, h, true);
+    }
+
+    fn tick(&mut self) {
+        self.remember_placement();
+        self.preview.idle();
+        let (Some(e), Some(file)) = (&self.engine, self.file.clone()) else { return };
+        let Ok(s) = e.snapshot() else { return };
+        // Resume once the file is open and its duration known.
+        if !self.resumed && s.running && s.duration_s > 0.0 {
+            self.resumed = true;
+            if let Some(t) = self.resume.take() {
+                let _ = e.seek(t);
+                self.toast(&format!("Resumed at {}:{:02}", (t / 60.0) as u64, (t % 60.0) as u64));
+            }
+        }
+        if self.last_record.elapsed() > Duration::from_secs(5) && s.duration_s > 0.0 {
+            self.last_record = Instant::now();
+            self.store.record(&file, s.position_s, s.duration_s);
+            if self.last_save.elapsed() > Duration::from_secs(20) {
+                self.last_save = Instant::now();
+                self.store.save();
+            }
+        }
+        self.on_stats(s);
+        self.send_tracks(false);
+    }
+
+    fn toggle_pause(&mut self) {
+        if self.file.is_none() {
+            return;
+        }
+        self.paused = !self.paused;
+        if let Some(e) = &self.engine {
+            let _ = e.pause(self.paused);
+        }
+        if let Some(ui) = self.ui() {
+            ui.set_paused(self.paused);
+        }
+    }
+
+    fn seek_by(&mut self, d: f64) {
+        if let (Some(e), Some(s)) = (&self.engine, &self.stats) {
+            let _ = e.seek((s.position_s + d).max(0.0));
+        }
+    }
+
+    fn set_volume(&mut self, v: f32, muted: bool) {
+        self.volume = v.clamp(0.0, 2.0);
+        self.muted = muted;
+        if let Some(e) = &self.engine {
+            let _ = e.set_volume(self.volume, self.muted);
+        }
+        self.store.ui.volume = self.volume;
+        self.store.ui.muted = self.muted;
+        if let Some(ui) = self.ui() {
+            ui.set_volume((self.volume * 100.0).round());
+            ui.set_muted(self.muted);
+        }
+    }
+
+    fn toggle_fullscreen(&mut self, on: Option<bool>) {
+        let on = on.unwrap_or(!self.fullscreen);
+        self.fullscreen = on;
+        if let Some(ui) = self.ui() {
+            ui.window().set_fullscreen(on);
+            ui.set_fullscreen(on);
+            ui.set_peek(false);
+        }
+        self.peek_timer.stop();
+        if let Some(v) = &self.video {
+            v.set_cursor_hidden(false);
+        }
+    }
+
+    /// Fullscreen: show the controls for 2.5 s after the mouse moves.
+    fn peek_controls(&mut self) {
+        if !self.fullscreen {
+            return;
+        }
+        if let Some(ui) = self.ui() {
+            ui.set_peek(true);
+        }
+        if let Some(v) = &self.video {
+            v.set_cursor_hidden(false);
+        }
+        self.peek_timer.start(TimerMode::SingleShot, Duration::from_millis(2500), || {
+            with_app(|a| {
+                if a.controls_hovered {
+                    a.peek_controls();
+                    return;
+                }
+                if let Some(ui) = a.ui() {
+                    ui.set_peek(false);
+                }
+                if let Some(v) = &a.video {
+                    v.set_cursor_hidden(true);
+                }
+            })
+        });
+    }
+
+    fn current_show(&self) -> Option<library::Show> {
+        self.file.as_deref().and_then(|f| self.find_episode(f)).map(|(s, _)| s)
+    }
+
+    fn next_episode(&self) -> Option<library::Episode> {
+        let show = self.current_show()?;
+        let file = self.file.as_deref()?;
+        let i = show.episodes.iter().position(|e| e.file == file)?;
+        show.episodes.get(i + 1).cloned()
+    }
+
+    fn update_next_button(&self) {
+        if let Some(ui) = self.ui() {
+            ui.set_has_next(self.next_episode().is_some());
+        }
+    }
+
+    fn play_next(&mut self) {
+        match self.next_episode() {
+            Some(n) => {
+                let label = n.number.map(|x| format!("episode {x}")).unwrap_or_else(|| n.title.clone());
+                self.play(&n.file.clone());
+                self.toast(&format!("Playing {label}"));
+            }
+            None => {
+                let msg = if self.current_show().is_some() { "This is the last episode" } else { "This file isn’t in your library" };
+                self.toast(msg);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- status bar
+
+    fn on_stats(&mut self, s: player::Snapshot) {
+        let Some(ui) = self.ui() else { return };
+        use player::Transport;
+        match s.transport {
+            Transport::Paused => self.paused = true,
+            Transport::Playing => self.paused = false,
+            _ => {}
+        }
+        ui.set_paused(self.paused);
+        let status = crate::status::english(&s.status);
+        let warning = crate::status::english(&s.backend_warning);
+        if s.failed || s.transport == Transport::Failed {
+            ui.set_video_hint(ss(if status.is_empty() { "Playback failed".to_string() } else { status.clone() }));
+            // Nothing will be drawn into the video window: show the message instead.
+            if !self.failed {
+                self.failed = true;
+                self.place_video();
+            }
+        }
+        ui.set_position(s.position_s as f32);
+        ui.set_duration(s.duration_s as f32);
+        let st = self.settings.clone();
+        let backend = st.as_ref().map(|x| x.fg_backend).unwrap_or(player::FgBackend::Vfg);
+        let mult = if s.preview_fg_multiplier > 0 { s.preview_fg_multiplier } else { st.as_ref().map(|x| x.multiplier).unwrap_or(1) };
+        let kv = |k: &str, v: String, tone: i32| KV { k: ss(k), v: ss(v), tone, extra: ss(""), extra_tone: 0 };
+        let onoff = |b: bool| (if b { "on" } else { "off" }.to_string(), if b { 1 } else { 2 });
+        // The screen the window is on (follows it between monitors).
+        if let Some(h) = self.hwnd {
+            self.screen = crate::display::query(h);
+        }
+        let mut audio = if s.audio_available {
+            kv("Audio", format!("{} track{}", s.audio_tracks, if s.audio_tracks == 1 { "" } else { "s" }), 0)
+        } else {
+            kv("Audio", "none".into(), 2)
+        };
+        if s.audio_endpoint_error != 0 {
+            audio.extra = ss(" device error");
+            audio.extra_tone = 3;
+        }
+        let colour = format!(
+            "{}{}",
+            if !s.source_hdr_label.is_empty() { s.source_hdr_label.clone() } else if s.source_hdr { "HDR".into() } else { "SDR".into() },
+            if s.video_hdr_active { " → HDR (RTX)" } else { "" }
+        );
+        let hz = if s.display_refresh_hz > 0.0 { format!(" · {} Hz", s.display_refresh_hz.round()) } else { String::new() };
+        let mut screen = match self.screen {
+            Some(sc) => kv("Screen", format!("{}×{}{hz}", sc.width, sc.height), 0),
+            None => kv("Screen", hz.trim_start_matches(" · ").to_string(), 0),
+        };
+        if let Some(sc) = self.screen {
+            screen.extra = ss(if sc.hdr { " · HDR" } else { " · SDR" });
+            screen.extra_tone = if sc.hdr { 1 } else { 0 };
+        }
+        let on = self.store.playback.variable_refresh;
+        let gsync = match s.display_vrr {
+            4 if on || s.vrr_sync => kv("G-SYNC", "active".into(), 1),
+            4 => kv("G-SYNC", "on in driver".into(), 0),
+            3 if on => kv("G-SYNC", "waiting for driver".into(), 0),
+            3 => kv("G-SYNC", "available".into(), 0),
+            2 => kv("G-SYNC", "off for this screen".into(), 3),
+            1 => kv("G-SYNC", "not supported".into(), 2),
+            _ => kv("G-SYNC", "unknown".into(), 2),
+        };
+        ui.set_sig(model(vec![
+            kv(
+                "Video file",
+                format!("{}×{} · {} fps", s.source_size.0, s.source_size.1, if s.nominal_source_fps > 0.0 { format!("{:.2}", s.nominal_source_fps) } else { "–".into() }),
+                0,
+            ),
+            kv("Content rate", if s.content_fps > 0 { format!("{} fps", s.content_fps) } else { "not measured".into() }, 0),
+            kv("Colour", colour, 0),
+            screen,
+            gsync,
+            audio,
+        ]));
+        if self.drawer_open && self.drawer_tab == "motion" {
+            self.render_vrr(&ui);
+        }
+        // "Playing on …" under the device picker: redraw only when the device in
+        // use changes (redrawing replaces the list, which would close it).
+        if self.drawer_open && self.drawer_tab == "audio" {
+            let now = player::active_audio_output().ok().flatten().map(|a| format!("{}|{}|{}|{}", a.id, a.fallback, a.channels, a.downmix));
+            if now != self.audio_seen {
+                self.audio_seen = now;
+                self.render_audio_out(&ui);
+            }
+        }
+        let (sr_v, sr_t) = onoff(s.sr_active);
+        let mut sr = kv("Super resolution", sr_v, sr_t);
+        if s.smart_sr_active {
+            sr.extra = ss(" · Smart");
+        }
+        let fg = if s.fg_active { kv("Frame generation", format!("{} {mult}X", presets::fg_short(backend)), 1) } else { kv("Frame generation", "off".into(), 2) };
+        let (hdr_v, hdr_t) = onoff(s.video_hdr_active);
+        let mut late = kv("Late (p95)", if s.late_p95_ms > 0.0 { format!("{:.1} ms", s.late_p95_ms) } else { "–".into() }, 0);
+        if s.preview_skipped > 0 {
+            late.extra = ss(format!(" · {} skipped", s.preview_skipped));
+            late.extra_tone = 3;
+        }
+        ui.set_fx(model(vec![
+            sr,
+            fg,
+            kv("RTX Video HDR", hdr_v, hdr_t),
+            kv("Frames real / generated", format!("{} / {}", thousands(s.frames.saturating_sub(s.generated)), thousands(s.generated)), 0),
+            late,
+        ]));
+        ui.set_fps_now(ss(s.submission_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into())));
+        ui.set_fps_low(ss(s.submission_low1_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into())));
+        if let Some(f) = s.submission_fps {
+            self.fps_history.push_back(f);
+            while self.fps_history.len() > 120 {
+                self.fps_history.pop_front();
+            }
+        }
+        self.draw_graph(&ui);
+        let mut parts: Vec<String> = Vec::new();
+        if s.fg_active {
+            parts.push(format!("Frame generation {mult}X · {}", presets::fg_name(backend)));
+        }
+        if s.nominal_source_fps > 0.0 {
+            parts.push(format!("Source {:.2} fps", s.nominal_source_fps));
+        }
+        if s.content_fps > 0 {
+            parts.push(format!("content {} fps", s.content_fps));
+        }
+        if s.display_refresh_hz > 0.0 {
+            parts.push(format!("display {} Hz", s.display_refresh_hz.round()));
+        }
+        if !status.is_empty() {
+            parts.push(status);
+        }
+        if !warning.is_empty() {
+            parts.push(format!("⚠ {warning}"));
+        }
+        let summary = parts.join(" · ");
+        ui.set_status_cjk(crate::status::has_cjk(&summary));
+        ui.set_fps_summary(ss(summary));
+        self.update_chapters(&ui, &s);
+        if let Some(name) = self.shot_waiting.clone() {
+            if !s.saved_frame_path.is_empty() {
+                self.shot_waiting = None;
+                let saved = Path::new(&s.saved_frame_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+                self.toast(&format!("Screenshot saved: {saved}"));
+            }
+        }
+        if s.transport == Transport::Ended && !self.upnext_shown && !self.upnext_dismissed {
+            self.show_upnext();
+        }
+        self.stats = Some(s);
+        self.paint_chain();
+    }
+
+    /// The fps line, its fill and reference lines at 60/120/144 fps.
+    fn draw_graph(&self, ui: &MainWindow) {
+        let (w, h) = (ui.get_graph_w() as f64, ui.get_graph_h() as f64);
+        let hist: Vec<f64> = self.fps_history.iter().copied().collect();
+        if hist.len() < 2 || w < 2.0 || h < 2.0 {
+            ui.set_graph_line(ss(""));
+            ui.set_graph_area(ss(""));
+            ui.set_graph_refs(ss(""));
+            return;
+        }
+        let max = hist.iter().copied().fold(30.0, f64::max) * 1.15;
+        let mut refs = String::new();
+        for r in [60.0, 120.0, 144.0] {
+            if r < max {
+                let y = h - r / max * h;
+                refs.push_str(&format!("M0 {y:.1}L{w:.1} {y:.1}"));
+            }
+        }
+        let mut line = String::new();
+        for (i, v) in hist.iter().enumerate() {
+            let (x, y) = (i as f64 / 119.0 * w, h - v / max * h);
+            line.push_str(&format!("{}{x:.1} {y:.1}", if i == 0 { "M" } else { "L" }));
+        }
+        let last_x = (hist.len() - 1) as f64 / 119.0 * w;
+        let area = format!("{line}L{last_x:.1} {h:.1}L0 {h:.1}Z");
+        ui.set_graph_refs(ss(refs));
+        ui.set_graph_line(ss(line));
+        ui.set_graph_area(ss(area));
+    }
+
+    /// The processing order shown at the top of the drawer, wrapped to its width.
+    fn paint_chain(&self) {
+        let (Some(ui), Some(s)) = (self.ui(), &self.settings) else { return };
+        let st = self.stats.as_ref();
+        let running = st.is_some_and(|x| x.running);
+        let sr_live = st.is_some_and(|x| x.sr_active);
+        let nodes = [
+            ("Input".to_string(), true, true),
+            ("Video denoise".into(), s.denoise.is_some(), s.denoise.is_some() && running),
+            ("Debanding".into(), s.deband > 0, s.deband > 0 && running),
+            ("Anti-aliasing".into(), s.anti_alias.enabled, s.anti_alias.enabled && running),
+            ("Super resolution".into(), s.sr, sr_live),
+            ("Second SR".into(), s.sr && s.dual_sr.is_some(), s.sr && s.dual_sr.is_some() && sr_live),
+            ("RTX Video HDR".into(), s.video_hdr, st.is_some_and(|x| x.video_hdr_active)),
+            (if s.multiplier > 1 { format!("Frame gen {}X", s.multiplier) } else { "Frame gen".into() }, s.multiplier > 1, st.is_some_and(|x| x.fg_active)),
+            ("Output".into(), true, true),
+        ];
+        // Drawer content is 356 px wide; 12 px Segoe UI averages ~6.4 px a character.
+        let width = |n: &str, first: bool| n.chars().count() as f32 * 6.4 + 20.0 + if first { 0.0 } else { 24.0 };
+        let mut rows: Vec<Vec<ChainNode>> = vec![Vec::new()];
+        let mut used = 0.0;
+        for (i, (name, on, live)) in nodes.iter().enumerate() {
+            let row_first = rows.last().is_some_and(|r| r.is_empty());
+            let w = width(name, i == 0);
+            if !row_first && used + w > 356.0 {
+                rows.push(Vec::new());
+                used = 0.0;
+            }
+            used += w;
+            rows.last_mut().unwrap().push(ChainNode { name: ss(name), on: *on, live: *on && *live, first: i == 0 });
+        }
+        ui.set_chain(model(rows.into_iter().map(|r| ChainRow { nodes: model(r) }).collect()));
+    }
+
+    // ---------------------------------------------------------------- settings + presets
+
+    /// Reads the engine's current settings (after open or a change).
+    fn refresh_settings(&mut self) {
+        let current = self.engine.as_ref().and_then(|e| e.settings().ok());
+        let show = self.file.as_deref().map(Store::show_key_of);
+        self.show_has_own = show.as_ref().is_some_and(|k| self.store.show_settings.contains_key(k));
+        // A show with its own saved settings keeps receiving your changes, so
+        // they survive a restart (its settings take priority when it opens).
+        if self.scope_for.as_ref() != Some(&show) {
+            self.scope_for = Some(show.clone());
+            self.scope_show = self.show_has_own;
+        }
+        self.show_key = show;
+        self.settings = current;
+        self.render_chips();
+        self.render_drawer();
+    }
+
+    fn render_chips(&self) {
+        let Some(ui) = self.ui() else { return };
+        let cur = self.settings.as_ref().and_then(presets::current_preset);
+        let mut chips: Vec<ChipItem> = PRESETS.iter().enumerate().map(|(i, p)| ChipItem { id: ss(p.id), label: ss(p.label), on: Some(i) == cur, enabled: true }).collect();
+        if cur.is_none() {
+            chips.push(ChipItem { id: ss("custom"), label: ss("Custom"), on: true, enabled: false });
+        }
+        ui.set_chips(model(chips));
+    }
+
+    fn apply_preset(&mut self, id: &str) {
+        let (Some(p), Some(s)) = (PRESETS.iter().find(|p| p.id == id), self.settings.clone()) else { return };
+        self.push_settings((p.apply)(&s));
+        self.toast(&format!("Preset: {}", p.label));
+    }
+
+    /// Shows the new settings at once and sends them to the engine 120 ms
+    /// after the last change (sliders send many).
+    fn push_settings(&mut self, next: player::Settings) {
+        self.settings = Some(next);
+        self.render_chips();
+        self.render_drawer();
+        self.push_timer.start(TimerMode::SingleShot, Duration::from_millis(120), || {
+            with_app(|a| {
+                let scope = if a.scope_show { "show" } else { "global" };
+                a.save_settings(scope);
+            })
+        });
+    }
+
+    fn save_settings(&mut self, scope: &str) {
+        let Some(s) = self.settings.clone() else { return };
+        let result = match &self.engine {
+            None => Err("video engine is not running".to_string()),
+            Some(e) => e.set_settings(&s).map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(()) => {
+                match (scope, self.file.as_deref()) {
+                    ("show", Some(f)) => {
+                        self.store.show_settings.insert(Store::show_key_of(f), s.clone());
+                    }
+                    ("clear-show", Some(f)) => {
+                        self.store.show_settings.remove(&Store::show_key_of(f));
+                    }
+                    _ => {}
+                }
+                self.store.global_settings = Some(s);
+                self.store.save();
+            }
+            Err(e) => self.toast(&format!("Setting not applied: {e}")),
+        }
+        self.refresh_settings();
+    }
+
+    // ---------------------------------------------------------------- drawer
+
+    fn set_drawer(&mut self, open: bool) {
+        tlog(&format!("set_drawer open={open} tab={}", self.drawer_tab));
+        self.drawer_open = open;
+        if let Some(ui) = self.ui() {
+            ui.set_drawer_open(open);
+            ui.set_drawer_tab(ss(self.drawer_tab));
+        }
+    }
+
+    fn enhance(&mut self) {
+        if self.drawer_open && self.drawer_tab != "episodes" {
+            self.set_drawer(false);
+            return;
+        }
+        if self.drawer_tab == "episodes" {
+            self.drawer_tab = "picture";
+        }
+        self.render_drawer();
+        self.set_drawer(true);
+    }
+
+    fn toggle_episodes(&mut self) {
+        tlog("toggle_episodes");
+        if self.drawer_open && self.drawer_tab == "episodes" {
+            self.set_drawer(false);
+            return;
+        }
+        self.drawer_tab = "episodes";
+        self.render_drawer();
+        self.set_drawer(true);
+        // Scroll the playing episode into view (rows are 48 px apart).
+        if let (Some(ui), Some(show), Some(f)) = (self.ui(), self.current_show(), self.file.clone()) {
+            if let Some(i) = show.episodes.iter().position(|e| e.file == f) {
+                ui.set_drawer_scroll(-((i as f32 * 48.0 - 220.0).max(0.0)));
+            }
+        }
+    }
+
+    fn open_tracks(&mut self) {
+        self.drawer_tab = "audio";
+        self.render_drawer();
+        self.set_drawer(true);
+    }
+
+    fn render_drawer(&mut self) {
+        tlog(&format!("render_drawer tab={}", self.drawer_tab));
+        let Some(ui) = self.ui() else { return };
+        ui.set_drawer_tab(ss(self.drawer_tab));
+        if self.drawer_tab == "episodes" {
+            self.render_episodes_panel(&ui);
+            return;
+        }
+        let Some(s) = self.settings.clone() else {
+            ui.set_enh(Enh { loaded: false, ..Default::default() });
+            return;
+        };
+        let (fam, tier) = presets::family_of(s.video_sr_quality);
+        let (dfam, _) = s.dual_sr.map(|d| presets::family_of(d.1)).unwrap_or((4, 0));
+        let fg_on = s.multiplier > 1;
+        let method = presets::fg_method(s.fg_backend);
+        let max = presets::FG_METHODS[method].2;
+        ui.set_mult_opts(model((2..=max).map(|m| Opt { value: ss(m.to_string()), label: ss(format!("{m}X")) }).collect()));
+        let hz = self.stats.as_ref().map(|x| x.display_refresh_hz).filter(|h| *h > 0.0);
+        ui.set_enh(Enh {
+            loaded: true,
+            sr: s.sr,
+            sr_fam: fam as i32,
+            sr_tier: ss(tier.to_string()),
+            tiers_enabled: presets::has_tiers(fam),
+            sr_target: ss(presets::target_id(s.sr_target)),
+            smart: s.smart_sr,
+            dual: s.dual_sr.is_some(),
+            prescale: ss(s.sr_prescale.to_string()),
+            dual_fam: dfam as i32,
+            dual_target: ss(s.dual_sr.map(|d| presets::target_id(d.0)).unwrap_or("Uhd4K")),
+            den: s.denoise.is_some(),
+            luma: s.denoise.map(|d| (d.0 * 100.0).round()).unwrap_or(20.0),
+            chroma: s.denoise.map(|d| (d.1 * 100.0).round()).unwrap_or(60.0),
+            hdr: s.video_hdr,
+            fg: fg_on,
+            fg_method: method as i32,
+            mult: ss(if fg_on { s.multiplier.to_string() } else { "0".into() }),
+            mult_help: ss(format!(
+                "24 fps anime: 5X = 120 fps, 6X = 144 fps, 8X = 192 fps.{}",
+                hz.map(|h| format!(" Your display: {} Hz.", h.round())).unwrap_or_default()
+            )),
+            is_vfg: s.fg_backend == player::FgBackend::Vfg,
+            vfg_q: presets::VFG_QUALITIES.iter().position(|q| q.0 == s.vfg_quality).unwrap_or(1) as i32,
+            vfg_warn: !matches!(s.vfg_quality, 0 | 1 | 5) && s.multiplier >= 4,
+            adaptive: s.fg_adaptive,
+            pacing: s.pacing_repair,
+            content: presets::CONTENT.iter().position(|c| c.0 == s.content_rate).unwrap_or(0) as i32,
+            flow: ss(s.flow_quality.to_string()),
+            refine: s.fg_motion_refine,
+            subhold: s.subtitle_hold,
+            hud: ss(s.hud_protect.to_string()),
+            sync: ss(s.audio_sync.to_string()),
+            offset: s.audio_offset_ms as f32,
+            aa: s.anti_alias.enabled,
+            aa_method: presets::aa_method_index(s.anti_alias.method) as i32,
+            aa_quality: ss(s.anti_alias.quality.to_string()),
+            aa_has_quality: !presets::aa_qualities(s.anti_alias.method).is_empty(),
+            aa_is_mlaa: s.anti_alias.method == player::AaMethod::Mlaa,
+            aa_threshold: (s.anti_alias.mlaa_threshold * 100.0).round(),
+            aa_strength: (s.anti_alias.mlaa_strength * 100.0).round(),
+            aa_is_smaa: s.anti_alias.method == player::AaMethod::Smaa,
+            aa_temporal: ss(s.anti_alias.temporal.to_string()),
+            deband: s.deband > 0,
+            deband_level: ss(if s.deband > 0 { s.deband.to_string() } else { "2".into() }),
+        });
+        ui.set_aa_quality_opts(opts(presets::aa_qualities(s.anti_alias.method).iter().enumerate().map(|(i, l)| (i, *l))));
+        self.render_vrr(&ui);
+        self.render_audio_out(&ui);
+        ui.set_scope_show(self.scope_show);
+        ui.set_scope_note(ss(format!(
+            "{}{}",
+            if self.scope_show { "Saving to this show only (turn off to use your global settings here)" } else { "Saving for every show" },
+            if !self.scope_show && self.show_has_own { " · this show still has its own settings" } else { "" }
+        )));
+        self.render_tracks_panel(&ui);
+        self.paint_chain();
+    }
+
+    fn render_tracks_panel(&self, ui: &MainWindow) {
+        let t = &self.tracks;
+        let audio: Vec<TrackItem> = t
+            .audio
+            .iter()
+            .enumerate()
+            .map(|(i, a)| TrackItem {
+                id: a.stream_index,
+                title: ss(track_title(a, i, "Track")),
+                sub: ss([a.codec.to_uppercase(), chan_name(a.channels)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")),
+                on: Some(a.stream_index) == t.audio_sel,
+                enabled: true,
+                tags: model(Vec::new()),
+            })
+            .collect();
+        let mut subs = vec![TrackItem { id: -1, title: ss("Off"), sub: ss(""), on: t.sub_sel.is_none(), enabled: true, tags: model(Vec::new()) }];
+        for (i, s) in t.subs.iter().enumerate() {
+            let tags: Vec<SharedString> = [(!s.embedded, "File"), (s.ass, "ASS"), (s.bitmap, "Image")].into_iter().filter(|x| x.0).map(|x| ss(x.1)).collect();
+            subs.push(TrackItem {
+                id: i as i32,
+                title: ss(track_title(s, i, "Subtitle")),
+                sub: ss([s.codec.to_uppercase(), if s.usable { String::new() } else { "unreadable".into() }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")),
+                on: Some(i) == t.sub_sel,
+                enabled: s.usable,
+                tags: model(tags),
+            });
+        }
+        ui.set_audio_tracks(model(audio));
+        ui.set_sub_tracks(model(subs));
+        let p = &self.store.subtitles;
+        let choices = second_choices(&t.subs, t.sub_sel);
+        ui.set_subv(SubView {
+            scale: (p.scale * 100.0).round() as f32,
+            background: p.background,
+            lang: presets::SUB_LANGS.iter().position(|l| l.0 == p.language).map(|i| i as i32).unwrap_or(-1),
+            delay: self.sub_offset as f32,
+            delay_enabled: t.sub_sel.is_some(),
+            second: t.sub2.is_some(),
+            second_enabled: !choices.is_empty(),
+            second_opts: model(choices.iter().map(|&i| Opt { value: ss(i.to_string()), label: ss(track_title(&t.subs[i], i, "Subtitle")) }).collect::<Vec<_>>()),
+            second_index: t.sub2.and_then(|s| choices.iter().position(|&i| i == s)).map(|p| p as i32).unwrap_or(-1),
+        });
+    }
+
+    fn render_episodes_panel(&mut self, ui: &MainWindow) {
+        let Some(show) = self.current_show() else {
+            ui.set_eps_head(EpisodesHead { in_library: false, ..Default::default() });
+            ui.set_eps(model(Vec::new()));
+            return;
+        };
+        let title = self.show_title(&show);
+        let watched = show.episodes.iter().filter(|e| e.watched).count();
+        let (img, has_img, c1, c2) = self.show_art(&show, Kind::Cover);
+        ui.set_eps_head(EpisodesHead {
+            in_library: true,
+            title: ss(title),
+            help: ss(format!("{} episodes · {watched} watched · L toggles · N next", show.episodes.len())),
+            img,
+            has_img,
+            c1,
+            c2,
+        });
+        let today = meta::ymd(library::now() as i64);
+        let playing = self.file.clone().unwrap_or_default();
+        let rows: Vec<EpRow> = show.episodes.iter().map(|e| self.ep_row(&show.key, e, e.file == playing, &today)).collect();
+        ui.set_eps(model(rows));
+    }
+
+    fn field_bool(&mut self, id: &str, on: bool) {
+        match id {
+            "fScope" => {
+                self.scope_show = on;
+                if !on && self.show_has_own {
+                    self.save_settings("clear-show");
+                }
+                self.render_drawer();
+            }
+            "fMute" => self.set_volume(self.volume, !on),
+            "fSubBg" => self.sub_view(None, Some(on), None),
+            "fVrr" => {
+                self.store.playback.variable_refresh = on;
+                self.store.save();
+                if let Some(e) = &self.engine {
+                    let _ = e.set_presentation(&player::Presentation { variable_refresh: on, display_sync: 2 });
+                }
+                if let Some(ui) = self.ui() {
+                    self.render_vrr(&ui);
+                }
+            }
+            "fSub2" => {
+                let Some(e) = &self.engine else { return };
+                let pick = if on { second_candidate(&self.tracks.subs, self.tracks.sub_sel, &self.store.subtitles.second_language) } else { None };
+                if on && pick.is_none() {
+                    self.toast("No other subtitle track to show");
+                    if let Some(ui) = self.ui() {
+                        self.render_tracks_panel(&ui);
+                    }
+                    return;
+                }
+                let _ = e.select_secondary_subtitle(pick);
+                self.store.subtitles.second = on;
+                if let Some(i) = pick {
+                    self.store.subtitles.second_language = sub_lang(&self.tracks.subs[i]);
+                }
+                self.store.save();
+                self.send_tracks(true);
+                if let Some(ui) = self.ui() {
+                    self.render_tracks_panel(&ui);
+                }
+            }
+            "fDownmix" => {
+                self.store.playback.stereo_downmix = on;
+                self.store.save();
+                let _ = player::set_stereo_downmix(on);
+                if let Some(ui) = self.ui() {
+                    self.render_audio_out(&ui);
+                }
+            }
+            _ => {
+                if let Some(n) = self.settings.as_ref().and_then(|s| presets::apply_bool(s, id, on)) {
+                    self.push_settings(n);
+                }
+            }
+        }
+    }
+
+    fn field_str(&mut self, id: &str, v: &str) {
+        if id == "fLeveling" {
+            let mode = v.parse::<u32>().unwrap_or(0).min(2);
+            self.store.playback.audio_leveling = mode;
+            self.store.save();
+            let _ = player::set_audio_leveling(mode);
+            if let Some(ui) = self.ui() {
+                self.render_audio_out(&ui);
+            }
+            return;
+        }
+        if let Some(n) = self.settings.as_ref().and_then(|s| presets::apply_str(s, id, v)) {
+            self.push_settings(n);
+        }
+    }
+
+    fn field_index(&mut self, id: &str, i: i32) {
+        if id == "fAudioDev" {
+            // Entry 0 is "Windows default"; then the devices in list order.
+            let (dev, name) = match (i as usize).checked_sub(1).and_then(|k| self.audio_devices.get(k)) {
+                Some(d) => (d.id.clone(), d.name.clone()),
+                None if i <= 0 => (String::new(), String::new()),
+                None => return, // the saved-but-unplugged entry: nothing to change
+            };
+            self.store.playback.audio_device = dev.clone();
+            self.store.playback.audio_device_name = name.clone();
+            self.store.save();
+            let _ = player::set_audio_output(&dev);
+            self.toast(&if dev.is_empty() { "Audio: Windows default output".to_string() } else { format!("Audio: {name}") });
+            if let Some(ui) = self.ui() {
+                self.render_audio_out(&ui);
+            }
+            return;
+        }
+        if id == "fSub2Track" {
+            let choices = second_choices(&self.tracks.subs, self.tracks.sub_sel);
+            let (Some(&k), Some(e)) = (choices.get(i.max(0) as usize), &self.engine) else { return };
+            let _ = e.select_secondary_subtitle(Some(k));
+            self.store.subtitles.second_language = sub_lang(&self.tracks.subs[k]);
+            self.store.save();
+            self.send_tracks(true);
+            if let Some(ui) = self.ui() {
+                self.render_tracks_panel(&ui);
+            }
+            return;
+        }
+        if id == "fSubLang" {
+            if let Some(l) = presets::SUB_LANGS.get(i.max(0) as usize) {
+                self.sub_view(None, None, Some(l.0.to_string()));
+            }
+            return;
+        }
+        if let Some(n) = self.settings.as_ref().and_then(|s| presets::apply_index(s, id, i.max(0) as usize)) {
+            self.push_settings(n);
+        }
+    }
+
+    fn field_num(&mut self, id: &str, v: f32) {
+        match id {
+            "fVol" => self.set_volume(v / 100.0, self.muted),
+            "fSubSize" => self.sub_view(Some(v as f64 / 100.0), None, None),
+            "fSubDelay" => {
+                self.sub_offset = v.round() as i32;
+                if let Some(e) = &self.engine {
+                    let _ = e.set_subtitle_offset(self.sub_offset);
+                }
+            }
+            _ => {
+                if let Some(n) = self.settings.as_ref().and_then(|s| presets::apply_num(s, id, v)) {
+                    self.push_settings(n);
+                }
+            }
+        }
+    }
+
+    /// Subtitle look (saved for every file).
+    fn sub_view(&mut self, scale: Option<f64>, background: Option<bool>, language: Option<String>) {
+        {
+            let p = &mut self.store.subtitles;
+            if let Some(v) = scale {
+                p.scale = v.clamp(0.4, 3.0);
+            }
+            if let Some(v) = background {
+                p.background = v;
+            }
+            if let Some(v) = language {
+                p.language = v;
+            }
+        }
+        let p = self.store.subtitles.clone();
+        self.store.save();
+        if let Some(e) = &self.engine {
+            let _ = e.set_subtitle_view(p.scale, p.background, p.bottom_margin);
+            let _ = e.set_subtitle_language(&p.language);
+        }
+        if let Some(ui) = self.ui() {
+            self.render_tracks_panel(&ui);
+        }
+    }
+
+    // ---------------------------------------------------------------- tracks
+
+    /// Audio + subtitle tracks (embedded subtitles arrive a moment after the
+    /// file opens): redrawn when they change.
+    fn send_tracks(&mut self, force: bool) {
+        let (Some(e), Some(_)) = (&self.engine, &self.file) else { return };
+        let (audio, audio_sel) = e.audio_tracks().unwrap_or_default();
+        let subs = e.subtitle_tracks().ok();
+        let sub2 = e.secondary_subtitle();
+        // The saved second-track preference, once this file's tracks are in.
+        if self.sub2_auto && sub2.is_none() {
+            if let Some(list) = &subs {
+                if list.selected.is_some() {
+                    // Only the remembered language on a new file (no surprise third language).
+                    let want = &self.store.subtitles.second_language;
+                    let pick = if want.is_empty() { second_candidate(&list.tracks, list.selected, "") } else { second_in(&list.tracks, list.selected, want) };
+                    if let Some(c) = pick {
+                        self.sub2_auto = false;
+                        tlog(&format!("second subtitle auto={c}"));
+                        let _ = e.select_secondary_subtitle(Some(c));
+                        return self.send_tracks(true);
+                    }
+                }
+            }
+        }
+        let sig = format!("{audio:?}{audio_sel:?}{:?}{sub2:?}", subs.as_ref().map(|s| (&s.tracks, s.selected)));
+        if !force && sig == self.last_tracks {
+            return;
+        }
+        self.last_tracks = sig;
+        let sub_sel = subs.as_ref().and_then(|s| s.selected);
+        if sub_sel != self.tracks.sub_sel {
+            self.sub_offset = 0;
+        }
+        self.tracks = Tracks { audio, audio_sel, subs: subs.map(|s| s.tracks).unwrap_or_default(), sub_sel, sub2 };
+        self.update_track_buttons();
+        if self.drawer_open && self.drawer_tab == "audio" {
+            if let Some(ui) = self.ui() {
+                self.render_tracks_panel(&ui);
+            }
+        }
+    }
+
+    fn update_track_buttons(&self) {
+        let Some(ui) = self.ui() else { return };
+        let t = &self.tracks;
+        let a = t.audio.iter().find(|x| Some(x.stream_index) == t.audio_sel);
+        ui.set_audio_label(ss(a.map(|a| {
+            let l = lang_name(&a.language);
+            if !l.is_empty() { l } else if !a.name.is_empty() { a.name.clone() } else { "Audio".into() }
+        }).unwrap_or_else(|| "Audio".into())));
+        ui.set_audio_visible(t.audio.len() >= 2 || a.is_some());
+        ui.set_audio_on(t.audio.len() > 1);
+        let s = t.sub_sel.and_then(|i| t.subs.get(i));
+        let label = |s: &player::Track| {
+            let l = sub_lang(s);
+            if !l.is_empty() { l } else if !s.name.is_empty() { s.name.clone() } else { "Subtitles".into() }
+        };
+        let second = t.sub2.and_then(|i| t.subs.get(i)).map(label);
+        ui.set_sub_label(ss(match (s, second) {
+            (Some(s), Some(two)) => format!("{} + {two}", label(s)),
+            (Some(s), None) => label(s),
+            (None, Some(two)) => two,
+            (None, None) if !t.subs.is_empty() => "Subtitles off".into(),
+            (None, None) => "Subtitles".into(),
+        }));
+        ui.set_subs_on(s.is_some());
+    }
+
+    fn select_sub(&mut self, i: i32) {
+        if let Some(e) = &self.engine {
+            let _ = e.select_subtitle((i >= 0).then_some(i as usize));
+        }
+        self.send_tracks(true);
+    }
+
+    fn cycle_audio(&mut self) {
+        let a = self.tracks.audio.clone();
+        if a.len() < 2 {
+            self.toast(if a.is_empty() { "No audio tracks" } else { "Only one audio track" });
+            return;
+        }
+        let i = a.iter().position(|t| Some(t.stream_index) == self.tracks.audio_sel).map(|i| i as i64).unwrap_or(-1);
+        let n = ((i + 1) as usize) % a.len();
+        if let Some(e) = &self.engine {
+            let session = e.snapshot().map(|s| s.session_id).unwrap_or(0);
+            let _ = e.select_audio_track(session, a[n].stream_index);
+        }
+        self.send_tracks(true);
+        self.toast(&format!("Audio: {}", track_title(&a[n], n, "Track")));
+    }
+
+    fn cycle_subs(&mut self) {
+        let usable: Vec<(usize, player::Track)> = self.tracks.subs.iter().cloned().enumerate().filter(|(_, t)| t.usable).collect();
+        if usable.is_empty() {
+            self.toast("No subtitles in this file");
+            return;
+        }
+        let pos = usable.iter().position(|(i, _)| Some(*i) == self.tracks.sub_sel).map(|p| p as i64).unwrap_or(-1);
+        let next = (pos + 1) as usize;
+        if next >= usable.len() {
+            // After the last one comes Off.
+            self.select_sub(-1);
+            self.toast("Subtitles off");
+            return;
+        }
+        let (i, t) = usable[next].clone();
+        self.select_sub(i as i32);
+        self.toast(&format!("Subtitles: {}", track_title(&t, i, "Subtitle")));
+    }
+
+    // ---------------------------------------------------------------- keyboard
+
+    fn key(&mut self, text: &str, modded: bool) -> bool {
+        use slint::platform::Key;
+        tlog(&format!("key {text:?} modded={modded}"));
+        if self.match_key.is_some() {
+            if is_key(text, Key::Escape) {
+                self.close_match();
+                return true;
+            }
+            return false;
+        }
+        if self.file.is_none() || !self.player_visible || modded {
+            return false;
+        }
+        let lower = text.to_lowercase();
+        // The Up next card takes Enter (play now) and Esc (cancel).
+        if self.upnext_shown {
+            if is_key(text, Key::Return) {
+                self.upnext_play();
+                return true;
+            }
+            if is_key(text, Key::Escape) {
+                self.upnext_cancel();
+                return true;
+            }
+        }
+        if lower == "s" {
+            self.skip();
+        } else if lower == "p" {
+            self.screenshot();
+        } else if text == "]" {
+            self.step_rate(1);
+        } else if text == "[" {
+            self.step_rate(-1);
+        } else if is_key(text, Key::Backspace) {
+            self.set_rate(1.0);
+        } else if text == " " {
+            self.toggle_pause();
+        } else if is_key(text, Key::LeftArrow) {
+            self.seek_by(-10.0);
+        } else if is_key(text, Key::RightArrow) {
+            self.seek_by(10.0);
+        } else if is_key(text, Key::UpArrow) {
+            self.set_volume(self.volume + 0.1, self.muted);
+        } else if is_key(text, Key::DownArrow) {
+            self.set_volume(self.volume - 0.1, self.muted);
+        } else if lower == "m" {
+            self.set_volume(self.volume, !self.muted);
+        } else if lower == "f" {
+            self.toggle_fullscreen(None);
+        } else if lower == "e" {
+            self.enhance();
+        } else if lower == "a" {
+            self.cycle_audio();
+        } else if lower == "c" {
+            self.cycle_subs();
+        } else if lower == "l" {
+            self.toggle_episodes();
+        } else if lower == "n" {
+            self.play_next();
+        } else if is_key(text, Key::Escape) {
+            if self.drawer_open {
+                self.set_drawer(false);
+            } else if self.fullscreen {
+                self.toggle_fullscreen(Some(false));
+            } else {
+                self.close_player();
+            }
+        } else if let Some(d) = text.chars().next().filter(|c| ('1'..='5').contains(c) && text.len() == 1) {
+            let id = PRESETS[(d as u8 - b'1') as usize].id;
+            self.apply_preset(id);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+// ---------------------------------------------------------------- G-SYNC + audio output
+
+/// Where the driver profile's original state is kept before VRV changes it.
+fn vrr_backup_path() -> PathBuf {
+    library::data_dir().join("driver-profiles").join("vrr.json")
+}
+
+fn vrr_error_text(p: &player::VrrProfile) -> String {
+    use player::VrrProfileError as E;
+    if p.driver_status == -175 {
+        return "Needs administrator rights: start VRV as administrator once (right-click → Run as administrator), click again, then start it normally.".into();
+    }
+    match p.error {
+        E::Unavailable => "No NVIDIA driver settings found (needs an NVIDIA GPU and driver).".into(),
+        E::Busy => "The NVIDIA driver settings are busy; try again in a moment.".into(),
+        E::UnsafeProfile => "VRV shares a driver profile with other programs, so VRV won’t change it. Use NVIDIA Profile Inspector instead.".into(),
+        E::Changed => "The driver settings changed while VRV was working; nothing was changed. Try again.".into(),
+        E::Verification => "The driver didn’t confirm the change; check it in the NVIDIA Control Panel.".into(),
+        _ => format!("Couldn’t read the NVIDIA driver settings (status {}).", p.driver_status),
+    }
+}
+
+impl App {
+    /// The live G-SYNC state of the screen the video is on (the engine
+    /// re-checks it whenever the window moves to another monitor).
+    fn vrr_screen_text(&self) -> (String, i32) {
+        let Some(s) = self.stats.as_ref().filter(|s| s.running) else {
+            return ("Checked while a video plays".into(), 2);
+        };
+        let hz = if s.display_refresh_hz > 0.0 { format!(" · {} Hz", s.display_refresh_hz.round()) } else { String::new() };
+        let on = self.store.playback.variable_refresh;
+        match s.display_vrr {
+            4 if on || s.vrr_sync => (format!("G-SYNC active{hz}"), 1),
+            4 => (format!("G-SYNC is on in the driver; switch it on above to pace frames with it{hz}"), 0),
+            3 if on => (format!("G-SYNC requested, waiting for the driver to confirm{hz}"), 0),
+            3 => (format!("G-SYNC available{hz}"), 0),
+            2 => (format!("Supports G-SYNC, but it isn’t available in its current mode: turn G-SYNC on for this screen in the NVIDIA Control Panel{hz}"), 3),
+            1 => (format!("No G-SYNC / VRR on this screen{hz}"), 2),
+            _ => (format!("Unknown: the NVIDIA driver didn’t answer{hz}"), 2),
+        }
+    }
+
+    fn render_vrr(&mut self, ui: &MainWindow) {
+        if self.vrr_profile.is_none() && !self.vrr_checking {
+            self.vrr_check();
+        }
+        let backup = vrr_backup_path().is_file();
+        let (mut profile, mut tone, can_allow) = match &self.vrr_profile {
+            _ if self.vrr_checking && self.vrr_profile.is_none() => ("Checking…".to_string(), 2, false),
+            None => ("Couldn’t read the NVIDIA driver settings.".to_string(), 3, false),
+            Some(p) if !p.ok() => (vrr_error_text(p), 3, p.driver_status == -175),
+            Some(p) if p.configured => ("Allowed: G-SYNC can run in a window and in VRV’s full screen.".to_string(), 1, false),
+            Some(p) if !p.isolated => (vrr_error_text(&player::VrrProfile { error: player::VrrProfileError::UnsafeProfile, ..p.clone() }), 3, false),
+            Some(_) => (
+                "Not set for VRV. With the NVIDIA Control Panel on “full screen only”, G-SYNC can’t run in VRV (its full screen is a borderless window).".to_string(),
+                2,
+                true,
+            ),
+        };
+        if let Some((m, t)) = &self.vrr_message {
+            profile = format!("{m} {profile}");
+            tone = *t;
+        }
+        let (screen, screen_tone) = self.vrr_screen_text();
+        ui.set_vrr(VrrView {
+            on: self.store.playback.variable_refresh,
+            screen: ss(screen),
+            screen_tone,
+            profile: ss(profile),
+            profile_tone: tone,
+            can_allow,
+            can_restore: backup,
+            busy: self.vrr_busy,
+        });
+    }
+
+    /// Reads this exe's driver profile on a worker thread.
+    fn vrr_check(&mut self) {
+        self.vrr_checking = true;
+        std::thread::spawn(|| {
+            let r = player::vrr_profile_inspect().ok();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    a.vrr_checking = false;
+                    a.vrr_profile = r;
+                    if let Some(ui) = a.ui() {
+                        a.render_vrr(&ui);
+                    }
+                })
+            });
+        });
+    }
+
+    /// Allow (true) or restore (false) windowed G-SYNC for this exe. Allow saves
+    /// the original state first; restore puts that back and deletes the backup.
+    fn vrr_change(&mut self, allow: bool) {
+        if self.vrr_busy {
+            return;
+        }
+        self.vrr_busy = true;
+        self.vrr_message = None;
+        if let Some(ui) = self.ui() {
+            self.render_vrr(&ui);
+        }
+        let path = vrr_backup_path();
+        std::thread::spawn(move || {
+            let outcome: Result<player::VrrProfile, String> = (|| {
+                let current = player::vrr_profile_inspect().map_err(|e| e.to_string())?;
+                if !current.ok() {
+                    return Ok(current);
+                }
+                if allow {
+                    if !path.is_file() {
+                        let json = serde_json::to_vec_pretty(&current).map_err(|e| e.to_string())?;
+                        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| format!("Couldn’t save a backup ({e}); nothing was changed."))?;
+                        std::fs::write(&path, json).map_err(|e| format!("Couldn’t save a backup ({e}); nothing was changed."))?;
+                    }
+                    player::vrr_profile_repair(&current).map_err(|e| e.to_string())
+                } else {
+                    let original: player::VrrProfile = std::fs::read(&path)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice(&b).ok())
+                        .ok_or_else(|| "The saved original setting couldn’t be read.".to_string())?;
+                    let r = player::vrr_profile_restore(&original, &current).map_err(|e| e.to_string())?;
+                    if r.ok() {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    Ok(r)
+                }
+            })();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    a.vrr_busy = false;
+                    match outcome {
+                        Ok(p) => {
+                            a.vrr_message = if p.ok() {
+                                let done = if allow { "Saved." } else { "Restored." };
+                                let tail = if p.changed { " Restart VRV for the driver to use it." } else { "" };
+                                a.toast(&format!("G-SYNC driver setting {}{tail}", if allow { "saved" } else { "restored" }));
+                                Some((format!("{done}{tail}"), 1))
+                            } else {
+                                None
+                            };
+                            a.vrr_profile = Some(p);
+                        }
+                        Err(e) => a.vrr_message = Some((e, 3)),
+                    }
+                    if let Some(ui) = a.ui() {
+                        a.render_vrr(&ui);
+                    }
+                })
+            });
+        });
+    }
+
+    /// The output device list: Windows default first, then every device;
+    /// a saved device that is unplugged stays listed so the choice is visible.
+    fn render_audio_out(&mut self, ui: &MainWindow) {
+        self.audio_devices = player::audio_outputs().unwrap_or_default();
+        let pb = self.store.playback.clone();
+        let default_name = self.audio_devices.iter().find(|d| d.is_default).map(|d| d.name.clone());
+        let mut list = vec![Opt {
+            value: ss(""),
+            label: ss(match &default_name {
+                Some(n) => format!("Windows default ({n})"),
+                None => "Windows default".into(),
+            }),
+        }];
+        list.extend(self.audio_devices.iter().map(|d| Opt { value: ss(&d.id), label: ss(&d.name) }));
+        let index = if pb.audio_device.is_empty() {
+            0
+        } else if let Some(k) = self.audio_devices.iter().position(|d| d.id == pb.audio_device) {
+            k as i32 + 1
+        } else {
+            let name = if pb.audio_device_name.is_empty() { "Saved device".to_string() } else { pb.audio_device_name.clone() };
+            list.push(Opt { value: ss(&pb.audio_device), label: ss(format!("{name} (not connected)")) });
+            list.len() as i32 - 1
+        };
+        let (note, warn) = match player::active_audio_output().ok().flatten() {
+            Some(a) if a.fallback => (format!("Your chosen device isn’t connected: playing on {} until it’s back.", a.name), true),
+            Some(a) => (
+                format!(
+                    "Playing on {}{}{}",
+                    a.name,
+                    if a.channels > 0 { format!(" · {} ch", a.channels) } else { String::new() },
+                    if a.downmix { " · mixed to stereo" } else { "" }
+                ),
+                false,
+            ),
+            None => (String::new(), false),
+        };
+        ui.set_audio_out(AudioOut { devices: model(list), index, downmix: pb.stereo_downmix, note: ss(note), note_warn: warn, leveling: ss(pb.audio_leveling.to_string()) });
+    }
+}
+
+// ---------------------------------------------------------------- chapters, Up next, speed, screenshots
+
+const RATES: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// Seconds of "Up next" countdown before the next episode plays.
+const UPNEXT_SECONDS: i32 = 8;
+/// Bytes of the next episode read ahead so it opens without waiting on the disk.
+const PREFETCH_BYTES: usize = 64 * 1024 * 1024;
+
+fn rate_label(r: f64) -> String {
+    let s = format!("{r:.2}");
+    format!("{}×", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// A file name safe for Windows (no \ / : * ? " < > |).
+fn safe_name(s: &str) -> String {
+    s.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl App {
+    /// Classifies chapters once the file's length is known, then each tick:
+    /// seek-bar marks, the Skip button, and prefetching the next episode.
+    fn update_chapters(&mut self, ui: &MainWindow, s: &player::Snapshot) {
+        if self.chapters.is_empty() && s.duration_s > 0.0 {
+            if let Some(raw) = self.chapters_raw.take() {
+                let list: Vec<(f64, f64, String)> = raw.iter().map(|c| (c.start_s, c.end_s, c.title.clone())).collect();
+                self.chapters = crate::chapters::classify(&list, s.duration_s);
+                let marks: Vec<f32> = self.chapters.iter().filter(|c| c.start > 0.5).map(|c| (c.start / s.duration_s) as f32).collect();
+                ui.set_chapter_marks(model(marks));
+            }
+        }
+        use crate::chapters::{Kind, at, skip_from};
+        let now = at(&self.chapters, s.position_s);
+        let label = now.and_then(|i| skip_from(&self.chapters, i).map(|_| self.chapters[i].kind)).map(|k| match k {
+            Kind::Opening => "Skip opening",
+            Kind::Ending => "Skip ending",
+            Kind::Preview => "Skip preview",
+            Kind::Other => "",
+        });
+        ui.set_skip_label(ss(if self.upnext_shown { "" } else { label.unwrap_or("") }));
+        if now != self.chapter_now {
+            self.chapter_now = now;
+            // Fullscreen: show the controls (and the Skip button) as an opening/ending starts.
+            if label.is_some_and(|l| !l.is_empty()) && self.fullscreen {
+                self.peek_controls();
+            }
+        }
+        let near_end = s.duration_s > 0.0 && s.position_s > s.duration_s - 150.0;
+        let in_ending = now.is_some_and(|i| matches!(self.chapters[i].kind, Kind::Ending | Kind::Preview));
+        if near_end || in_ending {
+            self.prefetch_next();
+        }
+    }
+
+    /// Reads the start of the next episode in the background, so the OS has
+    /// it cached and it opens without waiting on the disk.
+    fn prefetch_next(&mut self) {
+        let Some(next) = self.next_episode() else { return };
+        if self.prefetched.as_deref() == Some(next.file.as_str()) {
+            return;
+        }
+        self.prefetched = Some(next.file.clone());
+        std::thread::Builder::new()
+            .name("vrv-prefetch".into())
+            .spawn(move || {
+                use std::io::Read;
+                if let Ok(mut f) = std::fs::File::open(&next.file) {
+                    let mut buf = vec![0u8; 1024 * 1024];
+                    let mut total = 0;
+                    while total < PREFETCH_BYTES {
+                        match f.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => total += n,
+                        }
+                    }
+                }
+            })
+            .ok();
+    }
+
+    fn skip(&mut self) {
+        use crate::chapters::{Skip, at, skip_from};
+        let Some(pos) = self.stats.as_ref().map(|s| s.position_s) else { return };
+        match at(&self.chapters, pos).and_then(|i| skip_from(&self.chapters, i)) {
+            Some(Skip::To(t)) => {
+                if let Some(e) = &self.engine {
+                    let _ = e.seek(t + 0.05);
+                }
+            }
+            Some(Skip::NextEpisode) => {
+                if self.next_episode().is_some() {
+                    self.play_next();
+                } else {
+                    self.show_upnext();
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The card in the video area: the next episode with a countdown, or
+    /// "That was the last episode".
+    fn show_upnext(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let next = self.next_episode();
+        let show = self.current_show();
+        tlog(&format!(
+            "upnext file={:?} show={:?} next={:?} number={:?}",
+            self.file,
+            show.as_ref().map(|s| &s.key),
+            next.as_ref().map(|n| &n.file),
+            next.as_ref().map(|n| n.number)
+        ));
+        self.upnext_shown = true;
+        self.place_video();
+        let auto = self.store.playback.autoplay_next && next.is_some();
+        self.upnext_count = if auto { UPNEXT_SECONDS } else { -1 };
+        let (img, has_img, c1, c2) = match &show {
+            Some(s) => self.show_art(s, Kind::Cover),
+            None => (Image::default(), false, slint::Color::default(), slint::Color::default()),
+        };
+        let title = match (&next, &show) {
+            (Some(n), Some(s)) => {
+                let t = self.episode_title(&s.key, n);
+                match n.number {
+                    Some(k) => format!("Episode {k} · {t}"),
+                    None => t,
+                }
+            }
+            _ => String::new(),
+        };
+        ui.set_upnext(crate::UpNextView {
+            visible: true,
+            last: next.is_none(),
+            show: ss(show.as_ref().map(|s| self.show_title(s)).unwrap_or_default()),
+            title: ss(title),
+            count: self.upnext_count,
+            img,
+            has_img,
+            c1,
+            c2,
+        });
+        tlog(&format!("upnext set visible={}", ui.get_upnext().visible));
+        if auto {
+            self.upnext_timer.start(TimerMode::Repeated, Duration::from_secs(1), || {
+                with_app(|a| {
+                    a.upnext_count -= 1;
+                    if a.upnext_count <= 0 {
+                        a.upnext_play();
+                    } else if let Some(ui) = a.ui() {
+                        let mut v = ui.get_upnext();
+                        v.count = a.upnext_count;
+                        ui.set_upnext(v);
+                    }
+                })
+            });
+        }
+    }
+
+    fn hide_upnext(&mut self) {
+        self.upnext_timer.stop();
+        self.upnext_shown = false;
+        if let Some(ui) = self.ui() {
+            let mut v = ui.get_upnext();
+            v.visible = false;
+            ui.set_upnext(v);
+        }
+    }
+
+    fn upnext_play(&mut self) {
+        tlog("upnext play");
+        self.hide_upnext();
+        if self.next_episode().is_some() {
+            self.play_next();
+        }
+    }
+
+    fn upnext_cancel(&mut self) {
+        tlog("upnext cancel");
+        let last = self.next_episode().is_none();
+        self.hide_upnext();
+        self.upnext_dismissed = true;
+        if last {
+            // "Back to the show": leave the player on the show's page.
+            let key = self.current_show().map(|s| s.key);
+            self.close_player();
+            if let Some(k) = key {
+                self.navigate(Page::Show(k));
+            }
+        } else {
+            self.place_video();
+        }
+    }
+
+    fn set_rate(&mut self, r: f64) {
+        let Some(e) = &self.engine else { return };
+        match e.set_playback_rate(r) {
+            Ok(()) => {
+                self.rate = r;
+                if let Some(ui) = self.ui() {
+                    ui.set_rate_label(ss(rate_label(r)));
+                }
+                self.toast(&format!("Speed {}", rate_label(r)));
+            }
+            Err(_) => self.toast("This speed isn’t available right now"),
+        }
+    }
+
+    fn step_rate(&mut self, dir: i32) {
+        let i = RATES.iter().position(|r| (r - self.rate).abs() < 0.01).unwrap_or(2) as i32;
+        let j = (i + dir).clamp(0, RATES.len() as i32 - 1) as usize;
+        self.set_rate(RATES[j]);
+    }
+
+    /// The speed button: 1× → 1.25× → … → 2× → 0.5× → 0.75× → 1×.
+    fn cycle_rate(&mut self) {
+        let i = RATES.iter().position(|r| (r - self.rate).abs() < 0.01).unwrap_or(2);
+        self.set_rate(RATES[(i + 1) % RATES.len()]);
+    }
+
+    /// Saves the frame on screen (after every effect) to Pictures\VRV Screenshots.
+    fn screenshot(&mut self) {
+        let (Some(e), Some(file)) = (&self.engine, self.file.clone()) else { return };
+        // Test runs (VRV_DATA_DIR) keep their screenshots in the test data.
+        let dir = match std::env::var_os("VRV_DATA_DIR") {
+            Some(d) => PathBuf::from(d).join("screenshots"),
+            None => crate::display::pictures_dir().join("VRV Screenshots"),
+        };
+        if std::fs::create_dir_all(&dir).is_err() {
+            self.toast("Couldn’t create the screenshot folder");
+            return;
+        }
+        let pos = self.stats.as_ref().map(|s| s.position_s).unwrap_or(0.0).max(0.0);
+        let at = format!("{}m{:02}s", (pos / 60.0) as u64, (pos % 60.0) as u64);
+        let base = match self.find_episode(&file) {
+            Some((s, ep)) => format!("{} - {}{at}", self.show_title(&s), ep.number.map(|n| format!("E{n:02} - ")).unwrap_or_default()),
+            None => format!("{} - {at}", Path::new(&file).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        };
+        let base = safe_name(&base);
+        let mut path = dir.join(format!("{base}.png"));
+        let mut k = 2;
+        while path.exists() || path.with_extension("jxr").exists() {
+            path = dir.join(format!("{base} ({k}).png"));
+            k += 1;
+        }
+        match e.save_frame(&path.to_string_lossy()) {
+            Ok(()) => self.shot_waiting = Some(base),
+            Err(_) => self.toast("Couldn’t take a screenshot"),
+        }
+    }
+
+    /// Seek-bar preview (step 7); `t` < 0 when the mouse left the bar.
+    /// The mouse is over the seek bar at `t` seconds (-1 = it left); `x` and
+    /// `bar_top` are logical window coordinates. Shows a preview above the bar.
+    fn seek_hover(&mut self, t: f64, x: f32, bar_top: f32) {
+        let (Some(owner), Some(file), Some(ui)) = (self.hwnd, self.file.clone(), self.ui()) else {
+            return self.preview.hide();
+        };
+        if t < 0.0 || !self.player_visible || self.failed {
+            return self.preview.hide();
+        }
+        let s = ui.window().scale_factor();
+        self.preview.hover(owner, &file, t, x * s, bar_top * s, s);
+    }
+
+    /// Test runs (VRV_TEST_HOVER=<0..1>): hover the seek bar there, then log
+    /// where the preview went and save the picture it drew.
+    fn test_hover(&mut self, frac: f64) {
+        let Some(ui) = self.ui() else { return };
+        let dur = self.stats.as_ref().map(|s| s.duration_s).unwrap_or(0.0);
+        let (bx, by, bw) = (ui.get_seek_bar_x(), ui.get_seek_bar_y(), ui.get_seek_bar_w());
+        tlog(&format!("test hover {frac} bar=({bx},{by},{bw}) duration={dur:.1}"));
+        self.preview.test_keep = true;
+        self.seek_hover(frac * dur, bx + frac as f32 * bw, by);
+        Timer::single_shot(Duration::from_millis(2500), || with_app(|a| a.test_hover_report()));
+    }
+
+    fn test_hover_report(&mut self) {
+        let Some((px, r)) = self.preview.test_last.take() else {
+            tlog("test hover: no preview shown");
+            return;
+        };
+        let mut win = windows::Win32::Foundation::RECT::default();
+        if let Some(h) = self.hwnd {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(h, &mut win);
+            }
+        }
+        // Premultiplied BGRA -> straight RGBA.
+        let rgba: Vec<u8> = px
+            .chunks(4)
+            .flat_map(|p| {
+                let a = p[3] as u32;
+                let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
+                [un(p[2]), un(p[1]), un(p[0]), p[3]]
+            })
+            .collect();
+        let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+        let path = library::data_dir().join("preview-test.png");
+        let saved = image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8).is_ok();
+        tlog(&format!("test hover popup={},{} {}x{} window={},{} saved={saved}", r.left, r.top, w, h, win.left, win.top));
+    }
+}
+
+#[cfg(test)]
+mod lang_tests {
+    #[test]
+    fn subtitle_file_languages() {
+        assert_eq!(super::file_lang("Test Show - S01E05 - Sample.en.srt").as_deref(), Some("English"));
+        assert_eq!(super::file_lang("Ep01.jpn.ass").as_deref(), Some("Japanese"));
+        assert_eq!(super::file_lang("2_English.ass"), None);
+        assert_eq!(super::file_lang("Show - 05.srt"), None);
+    }
+
+    #[test]
+    fn second_subtitle_pick() {
+        let t = |lang: &str, name: &str, usable: bool| player::Track {
+            stream_index: 0, language: lang.into(), name: name.into(), codec: "ass".into(),
+            channels: 0, embedded: true, usable, ass: true, bitmap: false,
+        };
+        // Call of the Night S2's tracks, plus a Spanish and an unreadable Japanese one.
+        let subs = [
+            t("eng", "Signs & Songs [Commie]", true),
+            t("eng", "Full Subtitles [Commie]", true),
+            t("jpn", "Japanese Subtitles (Netflix)", true),
+            t("spa", "", true),
+            t("jpn", "", false),
+        ];
+        assert!(super::signs_only(&subs[0]) && !super::signs_only(&subs[1]) && !super::signs_only(&subs[2]));
+        assert!(super::signs_only(&t("eng", "Signs/Song for Dub", true)) && !super::signs_only(&t("eng", "English [Full] (PGS)", true)));
+        // Never the main track or an unreadable one.
+        assert_eq!(super::second_choices(&subs, Some(1)), vec![0, 2, 3]);
+        // A new episode gets only the remembered language.
+        assert_eq!(super::second_in(&subs, Some(1), "Japanese"), Some(2));
+        assert_eq!(super::second_in(&subs, Some(1), "French"), None);
+        assert_eq!(super::second_in(&subs, Some(1), ""), None);
+        // The switch: remembered language, else another language, else any; dialogue before signs.
+        assert_eq!(super::second_candidate(&subs, Some(1), "Japanese"), Some(2));
+        let no_jp = [t("eng", "Signs & Songs", true), t("eng", "Dialogue", true), t("spa", "", true)];
+        assert_eq!(super::second_candidate(&no_jp, Some(1), "Japanese"), Some(2));
+        let eng_only = [t("eng", "Signs & Songs", true), t("eng", "Dialogue", true), t("eng", "Full (SRT)", true)];
+        assert_eq!(super::second_candidate(&eng_only, Some(1), "Japanese"), Some(2));
+        assert_eq!(super::second_candidate(&subs[..2], Some(1), "Japanese"), Some(0));
+        assert_eq!(super::second_candidate(&subs[..1], Some(0), ""), None);
+    }
+}

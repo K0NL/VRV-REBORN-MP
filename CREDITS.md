@@ -1,0 +1,71 @@
+# Credits and third-party notices
+
+VRV (REBORN MP) is a small Rust app wrapped around other people's excellent work. This page lists what it is built on, what was used for reference only, and the licence each comes under. The installer also carries the licence texts in `licenses\`.
+
+## Projects this one is built on
+
+### Veyra (Veyra-NRVideo), by Likely7: the video engine
+- https://github.com/Likely7/Veyra-NRVideo · **GPL-3.0**
+- **Code used:** yes, the whole engine. Decoding, every upscaler and enhancement (RTX Video SR, DLSS, NIS, FSR, denoise, anti-aliasing, RTX Video HDR), every frame-generation backend (NVIDIA VFG, DLSS FG with optical flow, XeSS, FSR), frame pacing, HDR output, the WASAPI audio renderer with tempo control, and the subtitle loader and overlay (libass) all come from Veyra.
+- VRV builds Veyra from source at commit `52481824` with a small patch, published in [`veyra-patch/`](veyra-patch/). The patch adds debanding, loudness levelling and the hook for VRV's C bridge.
+- VRV's own code is the Rust app, the Slint interface and the C bridge (`engine/capi`) that exposes the engine to Rust.
+- Nearly all of the picture quality you see comes from Veyra.
+
+### mpv, by the mpv developers: reference for player features
+- https://github.com/mpv-player/mpv · GPL-2.0+ / LGPL-2.1+
+- **Code used:** none. These VRV features were modelled on mpv's behaviour and written from scratch:
+  - chapters and skipping the opening/ending
+  - playback speed with the pitch kept
+  - screenshots
+  - loading subtitle files next to the video (like `sub-auto`)
+  - a second subtitle track at the top of the picture (like `secondary-sid`)
+  - **debanding:** the ring-sampling idea of mpv's `deband` filter, itself after flash3kyuu
+  - **loudness levelling / night mode:** the compressor idea behind mpv's audio filters
+  - **seek-bar previews:** the thumbnail idea from mpv's community scripts
+
+### Through Veyra
+Veyra credits these in its [THIRD_PARTY_NOTICES.md](https://github.com/Likely7/Veyra-NRVideo/blob/main/THIRD_PARTY_NOTICES.md) (copied into the installer as `licenses\Veyra-THIRD_PARTY_NOTICES.md`). The ones VRV leans on most:
+- **Magpie** ([Blinue/Magpie](https://github.com/Blinue/Magpie), GPL-3.0) and **Anime4K** ([bloc97/Anime4K](https://github.com/bloc97/Anime4K), MIT): the bilateral video denoise. VRV's debanding was added to this same shader.
+- **Magpie experimental branch** ([SAOG0721/Magpie](https://github.com/SAOG0721/Magpie), MIT notices): FXAA / SMAA / MLAA anti-aliasing.
+- **NVIDIA Image Scaling SDK** ([NVIDIAGameWorks/NVIDIAImageScaling](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling), MIT): NIS upscaling.
+- **AMD FidelityFX SDK** (MIT) and **Intel XeSS SDK** (Intel Simplified Software License): FSR and XeSS frame generation.
+
+## Libraries in the installer
+| Library | Licence | Used for |
+|---|---|---|
+| FFmpeg 9.0.2 (built by vcpkg with Veyra's patches) | LGPL-2.1+ / GPL (see `licenses\ffmpeg-copyright.txt`) | Decoding and demuxing; seek-bar previews |
+| dav1d | BSD-2-Clause | AV1 decoding |
+| libass, FreeType, FriBidi, HarfBuzz | ISC, FTL/GPL-2, LGPL-2.1, MIT | ASS/SSA subtitle rendering |
+| zlib | zlib | Compression |
+| libdovi (dovi_tool) | MIT | Dolby Vision metadata |
+| Microsoft Visual C++ runtime | Microsoft redistributable | Runtime for the engine DLLs |
+
+## Rust crates in the app
+| Crate | Licence |
+|---|---|
+| [Slint](https://slint.dev) 1.19 (the whole interface) | GPL-3.0 (one of Slint's licence options) |
+| windows (windows-rs) | MIT or Apache-2.0 |
+| image | MIT or Apache-2.0 |
+| serde, serde_json | MIT or Apache-2.0 |
+| ureq | MIT or Apache-2.0 |
+| rfd | MIT |
+| raw-window-handle | MIT, Apache-2.0 or Zlib |
+| zip | MIT |
+| sha2 | MIT or Apache-2.0 |
+| tiny-skia (build tool only) | BSD-3-Clause |
+
+## Show information
+- **[AniList](https://anilist.co)**: covers, banners, titles, synopses, genres, scores and the airing schedule, through its public GraphQL API.
+- **[Kitsu](https://kitsu.io)**: per-episode synopses, titles, air dates and lengths, through its public API.
+
+VRV only sends them show names (to AniList) and AniList ids (to Kitsu), and keeps the images on your PC. You can turn it off in Settings.
+
+## NVIDIA
+VRV uses **NVIDIA DLSS** (DLSS Super Resolution, DLAA, DLSS Frame Generation), the **NVIDIA RTX Video SDK** (RTX Video Super Resolution, RTX Video HDR) and the **NVIDIA Video Effects SDK** (`nvidia-vfx`: NVIDIA VFG frame generation and Video Effects super resolution).
+
+These are NVIDIA's proprietary runtimes under NVIDIA's own licences (the NVIDIA RTX SDKs License, and the NVIDIA Software License Agreement with its AI product terms). **VRV does not include or redistribute them.** The app downloads them from NVIDIA (DLSS from NVIDIA's GitHub, `nvidia-vfx` from NVIDIA's package server), or installs the RTX Video SDK zip you download from developer.nvidia.com yourself. It checks each file's NVIDIA signature and SHA-256 first. The licence texts are saved next to the files in `runtime_local\licenses\`.
+
+NVIDIA, GeForce, GeForce RTX, RTX and DLSS are trademarks of NVIDIA Corporation. VRV is not sponsored or endorsed by NVIDIA.
+
+## The name
+"VRV" was also the name of Crunchyroll's streaming service, which closed in 2023. This project has no connection to Crunchyroll, Sony or that service. VRV (REBORN MP) is an unofficial personal media player for files you already have.

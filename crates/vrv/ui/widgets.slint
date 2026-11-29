@@ -1,0 +1,450 @@
+// Controls styled after the web UI (.btn, .icon-btn, .toggle, .seg, select,
+// input[type=range], .chip, .badge, .progress, .track-btn).
+import { Theme, Icons } from "theme.slint";
+import { Opt } from "structs.slint";
+
+// Text in the app's colour and size (Slint's default text colour is the style's).
+export component T inherits Text {
+    color: Theme.text;
+    font-size: 14px;
+    vertical-alignment: center;
+}
+
+// A 24x24 stroke icon from Icons.
+export component Icon inherits Path {
+    in property <string> d;
+    in property <color> color: Theme.text;
+    in property <bool> filled: false;
+    width: 18px;
+    height: 18px;
+    commands: d;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: color;
+    stroke-width: self.width / 12;
+    stroke-line-cap: round;
+    fill: filled ? color : transparent;
+}
+
+// .btn / .btn.primary / .btn.ghost (active = aria-pressed).
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> icon-filled: false;
+    in property <string> kind: "normal";
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 36px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 10px;
+    border-width: kind == "primary" ? 0px : 1px;
+    border-color: active ? #4cb8ff80 : ta.has-hover ? Theme.line-hover : Theme.line;
+    background: kind == "primary"
+        ? (ta.has-hover ? @linear-gradient(180deg, #5cbcff 0%, #4497ff 100%) : @linear-gradient(180deg, #47b2ff 0%, #2f8bff 100%))
+        : active ? @linear-gradient(0deg, Theme.blue-soft 0%, Theme.blue-soft 100%)
+        : kind == "ghost" ? @linear-gradient(0deg, transparent 0%, transparent 100%)
+        : ta.has-hover ? @linear-gradient(0deg, Theme.panel-2 0%, Theme.panel-2 100%)
+        : @linear-gradient(0deg, Theme.panel 0%, Theme.panel 100%);
+    opacity: enabled ? 1 : 0.5;
+    property <color> fg: kind == "primary" ? #04101f : active ? Theme.blue : Theme.text;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        alignment: center;
+        if icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                d: icon;
+                color: fg;
+                filled: icon-filled;
+            }
+        }
+        T {
+            text: root.text;
+            color: fg;
+            font-weight: 600;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// .icon-btn
+export component IconBtn inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: Theme.text;
+    in property <bool> filled: false;
+    callback clicked();
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: ta.has-hover ? Theme.panel-2 : transparent;
+    Icon {
+        d: icon;
+        width: 20px;
+        height: 20px;
+        color: root.tint;
+        filled: root.filled;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// .toggle (40 x 22, sliding knob)
+export component Toggle inherits Rectangle {
+    in property <bool> checked;
+    callback toggled(bool);
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? @linear-gradient(90deg, Theme.blue-2 0%, Theme.blue 100%) : @linear-gradient(90deg, #26324f 0%, #26324f 100%);
+    Rectangle {
+        x: checked ? 21px : 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: checked ? #ffffff : #cfd8ea;
+        animate x { duration: 150ms; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+// .seg: segmented buttons of equal width.
+export component Seg inherits Rectangle {
+    in property <[Opt]> options;
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback selected(string);
+    height: 36px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 9px;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for o in options: Rectangle {
+            property <bool> on: o.value == root.value;
+            horizontal-stretch: 1;
+            preferred-width: 1px;
+            border-radius: 7px;
+            background: on ? Theme.panel-2 : transparent;
+            border-width: on ? 1px : 0px;
+            border-color: Theme.line-hover;
+            opacity: root.enabled ? 1 : 0.35;
+            T {
+                width: parent.width - 4px;
+                text: o.label;
+                font-size: 12.5px;
+                font-weight: 650;
+                color: on ? Theme.text : Theme.muted;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    if root.enabled {
+                        root.selected(o.value);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// select: a button that opens a list.
+export component Select inherits Rectangle {
+    in property <[Opt]> options;
+    in property <int> index;
+    callback selected(int);
+    height: 34px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.line-hover : Theme.line;
+    background: Theme.well;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        T {
+            horizontal-stretch: 1;
+            text: root.index >= 0 && root.index < root.options.length ? root.options[root.index].label : "";
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                d: Icons.chevron-down;
+                width: 14px;
+                height: 14px;
+                color: Theme.muted;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            popup.show();
+        }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        Rectangle {
+            background: Theme.bg-2;
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: Theme.line-hover;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000099;
+            drop-shadow-offset-y: 8px;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for o[i] in root.options: Rectangle {
+                    height: 30px;
+                    border-radius: 7px;
+                    background: i == root.index ? Theme.blue-soft : opt-ta.has-hover ? Theme.panel-2 : transparent;
+                    T {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: o.label;
+                        font-size: 13px;
+                        color: i == root.index ? Theme.blue : Theme.text;
+                        overflow: elide;
+                    }
+                    opt-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.selected(i);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// input[type=range]: 4 px track filled up to the value, white thumb with a
+// blue ring. `moved` fires while dragging (input), `released` once (change).
+export component Slider inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <bool> enabled: true;
+    // Chapter starts, 0..1 along the track.
+    in property <[float]> marks;
+    out property <bool> dragging: ta.pressed;
+    out property <float> drag-value;
+    // Where the mouse is over the track (for seek previews).
+    out property <bool> hovering: ta.has-hover;
+    out property <float> hover-value: at(ta.mouse-x);
+    out property <length> hover-x: Math.clamp(ta.mouse-x, 0px, self.width);
+    callback moved(float);
+    callback released(float);
+    property <float> shown: ta.pressed ? drag-value : value;
+    property <float> pct: maximum > minimum ? Math.clamp((shown - minimum) / (maximum - minimum), 0, 1) : 0;
+    height: 18px;
+    opacity: enabled ? 1 : 0.45;
+    pure function at(x: length) -> float {
+        let f = Math.clamp(x / Math.max(1px, self.width), 0, 1);
+        let v = minimum + f * (maximum - minimum);
+        return step > 0 ? minimum + Math.round((v - minimum) / step) * step : v;
+    }
+    Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: #26324f;
+        Rectangle {
+            x: 0;
+            width: parent.width * pct;
+            height: 100%;
+            border-radius: 2px;
+            background: Theme.blue;
+        }
+    }
+    for m in marks: Rectangle {
+        x: root.width * m - 1px;
+        y: (root.height - 10px) / 2;
+        width: 2px;
+        height: 10px;
+        border-radius: 1px;
+        background: #ffffff8c;
+    }
+    Rectangle {
+        x: parent.width * pct - 11px;
+        y: (parent.height - 22px) / 2;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: #4cb8ff40;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: #ffffff;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.left {
+                if ev.kind == PointerEventKind.down {
+                    root.drag-value = root.at(self.mouse-x);
+                    root.moved(root.drag-value);
+                } else if ev.kind == PointerEventKind.up {
+                    root.released(root.drag-value);
+                }
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.drag-value = root.at(self.mouse-x);
+                root.moved(root.drag-value);
+            }
+        }
+    }
+}
+
+// .progress
+export component ProgressBar inherits Rectangle {
+    in property <float> pct;
+    height: 3px;
+    border-radius: 2px;
+    background: #ffffff1f;
+    clip: true;
+    Rectangle {
+        x: 0;
+        width: parent.width * Math.clamp(pct / 100, 0, 1);
+        height: 100%;
+        background: @linear-gradient(90deg, Theme.blue-2 0%, Theme.blue 100%);
+    }
+}
+
+// .badge
+export component Badge inherits Rectangle {
+    in property <string> text;
+    height: 20px;
+    horizontal-stretch: 0;
+    border-radius: 10px;
+    background: Theme.blue-soft;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        T {
+            text: root.text;
+            color: Theme.blue;
+            font-size: 11.5px;
+            font-weight: 700;
+        }
+    }
+}
+
+// .chip (preset buttons in the player)
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: on ? #4cb8ff99 : ta.has-hover ? Theme.line-hover : Theme.line;
+    background: on ? Theme.blue-soft : Theme.panel;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        T {
+            text: root.text;
+            font-size: 12.5px;
+            font-weight: 650;
+            color: on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// .track-btn (Episodes / Audio / Subtitles in the controls row)
+export component TrackBtn inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 32px;
+    horizontal-stretch: 0;
+    max-width: 170px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: on ? #4cb8ff73 : ta.has-hover ? Theme.line-hover : Theme.line;
+    background: Theme.panel;
+    property <color> fg: on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                d: icon;
+                color: fg;
+            }
+        }
+        T {
+            text: root.text;
+            color: fg;
+            font-size: 12.5px;
+            font-weight: 650;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Overlay scrollbar thumb for a Flickable (the web UI's slim dark scrollbar).
+export component ScrollThumb inherits Rectangle {
+    in property <length> content-y;
+    in property <length> content-height;
+    in property <length> view-height;
+    width: 8px;
+    visible: content-height > view-height + 1px;
+    height: Math.max(36px, view-height * view-height / Math.max(1px, content-height));
+    y: content-height > view-height ? -content-y / (content-height - view-height) * (view-height - self.height) : 0;
+    border-radius: 4px;
+    background: #1d2740;
+}

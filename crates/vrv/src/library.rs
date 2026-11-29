@@ -1,0 +1,530 @@
+//! Local library: folders you add, scanned into shows/episodes, plus watch
+//! progress and per-show enhancement presets. Stored as JSON in
+//! %APPDATA%\VRV-REBORN\library.json. Nothing leaves this machine.
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+const VIDEO_EXT: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv"];
+const POSTER_NAMES: &[&str] = &["poster.jpg", "poster.png", "folder.jpg", "folder.png", "cover.jpg", "cover.png"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Progress {
+    pub pos: f64,
+    pub dur: f64,
+    pub updated: u64,
+    pub watched: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Store {
+    pub folders: Vec<String>,
+    #[serde(default)]
+    pub progress: BTreeMap<String, Progress>,
+    /// Per-show enhancement settings (key = show folder).
+    #[serde(default)]
+    pub show_settings: BTreeMap<String, player::Settings>,
+    /// Last settings used anywhere: the default for shows without their own.
+    #[serde(default)]
+    pub global_settings: Option<player::Settings>,
+    /// Subtitle look and default language, shared by every file.
+    #[serde(default)]
+    pub subtitles: SubtitlePrefs,
+    /// Volume, mute and the window's size/position.
+    #[serde(default)]
+    pub ui: UiPrefs,
+    /// G-SYNC switch and audio output device, shared by every file.
+    #[serde(default)]
+    pub playback: PlaybackPrefs,
+    #[serde(skip)]
+    path: PathBuf,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for PlaybackPrefs {
+    fn default() -> Self {
+        Self { variable_refresh: false, audio_device: String::new(), audio_device_name: String::new(), stereo_downmix: false, audio_leveling: 0, autoplay_next: true, auto_subs: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybackPrefs {
+    /// Play the next episode after the "Up next" countdown.
+    #[serde(default = "yes")]
+    pub autoplay_next: bool,
+    /// Load subtitle files found next to the video (same name / episode).
+    #[serde(default = "yes")]
+    pub auto_subs: bool,
+    /// Use G-SYNC / VRR on whichever screen the video is on, when it can.
+    #[serde(default)]
+    pub variable_refresh: bool,
+    /// Audio output endpoint id; empty = follow the Windows default.
+    #[serde(default)]
+    pub audio_device: String,
+    /// Display name of that device, for when it is unplugged.
+    #[serde(default)]
+    pub audio_device_name: String,
+    #[serde(default)]
+    pub stereo_downmix: bool,
+    /// Loudness levelling before the volume: 0 off, 1 level, 2 night.
+    #[serde(default)]
+    pub audio_leveling: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubtitlePrefs {
+    /// Picked by default when a file has it ("en", "ja", ...).
+    pub language: String,
+    /// Size multiplier, 1.0 = Veyra's default size.
+    pub scale: f64,
+    pub background: bool,
+    /// Extra space below subtitles, logical px.
+    pub bottom_margin: i32,
+    /// Show a second track at the same time (top of the picture).
+    #[serde(default)]
+    pub second: bool,
+    /// Language (display name, "Japanese") the second track uses on new
+    /// files: the one picked last, Japanese to start. "" = any other language.
+    #[serde(default = "japanese")]
+    pub second_language: String,
+}
+
+fn japanese() -> String {
+    "Japanese".into()
+}
+
+impl Default for SubtitlePrefs {
+    fn default() -> Self {
+        Self { language: "en".into(), scale: 1.0, background: false, bottom_margin: 0, second: false, second_language: japanese() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiPrefs {
+    pub volume: f32,
+    pub muted: bool,
+    /// Last normal (not fullscreen) window placement, physical pixels.
+    pub window: Option<WindowPlacement>,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self { volume: 1.0, muted: false, window: None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Episode {
+    pub file: String,
+    pub title: String,
+    pub number: Option<u32>,
+    pub pos: f64,
+    pub dur: f64,
+    pub watched: bool,
+    /// From AniList when it has this episode: its title and cached thumbnail URL.
+    pub meta_title: Option<String>,
+    pub thumb: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Show {
+    pub key: String,
+    pub title: String,
+    pub poster: Option<String>,
+    pub episodes: Vec<Episode>,
+    pub has_settings: bool,
+    /// AniList details (title, cover, banner, description...) once matched.
+    pub meta: Option<serde_json::Value>,
+    /// What VRV searches AniList for (shown in Fix match).
+    pub search: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ContinueItem {
+    pub file: String,
+    pub show: String,
+    pub show_key: String,
+    pub title: String,
+    pub number: Option<u32>,
+    pub pos: f64,
+    pub dur: f64,
+    pub poster: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct View {
+    pub folders: Vec<String>,
+    pub shows: Vec<Show>,
+    #[serde(rename = "continue")]
+    pub continue_watching: Vec<ContinueItem>,
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Where VRV keeps its files: %APPDATA%\VRV-REBORN, or VRV_DATA_DIR (tests
+/// point it at a copy so they never touch your real library).
+pub fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("VRV_DATA_DIR") {
+        return PathBuf::from(d);
+    }
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("VRV-REBORN")
+}
+
+impl Store {
+    pub fn load() -> Self {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("library.json");
+        let mut s: Store = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        s.path = path;
+        s
+    }
+
+    pub fn save(&self) {
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            let tmp = self.path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.path);
+            }
+        }
+    }
+
+    pub fn add_folder(&mut self, folder: &Path) {
+        let f = folder.to_string_lossy().into_owned();
+        if !self.folders.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
+            self.folders.push(f);
+            self.save();
+        }
+    }
+
+    pub fn remove_folder(&mut self, folder: &str) {
+        self.folders.retain(|x| !x.eq_ignore_ascii_case(folder));
+        self.save();
+    }
+
+    pub fn record(&mut self, file: &str, pos: f64, dur: f64) {
+        if !(pos.is_finite() && dur.is_finite()) || dur <= 0.0 {
+            return;
+        }
+        let watched = pos >= dur * 0.92 || dur - pos < 90.0;
+        let e = self.progress.entry(file.to_string()).or_default();
+        e.pos = pos;
+        e.dur = dur;
+        e.updated = now();
+        e.watched |= watched;
+    }
+
+    pub fn set_watched(&mut self, file: &str, watched: bool) {
+        let e = self.progress.entry(file.to_string()).or_default();
+        e.watched = watched;
+        if !watched {
+            e.pos = 0.0;
+        }
+        e.updated = now();
+        self.save();
+    }
+
+    /// Where to resume, if anywhere.
+    pub fn resume_at(&self, file: &str) -> Option<f64> {
+        let p = self.progress.get(file)?;
+        (!p.watched && p.pos > 20.0 && p.pos < p.dur - 60.0).then_some(p.pos)
+    }
+
+    pub fn view(&self) -> View {
+        let mut shows: BTreeMap<String, Show> = BTreeMap::new();
+        for root in &self.folders {
+            let mut files = Vec::new();
+            walk(Path::new(root), 0, &mut files);
+            for f in files {
+                let dir = f.parent().unwrap_or(Path::new(root)).to_path_buf();
+                let key = dir.to_string_lossy().into_owned();
+                let show = shows.entry(key.clone()).or_insert_with(|| Show {
+                    title: clean_title(&dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                    poster: POSTER_NAMES.iter().map(|n| dir.join(n)).find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()),
+                    has_settings: self.show_settings.contains_key(&key),
+                    meta: None,
+                    search: String::new(),
+                    key,
+                    episodes: Vec::new(),
+                });
+                let file = f.to_string_lossy().into_owned();
+                let stem = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let p = self.progress.get(&file).cloned().unwrap_or_default();
+                show.episodes.push(Episode {
+                    number: episode_number(&stem),
+                    title: clean_title(&stem),
+                    file,
+                    pos: p.pos,
+                    dur: p.dur,
+                    watched: p.watched,
+                    meta_title: None,
+                    thumb: None,
+                });
+            }
+        }
+        let mut shows: Vec<Show> = shows.into_values().collect();
+        for s in &mut shows {
+            // Season first (a folder can hold S01 and S03 files), then episode.
+            s.episodes.sort_by(|a, b| {
+                let season = |e: &Episode| Path::new(&e.file).file_stem().and_then(|n| season_number(&n.to_string_lossy())).unwrap_or(0);
+                season(a).cmp(&season(b)).then_with(|| match (a.number, b.number) {
+                    (Some(x), Some(y)) if x != y => x.cmp(&y),
+                    _ => natural_cmp(&a.file, &b.file),
+                })
+            });
+        }
+        shows.sort_by(|a, b| natural_cmp(&a.title.to_lowercase(), &b.title.to_lowercase()));
+
+        // Continue watching: started, not finished, most recent first. Then the
+        // next unwatched episode of shows you recently finished an episode of.
+        let mut cont: Vec<(u64, ContinueItem)> = Vec::new();
+        for s in &shows {
+            let mut latest: Option<(u64, usize)> = None;
+            for (i, e) in s.episodes.iter().enumerate() {
+                if let Some(p) = self.progress.get(&e.file) {
+                    if latest.is_none_or(|(t, _)| p.updated > t) {
+                        latest = Some((p.updated, i));
+                    }
+                }
+            }
+            let Some((t, i)) = latest else { continue };
+            let e = &s.episodes[i];
+            let pick = if !e.watched && e.pos > 20.0 { Some(e) } else { s.episodes[i + 1..].iter().find(|n| !n.watched) };
+            if let Some(e) = pick {
+                cont.push((t, ContinueItem {
+                    file: e.file.clone(),
+                    show: s.title.clone(),
+                    show_key: s.key.clone(),
+                    title: e.title.clone(),
+                    number: e.number,
+                    pos: e.pos,
+                    dur: e.dur,
+                    poster: s.poster.clone(),
+                }));
+            }
+        }
+        cont.sort_by(|a, b| b.0.cmp(&a.0));
+        View { folders: self.folders.clone(), shows, continue_watching: cont.into_iter().map(|c| c.1).take(12).collect() }
+    }
+
+    pub fn show_key_of(file: &str) -> String {
+        Path::new(file).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// Settings for a file: its show's own, else the global last-used.
+    pub fn settings_for(&self, file: &str) -> Option<player::Settings> {
+        self.show_settings.get(&Self::show_key_of(file)).cloned().or_else(|| self.global_settings.clone())
+    }
+
+    /// True if `path` is inside one of the library folders (for serving posters).
+    pub fn contains(&self, path: &Path) -> bool {
+        let p = path.to_string_lossy().to_lowercase();
+        self.folders.iter().any(|f| p.starts_with(&f.to_lowercase()))
+    }
+}
+
+fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if !name.starts_with('.') && name != "$recycle.bin" && name != "system volume information" {
+                walk(&p, depth + 1, out);
+            }
+        } else if p.extension().is_some_and(|x| VIDEO_EXT.contains(&x.to_string_lossy().to_lowercase().as_str())) {
+            out.push(p);
+        }
+    }
+}
+
+/// "[Group] Show Name - 03 [1080p][ABCD1234]" -> "Show Name - 03"
+fn clean_title(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth = (depth - 1).max(0),
+            _ if depth == 0 => out.push(if c == '_' || c == '.' { ' ' } else { c }),
+            _ => {}
+        }
+    }
+    let t = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.trim_matches(|c: char| c == '-' || c.is_whitespace()).to_string();
+    if t.is_empty() { s.to_string() } else { t }
+}
+
+/// "S03E01" -> 3 (only together with an episode, so "S01" in a title alone
+/// doesn't count).
+fn season_number(stem: &str) -> Option<u32> {
+    let b = stem.to_ascii_lowercase().into_bytes();
+    for i in 0..b.len() {
+        if b[i] != b's' || (i > 0 && b[i - 1].is_ascii_alphabetic()) {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < b.len() && b[j].is_ascii_digit() && j - i <= 2 {
+            j += 1;
+        }
+        if j > i + 1 && j < b.len() && b[j] == b'e' && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
+            return std::str::from_utf8(&b[i + 1..j]).ok()?.parse().ok();
+        }
+    }
+    None
+}
+
+/// S01E03 / E03 / EP03 / " - 03" / " 03 " (1-4 digits, not a year/resolution).
+fn episode_number(stem: &str) -> Option<u32> {
+    let lower = stem.to_lowercase();
+    let b = lower.as_bytes();
+    let digits_at = |i: usize| -> Option<(u32, usize)> {
+        let mut j = i;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        (j > i && j - i <= 4).then(|| (lower[i..j].parse().ok().unwrap_or(0), j))
+    };
+    // "EP07", "Ep 07", "ep.07" (not inside a word)
+    for (i, w) in b.windows(2).enumerate() {
+        if w == b"ep" && (i == 0 || !b[i - 1].is_ascii_alphabetic()) {
+            let mut j = i + 2;
+            if j < b.len() && matches!(b[j], b' ' | b'.' | b'_') {
+                j += 1;
+            }
+            if let Some((n, _)) = digits_at(j) {
+                return Some(n);
+            }
+        }
+    }
+    for (i, w) in b.windows(2).enumerate() {
+        if (w[0] == b'e' && w[1].is_ascii_digit()) && (i == 0 || !b[i - 1].is_ascii_alphabetic() || b[i - 1] == b'p' || b[i - 1].is_ascii_digit()) {
+            if let Some((n, _)) = digits_at(i + 1) {
+                return Some(n);
+            }
+        }
+    }
+    if let Some(i) = lower.find(" - ") {
+        if let Some((n, _)) = digits_at(i + 3) {
+            return Some(n);
+        }
+    }
+    let clean = clean_title(stem);
+    clean.split_whitespace().rev().find_map(|w| {
+        let n: u32 = w.parse().ok()?;
+        (w.len() <= 3 && n < 2000).then_some(n)
+    })
+}
+
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, _) => return std::cmp::Ordering::Less,
+            (_, None) => return std::cmp::Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let mut n1 = String::new();
+                while let Some(c) = x.peek().copied().filter(char::is_ascii_digit) {
+                    n1.push(c);
+                    x.next();
+                }
+                let mut n2 = String::new();
+                while let Some(d) = y.peek().copied().filter(char::is_ascii_digit) {
+                    n2.push(d);
+                    y.next();
+                }
+                let o = n1.trim_start_matches('0').len().cmp(&n2.trim_start_matches('0').len()).then(n1.cmp(&n2));
+                if o != std::cmp::Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                if c != d {
+                    return c.cmp(&d);
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn episode_numbers() {
+        assert_eq!(episode_number("[SubsPlease] Frieren - 03 (1080p) [ABCD]"), Some(3));
+        assert_eq!(episode_number("Show.S02E11.1080p.WEB"), Some(11));
+        assert_eq!(episode_number("Show EP07"), Some(7));
+        assert_eq!(episode_number("Movie 2019 1080p"), None);
+        assert_eq!(episode_number("The Apothecary Diaries - S01E02 - Chilly Apothecary"), Some(2));
+        assert_eq!(season_number("The.Apothecary.Diaries.S03E01.1080p.CR.WEB-DL"), Some(3));
+        assert_eq!(season_number("The Apothecary Diaries - S01E02 - Chilly Apothecary"), Some(1));
+        assert_eq!(season_number("Show S2 Special"), None);
+        assert_eq!(season_number("[SubsPlease] Frieren - 03 (1080p)"), None);
+    }
+    #[test]
+    fn titles() {
+        assert_eq!(clean_title("[SubsPlease] Frieren - 03 (1080p) [ABCD]"), "Frieren - 03");
+        assert_eq!(clean_title("Show_Name.S01E02"), "Show Name S01E02");
+    }
+    #[test]
+    fn settings_and_prefs_survive_save_and_load() {
+        // Your real file from before this change (no "ui" section) still loads.
+        let old = r#"{"folders":["D:\\anime"],"progress":{},"show_settings":{},"global_settings":null,
+                      "subtitles":{"language":"en","scale":1.0,"background":false,"bottom_margin":0}}"#;
+        let s: Store = serde_json::from_str(old).expect("old file loads");
+        assert_eq!(s.ui.volume, 1.0);
+        assert!(s.ui.window.is_none());
+
+        let dir = std::env::temp_dir().join(format!("vrv-store-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = Store { path: dir.join("library.json"), ..Default::default() };
+        let mut global = player::Settings::default();
+        global.multiplier = 3;
+        let mut own = player::Settings::default();
+        own.multiplier = 5;
+        st.global_settings = Some(global.clone());
+        st.show_settings.insert(r"D:\anime".into(), own.clone());
+        st.ui = UiPrefs { volume: 0.6, muted: true, window: Some(WindowPlacement { x: 40, y: 50, width: 1600, height: 900, maximized: true }) };
+        st.save();
+
+        let back: Store = serde_json::from_slice(&std::fs::read(dir.join("library.json")).unwrap()).unwrap();
+        assert_eq!(back.global_settings, Some(global));
+        assert_eq!(back.ui.volume, 0.6);
+        assert!(back.ui.muted);
+        let w = back.ui.window.expect("window placement saved");
+        assert_eq!((w.x, w.y, w.width, w.height, w.maximized), (40, 50, 1600, 900, true));
+        // A show's own settings win over the global ones when its episode opens.
+        assert_eq!(back.settings_for(r"D:\anime\ep 01.mkv"), Some(own));
+        assert_eq!(back.settings_for(r"D:\other\ep 01.mkv").map(|s| s.multiplier), Some(3));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn natural_order() {
+        assert_eq!(natural_cmp("ep 2", "ep 10"), std::cmp::Ordering::Less);
+    }
+}

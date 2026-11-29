@@ -1,0 +1,2 @@
+# The Veyra patch must stay LF after a Windows checkout (as Veyra does for its own patches).
+*.patch text eol=lf whitespace=-blank-at-eol

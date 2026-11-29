@@ -1,0 +1,62 @@
+// Colours, radii and type from the web UI's app.css (:root variables).
+export global Theme {
+    out property <color> bg: #070a12;
+    out property <color> bg-2: #0c1120;
+    out property <color> panel: #111829;
+    out property <color> panel-2: #161f34;
+    out property <color> line: #222d47;
+    out property <color> line-hover: #31406a;
+    out property <color> text: #e8eefb;
+    out property <color> muted: #8a9bbb;
+    out property <color> faint: #5b6a88;
+    out property <color> blue: #4cb8ff;
+    out property <color> blue-2: #2f8bff;
+    out property <color> blue-soft: #4cb8ff24;
+    out property <color> good: #4fd6a2;
+    out property <color> warn: #ffbf5c;
+    out property <color> bad: #ff6b81;
+    out property <color> well: #0b1120;
+    out property <length> radius: 12px;
+    out property <string> font: "Segoe UI Variable Text";
+}
+
+// SVG path data of the web UI's stroke icons (24x24 viewBox).
+export global Icons {
+    out property <string> folder: "M4 5h6l2 2h8v12H4z";
+    out property <string> plus: "M12 5v14M5 12h14";
+    out property <string> back: "M15 5l-7 7 7 7";
+    out property <string> enhance: "M4 7h10M18 7h2M4 17h4M12 17h8M14 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M8 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0";
+    out property <string> play: "M7 5l12 7-12 7z";
+    out property <string> pause: "M8 5v14M16 5v14";
+    out property <string> back10: "M11 7l-5 5 5 5M18 7l-5 5 5 5";
+    out property <string> fwd10: "M13 7l5 5-5 5M6 7l5 5-5 5";
+    out property <string> next: "M6 5l9 7-9 7zM18 5v14";
+    out property <string> episodes: "M8 6h12M8 12h12M8 18h12M4 6h0.01M4 12h0.01M4 18h0.01";
+    out property <string> audio: "M9 18V6l10-2v12M3 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M13 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0";
+    out property <string> subs: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V7a2 2 0 0 1 2 -2zM7 13h4M13 13h4M7 16h7";
+    out property <string> volume: "M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11";
+    out property <string> fullscreen: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
+    out property <string> close: "M6 6l12 12M18 6L6 18";
+    out property <string> chevron-down: "M6 9l6 6 6-6";
+    out property <string> camera: "M4 8h3l2-3h6l2 3h3v11H4zM8 13a4 4 0 1 0 8 0a4 4 0 1 0 -8 0";
+    out property <string> speed: "M5 18a8 8 0 1 1 14 0M12 14l4-5";
+}
+
+// h:mm:ss / m:ss, as the web UI's fmt().
+export global Fmt {
+    public pure function time(t: float) -> string {
+        let s = Math.max(0, Math.floor(t));
+        let h = Math.floor(s / 3600);
+        let m = Math.floor(Math.mod(s, 3600) / 60);
+        let r = Math.mod(s, 60);
+        let ms = m < 10 ? "0\{m}" : "\{m}";
+        let rs = r < 10 ? "0\{r}" : "\{r}";
+        return h > 0 ? "\{h}:\{ms}:\{rs}" : "\{m}:\{rs}";
+    }
+    // Subtitle delay: 1500 -> "+1.5 s".
+    public pure function delay(ms: float) -> string {
+        let d = Math.round(Math.abs(ms) / 100);
+        let sign = ms > 0 ? "+" : ms < 0 ? "-" : "";
+        return "\{sign}\{Math.floor(d / 10)}.\{Math.mod(d, 10)} s";
+    }
+}

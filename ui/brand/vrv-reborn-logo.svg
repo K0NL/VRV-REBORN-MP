@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 240" role="img" aria-label="VRV REBORN">
+  <!-- VRV (REBORN) logo: personal-use recolour. Yellow -> ambient blue, black -> white. -->
+  <defs>
+    <linearGradient id="hex" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="#6FD3FF"/>
+      <stop offset="1" stop-color="#2F8BFF"/>
+    </linearGradient>
+    <path id="R" fill-rule="evenodd" d="M318 15H408C440 15 460 36 460 62C460 82 449 97 432 104L464 145H422L394 108H354V145H318ZM354 46H404C418 46 425 53 425 62C425 71 418 78 404 78H354Z"/>
+  </defs>
+  <!-- hexagon mark + chevron -->
+  <polygon points="70,0 140,40 140,120 70,160 0,120 0,40" fill="url(#hex)"/>
+  <polygon points="28,76 70,98 112,76 112,106 70,128 28,106" fill="#FFFFFF"/>
+  <!-- VRV wordmark -->
+  <g fill="#FFFFFF" transform="translate(-4 0)">
+    <polygon points="172,15 212,15 238,108 264,15 304,15 258,145 218,145"/>
+    <use href="#R"/>
+    <polygon points="468,15 508,15 534,108 560,15 600,15 554,145 514,145"/>
+  </g>
+  <!-- REBORN, same geometric construction, ambient blue -->
+  <g fill="#4CB8FF" transform="translate(113 186)">
+    <use href="#R" transform="scale(0.3846) translate(-318 -15)"/>
+    <g transform="translate(72 0)">
+      <rect x="0" y="0" width="13" height="50"/><rect x="0" y="0" width="40" height="12"/>
+      <rect x="0" y="19" width="35" height="12"/><rect x="0" y="38" width="40" height="12"/>
+    </g>
+    <path transform="translate(128 0)" fill-rule="evenodd" d="M0 0H29C39 0 45 6 45 13C45 18 43 22 39 24C45 26 48 31 48 37C48 45 41 50 31 50H0ZM13 11H27C30 11 32 12.5 32 14.5C32 16.5 30 18 27 18H13ZM13 30H30C33 30 35 32 35 34.5C35 37 33 39 30 39H13Z"/>
+    <path transform="translate(192 0)" fill-rule="evenodd" d="M25 0A25 25 0 1 1 24.99 0ZM25 12.5A12.5 12.5 0 1 0 25.01 12.5Z"/>
+    <use href="#R" transform="translate(258 0) scale(0.3846) translate(-318 -15)"/>
+    <polygon transform="translate(330 0)" points="0,0 13,0 34,30 34,0 47,0 47,50 34,50 13,20 13,50 0,50"/>
+  </g>
+</svg>

@@ -1,0 +1,8 @@
+[package]
+name = "veyra-sys"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Raw FFI to veyra_capi.dll (VRV REBORN's bridge to Veyra's engine)"
+links = "veyra_capi"
+build = "build.rs"

@@ -1,0 +1,91 @@
+// Data the Rust side fills in (crates/vrv/src/view.rs).
+
+export struct Opt { value: string, label: string }
+
+export struct ContinueCard {
+    file: string, show: string, ep: string, pct: float,
+    img: image, has-img: bool, c1: color, c2: color,
+}
+
+export struct ShowCard {
+    key: string, title: string, sub: string, preset: bool,
+    img: image, has-img: bool, c1: color, c2: color, initials: string,
+}
+
+export struct ShowDetail {
+    found: bool, key: string, title: string, romaji: string, facts: string, preset: bool,
+    genres: [string], desc: string,
+    banner: image, has-banner: bool,
+    img: image, has-img: bool, c1: color, c2: color, initials: string,
+    play-label: string, play-file: string, matched: bool,
+}
+
+export struct EpRow {
+    file: string, n: string, title: string,
+    thumb: image, has-thumb: bool,
+    pct: float, watched: bool, now: bool, state: string,
+    // Episode details (AniList + Kitsu): shown when the row is opened.
+    has-details: bool, title-ja: string, aired: string, length: string, synopsis: string,
+}
+
+export struct Feature { ok: bool, name: string, sub: string }
+
+export struct MetaInfo { enabled: bool, busy: string, error: string }
+
+// One status-bar line. tone: 0 plain, 1 on (green), 2 off (faint), 3 warning.
+export struct KV { k: string, v: string, tone: int, extra: string, extra-tone: int }
+
+export struct ChipItem { id: string, label: string, on: bool, enabled: bool }
+
+export struct ChainNode { name: string, on: bool, live: bool, first: bool }
+export struct ChainRow { nodes: [ChainNode] }
+
+export struct TrackItem { id: int, title: string, sub: string, on: bool, enabled: bool, tags: [string] }
+
+export struct MatchResult { id: int, title: string, romaji: string, info: string, cover: image, has-cover: bool }
+
+// The enhancement drawer's controls (index = position in the matching option list).
+export struct Enh {
+    loaded: bool,
+    // picture
+    sr: bool, sr-fam: int, sr-tier: string, tiers-enabled: bool, sr-target: string, smart: bool,
+    dual: bool, prescale: string, dual-fam: int, dual-target: string,
+    den: bool, luma: float, chroma: float, hdr: bool,
+    // motion
+    fg: bool, fg-method: int, mult: string, mult-help: string, is-vfg: bool, vfg-q: int, vfg-warn: bool,
+    adaptive: bool, pacing: bool, content: int, flow: string, refine: bool, subhold: bool, hud: string,
+    // audio
+    sync: string, offset: float,
+    // anti-aliasing (before upscaling)
+    aa: bool, aa-method: int, aa-quality: string, aa-has-quality: bool,
+    aa-is-mlaa: bool, aa-threshold: float, aa-strength: float, aa-is-smaa: bool, aa-temporal: string,
+    // debanding (with the denoise pass, at source size)
+    deband: bool, deband-level: string,
+}
+
+// G-SYNC / variable refresh in the Motion tab. tone: 0 plain, 1 good, 2 faint, 3 warning.
+export struct VrrView {
+    on: bool,
+    screen: string, screen-tone: int,
+    profile: string, profile-tone: int,
+    can-allow: bool, can-restore: bool, busy: bool,
+}
+
+export struct AudioOut { devices: [Opt], index: int, downmix: bool, note: string, note-warn: bool, leveling: string }
+
+// The card shown in the video area when an episode ends (or its ending is skipped).
+// count: seconds until the next one plays (-1 = no countdown); last: no next episode.
+export struct UpNextView {
+    visible: bool, last: bool, show: string, title: string, count: int,
+    img: image, has-img: bool, c1: color, c2: color,
+}
+
+export struct SubView { scale: float, background: bool, lang: int, delay: float, delay-enabled: bool,
+    // second track at once: toggle, the tracks it can be, which one
+    second: bool, second-enabled: bool, second-opts: [Opt], second-index: int }
+
+export struct EpisodesHead { in-library: bool, title: string, help: string, img: image, has-img: bool, c1: color, c2: color }
+
+// Settings → NVIDIA features: one row per NVIDIA component (progress -1 = none).
+export struct NvPart { name: string, unlocks: string, source: string, state: string, installed: bool, busy: bool, progress: float, failed: bool }
+export struct NvView { gpu: string, note: string, parts: [NvPart], busy: bool, all: bool, watching: bool, restart: bool, message: string, warn: bool }

@@ -1,0 +1,37 @@
+[package]
+name = "vrv"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "VRV (REBORN MP): native Slint UI over Veyra's enhancement engine"
+
+[[bin]]
+name = "vrv-reborn"
+path = "src/main.rs"
+
+[dependencies]
+player = { path = "../player" }
+slint = { version = "1.19.1", default-features = false, features = [
+    "std", "compat-1-2", "backend-winit", "renderer-femtovg", "raw-window-handle-06",
+] }
+raw-window-handle = "0.6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+ureq = "2"
+nvsetup = { path = "../nvsetup" }
+
+[build-dependencies]
+slint-build = "1.19.1"

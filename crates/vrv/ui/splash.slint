@@ -1,0 +1,239 @@
+// The loading screen (ported from the web build's splash page): hexagon mark, VRV wordmark and
+// REBORN letters with the same entrance timings, a breathing glow, and the
+// progress bar driven by the app's boot steps.
+import { Theme } from "theme.slint";
+import { T } from "widgets.slint";
+
+global Shapes {
+    out property <string> hex: "M70 0L140 40L140 120L70 160L0 120L0 40Z";
+    out property <string> chevron: "M28 76L70 98L112 76L112 106L70 128L28 106Z";
+    out property <string> v1: "M172 15L212 15L238 108L264 15L304 15L258 145L218 145Z";
+    out property <string> v2: "M468 15L508 15L534 108L560 15L600 15L554 145L514 145Z";
+    out property <string> r: "M318 15H408C440 15 460 36 460 62C460 82 449 97 432 104L464 145H422L394 108H354V145H318ZM354 46H404C418 46 425 53 425 62C425 71 418 78 404 78H354Z";
+    // One outline (the web logo used four overlapping rects; with the
+    // even-odd fill the overlaps would turn into holes).
+    out property <string> e: "M0 0H40V12H13V19H35V31H13V38H40V50H0Z";
+    out property <string> b: "M0 0H29C39 0 45 6 45 13C45 18 43 22 39 24C45 26 48 31 48 37C48 45 41 50 31 50H0ZM13 11H27C30 11 32 12.5 32 14.5C32 16.5 30 18 27 18H13ZM13 30H30C33 30 35 32 35 34.5C35 37 33 39 30 39H13Z";
+    out property <string> o: "M25 0A25 25 0 1 1 24.99 0ZM25 12.5A12.5 12.5 0 1 0 25.01 12.5Z";
+    out property <string> n: "M0 0L13 0L34 30L34 0L47 0L47 50L34 50L13 20L13 50L0 50Z";
+}
+
+// One shape of the 600 x 240 logo drawing, placed in drawing units (k = px per unit).
+component Shape inherits Path {
+    in property <float> k;
+    in property <float> ux;
+    in property <float> uy;
+    in property <float> uw;
+    in property <float> uh;
+    in property <float> vx: 0;
+    in property <float> vy: 0;
+    in property <float> vw: uw;
+    in property <float> vh: uh;
+    x: ux * k * 1px;
+    y: uy * k * 1px;
+    width: uw * k * 1px;
+    height: uh * k * 1px;
+    viewbox-x: vx;
+    viewbox-y: vy;
+    viewbox-width: vw;
+    viewbox-height: vh;
+    fill-rule: evenodd;
+}
+
+export component Splash inherits Rectangle {
+    in property <float> progress: -1;
+    in property <string> status: "Starting up…";
+    in property <bool> fading;
+    background: Theme.bg;
+    opacity: fading ? 0 : 1;
+    animate opacity { duration: 600ms; easing: ease; }
+    property <duration> t0;
+    property <duration> t: animation-tick() - t0;
+    init => {
+        t0 = animation-tick();
+    }
+    // Progress 0..1 of an animation that starts after `delay` and lasts `dur`.
+    pure function p(delay: duration, dur: duration) -> float {
+        return Math.clamp((t - delay) / dur, 0, 1);
+    }
+    pure function out-quart(x: float) -> float {
+        return 1 - Math.pow(1 - x, 4);
+    }
+    // cubic-bezier(.2, 1.4, .4, 1): eases out past the end and settles back.
+    pure function out-back(x: float) -> float {
+        return 1 + 2.70158 * Math.pow(x - 1, 3) + 1.70158 * Math.pow(x - 1, 2);
+    }
+    TouchArea { }
+    // ambient glow, breathing every 4.5 s
+    Rectangle {
+        property <float> breathe: (1 - Math.cos(t / 4500ms * 360deg)) / 2;
+        property <length> r: Math.max(root.width, root.height) * 0.55 * (1 + 0.06 * breathe);
+        x: root.width * 0.5 - r;
+        y: root.height * 0.48 - r;
+        width: r * 2;
+        height: r * 2;
+        opacity: 0.65 + 0.35 * breathe;
+        background: @radial-gradient(circle, #4cb8ff38 0%, #2f8bff14 45%, #2f8bff00 70%);
+    }
+    stage := Rectangle {
+        property <length> w: Math.min(560px, root.width * 0.7);
+        property <float> k: w / 600px;
+        property <length> logo-h: w * 0.4;
+        width: w;
+        height: logo-h + 34px + 3px + 12px + 20px;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        // soft glow behind the hexagon, pulsing every 2.4 s after 1.2 s
+        Rectangle {
+            property <float> pulse: t > 1200ms ? (1 - Math.cos((t - 1200ms) / 2400ms * 360deg)) / 2 : 0;
+            x: (70 - 110) * stage.k * 1px;
+            y: (80 - 110) * stage.k * 1px;
+            width: 220 * stage.k * 1px;
+            height: 220 * stage.k * 1px;
+            opacity: 0.55 * pulse;
+            background: @radial-gradient(circle, #4cb8ffcc 0%, #4cb8ff00 70%);
+        }
+        // hexagon: scales up from 55% and turns from -30°, with a little overshoot
+        hex := Rectangle {
+            property <float> a: root.p(0ms, 900ms);
+            property <float> e: root.out-back(a);
+            x: 0;
+            y: 0;
+            width: 140 * stage.k * 1px;
+            height: 160 * stage.k * 1px;
+            opacity: Math.min(1, a * 1.6);
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            transform-scale: 0.55 + 0.45 * e;
+            transform-rotation: -30deg * (1 - e);
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 140;
+                viewbox-height: 160;
+                commands: Shapes.hex;
+                fill: @linear-gradient(161deg, #6fd3ff 0%, #2f8bff 100%);
+            }
+            // chevron drops in after 0.45 s
+            Path {
+                property <float> c: root.out-back(root.p(450ms, 600ms));
+                width: parent.width;
+                height: parent.height;
+                y: -26px * stage.k * (1 - c);
+                opacity: root.p(450ms, 600ms);
+                viewbox-width: 140;
+                viewbox-height: 160;
+                commands: Shapes.chevron;
+                fill: #ffffff;
+            }
+        }
+        // VRV rises letter by letter (0.55 / 0.65 / 0.75 s)
+        Rectangle {
+            property <float> a: root.out-quart(root.p(550ms, 550ms));
+            y: 22px * (1 - a);
+            opacity: root.p(550ms, 550ms);
+            Shape {
+                k: stage.k;
+                ux: 168;
+                uy: 15;
+                uw: 132;
+                uh: 130;
+                vx: 172;
+                vy: 15;
+                commands: Shapes.v1;
+                fill: #ffffff;
+            }
+        }
+        Rectangle {
+            property <float> a: root.out-quart(root.p(650ms, 550ms));
+            y: 22px * (1 - a);
+            opacity: root.p(650ms, 550ms);
+            Shape {
+                k: stage.k;
+                ux: 314;
+                uy: 15;
+                uw: 146;
+                uh: 130;
+                vx: 318;
+                vy: 15;
+                commands: Shapes.r;
+                fill: #ffffff;
+            }
+        }
+        Rectangle {
+            property <float> a: root.out-quart(root.p(750ms, 550ms));
+            y: 22px * (1 - a);
+            opacity: root.p(750ms, 550ms);
+            Shape {
+                k: stage.k;
+                ux: 464;
+                uy: 15;
+                uw: 132;
+                uh: 130;
+                vx: 468;
+                vy: 15;
+                commands: Shapes.v2;
+                fill: #ffffff;
+            }
+        }
+        // REBORN: each letter fades up, 70 ms apart from 1.0 s
+        for l[i] in [
+            { d: Shapes.r, x: 0, w: 56.15, vx: 318, vy: 15, vw: 146, vh: 130 },
+            { d: Shapes.e, x: 72, w: 40, vx: 0, vy: 0, vw: 40, vh: 50 },
+            { d: Shapes.b, x: 128, w: 48, vx: 0, vy: 0, vw: 48, vh: 50 },
+            { d: Shapes.o, x: 192, w: 50, vx: 0, vy: 0, vw: 50, vh: 50 },
+            { d: Shapes.r, x: 258, w: 56.15, vx: 318, vy: 15, vw: 146, vh: 130 },
+            { d: Shapes.n, x: 330, w: 47, vx: 0, vy: 0, vw: 47, vh: 50 },
+        ]: Rectangle {
+            property <float> a: root.p(1000ms + i * 70ms, 500ms);
+            y: 10px * (1 - a);
+            opacity: a;
+            Shape {
+                k: stage.k;
+                ux: 113 + l.x;
+                uy: 186;
+                uw: l.w;
+                uh: 50;
+                vx: l.vx;
+                vy: l.vy;
+                vw: l.vw;
+                vh: l.vh;
+                commands: l.d;
+                fill: Theme.blue;
+            }
+        }
+        // loading bar
+        Rectangle {
+            property <float> a: root.p(1500ms, 500ms);
+            x: (stage.w - self.width) / 2;
+            y: stage.logo-h + 34px + 10px * (1 - a);
+            width: stage.w * 0.46;
+            height: 3px;
+            border-radius: 2px;
+            opacity: a;
+            background: #4cb8ff24;
+            clip: true;
+            Rectangle {
+                property <float> sweep: Math.mod(t / 1ms, 1300) / 1300;
+                x: root.progress < 0 ? parent.width * (-1.1 + 4.3 * sweep) * 0.35 : 0px;
+                width: root.progress < 0 ? parent.width * 0.35 : parent.width * Math.clamp(root.progress, 0, 1);
+                animate width { duration: 350ms; easing: ease; }
+                height: 3px;
+                border-radius: 2px;
+                background: @linear-gradient(90deg, #2f8bff 0%, #4cb8ff 60%, #bfe8ff 100%);
+            }
+        }
+        T {
+            property <float> a: root.p(1600ms, 500ms);
+            x: 0;
+            y: stage.logo-h + 34px + 3px + 12px + 10px * (1 - a);
+            width: stage.w;
+            opacity: a;
+            text: root.status;
+            font-size: 12px;
+            font-weight: 500;
+            letter-spacing: 0.5px;
+            color: #9fb4cc;
+            horizontal-alignment: center;
+        }
+    }
+}

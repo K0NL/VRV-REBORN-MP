@@ -1,0 +1,546 @@
+// The player page: top bar with presets, the video area (Veyra's native
+// window is placed over `video`), controls and the Veyra-style status bar.
+import { Theme, Icons, Fmt } from "theme.slint";
+import { ChipItem, KV, UpNextView } from "structs.slint";
+import { T, Icon, Btn, IconBtn, Chip, Slider, TrackBtn } from "widgets.slint";
+import { Art } from "cards.slint";
+
+component StatCard inherits Rectangle {
+    in property <string> title;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: @linear-gradient(180deg, #0f1628 0%, #0c1222 100%);
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 6px;
+        T {
+            text: root.title;
+            font-size: 11.5px;
+            font-weight: 700;
+            letter-spacing: 0.9px;
+            color: Theme.faint;
+        }
+        @children
+    }
+}
+
+component KvList inherits VerticalLayout {
+    in property <[KV]> rows;
+    spacing: 2px;
+    pure function tone(t: int) -> color {
+        return t == 1 ? Theme.good : t == 2 ? Theme.faint : t == 3 ? Theme.warn : Theme.text;
+    }
+    for r in rows: HorizontalLayout {
+        spacing: 12px;
+        T {
+            text: r.k;
+            color: Theme.muted;
+            font-size: 12.5px;
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: end;
+            T {
+                text: r.v;
+                color: root.tone(r.tone);
+                font-size: 12.5px;
+                overflow: elide;
+                horizontal-alignment: right;
+            }
+            if r.extra != "": T {
+                text: r.extra;
+                color: root.tone(r.extra-tone);
+                font-size: 12.5px;
+            }
+        }
+    }
+}
+
+export component PlayerPage inherits Rectangle {
+    in property <bool> fs;
+    in property <bool> peek;
+    in property <string> now-show;
+    in property <string> now-title;
+    in property <string> video-hint;
+    in property <[ChipItem]> chips;
+    in property <bool> enhance-on;
+    in property <bool> episodes-on;
+    in property <bool> paused;
+    in property <float> position;
+    in property <float> duration;
+    in property <float> volume;
+    in property <bool> muted;
+    in property <bool> has-next;
+    in property <string> audio-label;
+    in property <string> sub-label;
+    in property <bool> audio-visible;
+    in property <bool> audio-on;
+    in property <bool> subs-on;
+    in property <[KV]> sig;
+    in property <[KV]> fx;
+    in property <string> fps-now: "–";
+    in property <string> fps-low: "–";
+    in property <string> fps-summary;
+    // The summary still holds Chinese (an engine message without a translation).
+    in property <bool> status-cjk;
+    in property <string> graph-line;
+    in property <string> graph-area;
+    in property <string> graph-refs;
+    // Size of the fps graph (set by the graph itself: it lives inside an `if`).
+    out property <length> graph-w;
+    out property <length> graph-h;
+    // The video area in window coordinates (logical px).
+    out property <length> vx: video.absolute-position.x;
+    out property <length> vy: video.absolute-position.y;
+    out property <length> vw: video.width;
+    out property <length> vh: video.height;
+    callback video-moved();
+    callback back();
+    callback chip(string);
+    callback enhance();
+    callback play-pause();
+    callback seek-by(float);
+    callback seek-to(float);
+    callback next();
+    callback episodes();
+    callback tracks();
+    callback mute();
+    callback set-volume(float);
+    callback fullscreen();
+    callback controls-hover(bool);
+    // Chapters: marks on the seek bar and the Skip button ("" = hidden).
+    in property <[float]> chapter-marks;
+    in property <string> skip-label;
+    in property <string> rate-label: "1×";
+    in property <UpNextView> upnext;
+    callback skip();
+    callback rate-click();
+    callback screenshot();
+    callback upnext-play();
+    callback upnext-cancel();
+    // Seek previews: the time under the mouse over the seek bar (seconds,
+    // -1 = it left), the mouse x and the bar's top, both window coordinates.
+    callback seek-hover(float, length, length);
+    // The seek bar's place in the window (test runs hover it from Rust).
+    out property <length> bar-x;
+    out property <length> bar-y;
+    out property <length> bar-w;
+    changed vx => { root.video-moved(); }
+    changed vy => { root.video-moved(); }
+    changed vw => { root.video-moved(); }
+    changed vh => { root.video-moved(); }
+    background: #04060c;
+    HorizontalLayout {
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            if !fs: HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 12px;
+                IconBtn {
+                    icon: Icons.back;
+                    clicked => {
+                        root.back();
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    alignment: center;
+                    T {
+                        text: now-show;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    T {
+                        text: now-title;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    for c in chips: Chip {
+                        text: c.label;
+                        on: c.on;
+                        enabled: c.enabled;
+                        clicked => {
+                            root.chip(c.id);
+                        }
+                    }
+                }
+                Btn {
+                    text: "Enhance";
+                    kind: "ghost";
+                    icon: Icons.enhance;
+                    active: enhance-on;
+                    clicked => {
+                        root.enhance();
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                video := Rectangle {
+                    x: fs ? 0px : 14px;
+                    y: 0px;
+                    width: parent.width - (fs ? 0px : 28px);
+                    height: parent.height;
+                    background: #000000;
+                    border-radius: fs ? 0px : 10px;
+                    T {
+                        width: parent.width - 40px;
+                        text: video-hint;
+                        color: Theme.faint;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    // Up next (the video window is hidden while this shows).
+                    if upnext.visible: Rectangle {
+                        background: #04060cf2;
+                        border-radius: parent.border-radius;
+                        TouchArea { }
+                        HorizontalLayout {
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 24px;
+                                    if !upnext.last: Art {
+                                        width: 120px;
+                                        height: 180px;
+                                        border-radius: 12px;
+                                        img: upnext.img;
+                                        has-img: upnext.has-img;
+                                        c1: upnext.c1;
+                                        c2: upnext.c2;
+                                        show-initials: false;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 6px;
+                                        max-width: 460px;
+                                        T {
+                                            text: upnext.last ? "That was the last episode" : "Up next";
+                                            color: Theme.blue;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                        }
+                                        T {
+                                            text: upnext.show;
+                                            font-size: 22px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+                                        if upnext.title != "": T {
+                                            text: upnext.title;
+                                            color: Theme.muted;
+                                            overflow: elide;
+                                        }
+                                        if !upnext.last && upnext.count >= 0: T {
+                                            text: "Playing in \{upnext.count} s";
+                                            color: Theme.faint;
+                                            font-size: 12.5px;
+                                        }
+                                        HorizontalLayout {
+                                            padding-top: 10px;
+                                            spacing: 10px;
+                                            alignment: start;
+                                            if !upnext.last: Btn {
+                                                text: "Play now";
+                                                kind: "primary";
+                                                icon: Icons.play;
+                                                icon-filled: true;
+                                                clicked => {
+                                                    root.upnext-play();
+                                                }
+                                            }
+                                            Btn {
+                                                text: upnext.last ? "Back to the show" : "Cancel";
+                                                kind: "ghost";
+                                                clicked => {
+                                                    root.upnext-cancel();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !fs || peek: controls := Rectangle {
+                height: 50px;
+                ctl-hover := TouchArea {
+                    changed has-hover => { root.controls-hover(self.has-hover); }
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    IconBtn {
+                        icon: paused ? Icons.play : Icons.pause;
+                        clicked => {
+                            root.play-pause();
+                        }
+                    }
+                    IconBtn {
+                        icon: Icons.back10;
+                        clicked => {
+                            root.seek-by(-10);
+                        }
+                    }
+                    IconBtn {
+                        icon: Icons.fwd10;
+                        clicked => {
+                            root.seek-by(10);
+                        }
+                    }
+                    if has-next: IconBtn {
+                        icon: Icons.next;
+                        clicked => {
+                            root.next();
+                        }
+                    }
+                    if skip-label != "": Btn {
+                        text: skip-label;
+                        kind: "primary";
+                        icon: Icons.next;
+                        clicked => {
+                            root.skip();
+                        }
+                    }
+                    // A fixed box: the time text must not size the layout (the seek
+                    // bar's width decides the hover time it shows).
+                    Rectangle {
+                        width: 60px;
+                        T {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            // While the mouse is over the seek bar: the time under it.
+                            text: Fmt.time(seek.dragging ? seek.drag-value / 1000 * duration : seek.hovering ? seek.hover-value / 1000 * duration : position);
+                            color: seek.hovering && !seek.dragging ? Theme.blue : Theme.muted;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    seek := Slider {
+                        horizontal-stretch: 1;
+                        y: (parent.height - self.height) / 2;
+                        minimum: 0;
+                        maximum: 1000;
+                        step: 1;
+                        marks: chapter-marks;
+                        value: duration > 0 ? position / duration * 1000 : 0;
+                        released(v) => {
+                            root.seek-to(v / 1000 * duration);
+                        }
+                        changed hover-value => {
+                            if self.hovering {
+                                root.seek-hover(self.hover-value / 1000 * duration, self.absolute-position.x + self.hover-x, self.absolute-position.y);
+                            }
+                        }
+                        changed hovering => {
+                            root.seek-hover(self.hovering ? self.hover-value / 1000 * duration : -1, self.absolute-position.x + self.hover-x, self.absolute-position.y);
+                        }
+                        init => {
+                            root.bar-x = self.absolute-position.x;
+                            root.bar-y = self.absolute-position.y;
+                            root.bar-w = self.width;
+                        }
+                        changed width => {
+                            root.bar-x = self.absolute-position.x;
+                            root.bar-y = self.absolute-position.y;
+                            root.bar-w = self.width;
+                        }
+                    }
+                    T {
+                        width: 60px;
+                        text: Fmt.time(duration);
+                        color: Theme.muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                    }
+                    TrackBtn {
+                        icon: Icons.episodes;
+                        text: "Episodes";
+                        on: episodes-on;
+                        clicked => {
+                            root.episodes();
+                        }
+                    }
+                    if audio-visible: TrackBtn {
+                        icon: Icons.audio;
+                        text: audio-label;
+                        on: audio-on;
+                        clicked => {
+                            root.tracks();
+                        }
+                    }
+                    TrackBtn {
+                        icon: Icons.subs;
+                        text: sub-label;
+                        on: subs-on;
+                        clicked => {
+                            root.tracks();
+                        }
+                    }
+                    TrackBtn {
+                        icon: Icons.speed;
+                        text: rate-label;
+                        on: rate-label != "1×";
+                        clicked => {
+                            root.rate-click();
+                        }
+                    }
+                    IconBtn {
+                        icon: Icons.camera;
+                        clicked => {
+                            root.screenshot();
+                        }
+                    }
+                    IconBtn {
+                        icon: Icons.volume;
+                        tint: muted ? Theme.bad : Theme.text;
+                        clicked => {
+                            root.mute();
+                        }
+                    }
+                    Slider {
+                        width: 110px;
+                        minimum: 0;
+                        maximum: 200;
+                        step: 1;
+                        value: volume;
+                        moved(v) => {
+                            root.set-volume(v);
+                        }
+                    }
+                    IconBtn {
+                        icon: Icons.fullscreen;
+                        clicked => {
+                            root.fullscreen();
+                        }
+                    }
+                }
+            }
+            if !fs: HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-bottom: 14px;
+                spacing: 10px;
+                StatCard {
+                    title: "SIGNAL";
+                    horizontal-stretch: 1;
+                    preferred-width: 1px;
+                    KvList {
+                        rows: sig;
+                    }
+                }
+                StatCard {
+                    title: "EFFECTS";
+                    horizontal-stretch: 1;
+                    preferred-width: 1px;
+                    KvList {
+                        rows: fx;
+                    }
+                }
+                StatCard {
+                    title: "FRAME RATE AND PACING";
+                    horizontal-stretch: 2;
+                    preferred-width: 2px;
+                    HorizontalLayout {
+                        spacing: 18px;
+                        VerticalLayout {
+                            alignment: center;
+                            T {
+                                text: fps-now;
+                                font-size: 28px;
+                                font-weight: 800;
+                                color: Theme.blue;
+                            }
+                            T {
+                                text: "fps out";
+                                font-size: 11px;
+                                color: Theme.faint;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            T {
+                                text: fps-low;
+                                font-size: 20px;
+                                font-weight: 800;
+                            }
+                            T {
+                                text: "1% low";
+                                font-size: 11px;
+                                color: Theme.faint;
+                            }
+                        }
+                        graph := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 64px;
+                            init => {
+                                root.graph-w = self.width;
+                                root.graph-h = self.height;
+                            }
+                            changed width => {
+                                root.graph-w = self.width;
+                            }
+                            if graph-refs != "": Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-width: parent.width / 1px;
+                                viewbox-height: parent.height / 1px;
+                                commands: graph-refs;
+                                stroke: #8a9bbb2e;
+                                stroke-width: 1px;
+                            }
+                            if graph-area != "": Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-width: parent.width / 1px;
+                                viewbox-height: parent.height / 1px;
+                                commands: graph-area;
+                                fill: @linear-gradient(180deg, #4cb8ff59 0%, #4cb8ff00 100%);
+                            }
+                            if graph-line != "": Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-width: parent.width / 1px;
+                                viewbox-height: parent.height / 1px;
+                                commands: graph-line;
+                                stroke: Theme.blue;
+                                stroke-width: 2px;
+                                stroke-line-cap: round;
+                            }
+                        }
+                    }
+                    T {
+                        text: fps-summary;
+                        font-family: status-cjk ? "Microsoft YaHei UI" : Theme.font;
+                        color: Theme.muted;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        @children
+    }
+}

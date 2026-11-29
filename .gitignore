@@ -1,0 +1,18 @@
+# Build output
+/target/
+
+# Local only: logs, throwaway spikes, old archives, the screenshot review folder
+/logs/
+/spikes/
+/archive/
+/screenshots-review/
+/PLAN.md
+
+# Upstream Veyra checkout used as a reference (the build uses C:\anime-build\veyra
+# with veyra-patch/vrv-veyra.patch applied)
+/engine/veyra/
+
+# NVIDIA runtime files are never committed: the app downloads them from NVIDIA
+runtime_local/
+*.whl
+*.pdb
