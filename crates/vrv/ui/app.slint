@@ -1,10 +1,11 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, DlRow, DlPick, DlView, DlSearch } from "structs.slint";
+import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView } from "structs.slint";
 import { T, Icon, Btn } from "widgets.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
 import { DownloadsPage } from "downloads.slint";
+import { DiscoverPage, DiscoverShowPage, FindModal } from "discover.slint";
 import { PlayerPage } from "player.slint";
 import { Drawer } from "drawer.slint";
 import { MatchModal } from "modal.slint";
@@ -165,6 +166,16 @@ export component MainWindow inherits Window {
     in property <bool> dl-any-done;
     in-out property <string> dl-link;
     in-out property <string> dl-query;
+    // ---- Discover (AniList) and Find (your search plugins) ----
+    in property <DiscoverView> discover;
+    in-out property <string> discover-query;
+    in-out property <length> discover-scroll;
+    in property <DiscoverDetail> dshow;
+    in property <[DiscoverEp]> dshow-eps;
+    in-out property <length> dshow-scroll;
+    in-out property <bool> dshow-desc-open;
+    in property <FindView> find-view;
+    in-out property <string> find-query;
 
     // navigation and library
     callback navigate(string);
@@ -204,6 +215,8 @@ export component MainWindow inherits Window {
     callback nv-setup();
     callback nv-page();
     callback nv-zip();
+    callback nv-nr-copy();
+    callback nv-nr-file();
     callback nv-cancel();
     callback nv-restart();
     callback autoplay-changed(bool);
@@ -255,6 +268,21 @@ export component MainWindow inherits Window {
     callback dl-get(string);
     callback dl-page(string);
     callback dl-plugins-folder();
+    // Discover and Find
+    callback discover-search(string);
+    callback discover-clear();
+    callback discover-open(string);
+    callback discover-retry();
+    callback discover-find(int);
+    callback discover-library(string);
+    callback find-search(string);
+    callback find-title(int);
+    callback find-plugin(int);
+    callback find-play(string);
+    callback find-download(string);
+    callback find-page(string);
+    callback find-plugins-folder();
+    callback find-close();
     // keyboard: returns true when the key was used
     callback key(string, bool) -> bool;
 
@@ -356,6 +384,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Tab {
+                                text: "Discover";
+                                on: page == "discover" || page == "discover-show";
+                                clicked => {
+                                    root.navigate("discover");
+                                }
+                            }
+                            Tab {
                                 text: "Downloads";
                                 on: page == "downloads";
                                 clicked => {
@@ -446,6 +481,38 @@ export component MainWindow inherits Window {
                         }
                         library => {
                             root.navigate("library");
+                        }
+                    }
+                    if page == "discover": DiscoverPage {
+                        view: discover;
+                        query <=> root.discover-query;
+                        scroll <=> root.discover-scroll;
+                        search(q) => {
+                            root.discover-search(q);
+                        }
+                        clear-search => {
+                            root.discover-clear();
+                        }
+                        open(k) => {
+                            root.discover-open(k);
+                        }
+                        retry => {
+                            root.discover-retry();
+                        }
+                    }
+                    if page == "discover-show": DiscoverShowPage {
+                        show: dshow;
+                        episodes: dshow-eps;
+                        scroll <=> root.dshow-scroll;
+                        desc-open <=> root.dshow-desc-open;
+                        find(n) => {
+                            root.discover-find(n);
+                        }
+                        open-library(k) => {
+                            root.discover-library(k);
+                        }
+                        back => {
+                            root.navigate("discover");
                         }
                     }
                     if page == "downloads": DownloadsPage {
@@ -557,6 +624,12 @@ export component MainWindow inherits Window {
                         }
                         nv-zip => {
                             root.nv-zip();
+                        }
+                        nv-nr-copy => {
+                            root.nv-nr-copy();
+                        }
+                        nv-nr-file => {
+                            root.nv-nr-file();
                         }
                         nv-cancel => {
                             root.nv-cancel();
@@ -790,6 +863,35 @@ export component MainWindow inherits Window {
             }
             close => {
                 root.match-close();
+            }
+        }
+        // ---------------- Find (search plugins) ----------------
+        if find-view.open: FindModal {
+            view: find-view;
+            query <=> root.find-query;
+            search(q) => {
+                root.find-search(q);
+            }
+            title(i) => {
+                root.find-title(i);
+            }
+            plugin(i) => {
+                root.find-plugin(i);
+            }
+            play(l) => {
+                root.find-play(l);
+            }
+            download(l) => {
+                root.find-download(l);
+            }
+            page(p) => {
+                root.find-page(p);
+            }
+            plugins-folder => {
+                root.find-plugins-folder();
+            }
+            close => {
+                root.find-close();
             }
         }
         // ---------------- toasts ----------------

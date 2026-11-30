@@ -104,12 +104,15 @@ pub enum Job {
     Fetch { key: String, id: i64, manual: bool, query: String },
     /// Search for the Fix match dialog.
     Search { query: String },
+    /// The Discover tab: its rows, a search, or a show's page.
+    Discover { request: crate::discover::Request },
 }
 
 pub enum MetaEvent {
     Updated { key: String, meta: ShowMeta },
     SearchResults { query: String, results: Vec<Value> },
     Failed { key: Option<String>, error: String },
+    Discover { request: crate::discover::Request, result: Result<Value, String> },
 }
 
 impl MetaStore {
@@ -221,7 +224,7 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'sta
                         Err(_) => break,
                     }
                 }
-                let urgent = queue.iter().position(|j| matches!(j, Job::Search { .. } | Job::Fetch { manual: true, .. }));
+                let urgent = queue.iter().position(|j| matches!(j, Job::Search { .. } | Job::Fetch { manual: true, .. } | Job::Discover { .. }));
                 let Some(job) = urgent.and_then(|i| queue.remove(i)).or_else(|| queue.pop_front()) else { continue };
                 match job {
                     Job::Search { query } => match graphql(&agent, &mut last, search_query(), json!({ "q": query, "n": 8 })) {
@@ -241,6 +244,12 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'sta
                             }),
                             Err(e) => send(MetaEvent::Failed { key: Some(key), error: e }),
                         }
+                    }
+                    // Same client and pacing as the lookups: AniList allows 30 a minute.
+                    Job::Discover { request } => {
+                        let (q, vars) = crate::discover::query(&request, crate::library::now() as i64);
+                        let result = graphql(&agent, &mut last, &q, vars);
+                        send(MetaEvent::Discover { request, result });
                     }
                     Job::Fetch { key, id, manual, query } => {
                         let q = format!("query($id:Int){{Media(id:$id,type:ANIME){{{MEDIA_FIELDS}}}}}");

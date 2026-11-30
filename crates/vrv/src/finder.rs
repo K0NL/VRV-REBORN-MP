@@ -126,6 +126,11 @@ fn title(s: &str) -> String {
 }
 
 fn hit_row(h: &search::Hit) -> DlHit {
+    DlHit { name: h.name.as_str().into(), info: hit_info(h).into(), link: h.link.as_str().into(), page: h.page.as_str().into() }
+}
+
+/// "1.4 GiB · 120 seeders · 4 leechers · 2026-11-29".
+pub fn hit_info(h: &search::Hit) -> String {
     // The site's own size text ("1.4 GiB"), so it matches the site.
     let mut info = vec![if !h.size.trim().is_empty() && h.size.parse::<u64>().is_err() { h.size.clone() } else { crate::torrents::size(h.bytes) }];
     if h.seeds >= 0 {
@@ -137,7 +142,7 @@ fn hit_row(h: &search::Hit) -> DlHit {
     if h.date > 0 {
         info.push(date(h.date));
     }
-    DlHit { name: h.name.as_str().into(), info: info.join(" · ").into(), link: h.link.as_str().into(), page: h.page.as_str().into() }
+    info.join(" · ")
 }
 
 /// Unix time -> "2026-11-29" (UTC).

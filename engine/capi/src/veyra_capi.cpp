@@ -175,6 +175,15 @@ EnhancementSettings fromFlat(EnhancementSettings base, const veyra_settings& s) 
     base.videoDenoise.luma = s.denoise_luma;
     base.videoDenoise.chroma = s.denoise_chroma;
     base.nr = s.nr != 0;
+    // NR (DLSS 5's neural noise reduction): VRV installs only NVIDIA's signed
+    // 310.8.0.0 runtime, in runtime_local\nvidia\nr-original (RTX 50), never
+    // the community builds Veyra's default slot holds: use that slot when the
+    // file is there.
+    if (base.nr) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(runtime::localRuntimeDirectory() / L"nr-original" / L"nvngx_dlssnr.dll", ec))
+            base.nrRuntime = engine::NrRuntime::NvidiaOriginal;
+    }
     base.videoHdr.enabled = s.video_hdr != 0;
     base.multiplier = s.multiplier;
     base.frameGenerationBackend = engine::FrameGenerationBackend(s.fg_backend);

@@ -7,6 +7,7 @@
 mod app;
 mod art;
 mod chapters;
+mod discover;
 mod display;
 mod finder;
 mod library;

@@ -483,7 +483,18 @@ fn season_number(stem: &str) -> Option<u32> {
 }
 
 /// S01E03 / E03 / EP03 / " - 03" / " 03 " (1-4 digits, not a year/resolution).
-fn episode_number(stem: &str) -> Option<u32> {
+pub(crate) fn episode_number(stem: &str) -> Option<u32> {
+    explicit_episode(stem).or_else(|| {
+        let clean = clean_title(stem);
+        clean.split_whitespace().rev().find_map(|w| {
+            let n: u32 = w.parse().ok()?;
+            (w.len() <= 3 && n < 2000).then_some(n)
+        })
+    })
+}
+
+/// An episode number the name marks as one: S01E03, E03, EP03, " - 03".
+pub(crate) fn explicit_episode(stem: &str) -> Option<u32> {
     let lower = stem.to_lowercase();
     let b = lower.as_bytes();
     let digits_at = |i: usize| -> Option<(u32, usize)> {
@@ -517,11 +528,7 @@ fn episode_number(stem: &str) -> Option<u32> {
             return Some(n);
         }
     }
-    let clean = clean_title(stem);
-    clean.split_whitespace().rev().find_map(|w| {
-        let n: u32 = w.parse().ok()?;
-        (w.len() <= 3 && n < 2000).then_some(n)
-    })
+    None
 }
 
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {

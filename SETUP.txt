@@ -63,6 +63,14 @@ adds RTX Video HDR, the "Standard" RTX Video SR tiers and Smart SR.
 Every NVIDIA file is checked before it is used: it must carry NVIDIA's
 digital signature and match the exact version VRV was tested with.
 
+Optional, RTX 50 cards: DLSS NR (AI noise reduction). NVIDIA doesn't offer
+it for download, so VRV copies NVIDIA's signed nvngx_dlssnr.dll (310.8.0.0)
+from your PC: Settings > NVIDIA features > DLSS NR > "Copy from Veyra" (it
+finds a Veyra install), or "Add file..." for a copy elsewhere. Then in the
+player: Enhance > Picture > AI noise reduction. It costs more GPU time than
+Video denoise; with 4X frame generation and 4K upscaling it is at the edge
+of what an RTX 5070 does for 24 fps video.
+
 
 3. Add your shows
 -----------------
@@ -120,6 +128,19 @@ Search plugins: VRV comes with none. To add one, put its .lua file in
 %APPDATA%\VRV-REBORN\plugins (Downloads > Search > Open the plugins folder).
 Plugins can't read files or start programs, and their web requests use the
 torrents' network.
+
+
+Discover
+--------
+1. Discover (top bar) shows what's trending, popular this season, coming next
+   season, all-time popular and top rated on AniList. Search finds any show.
+2. Open a show: its page lists every episode. "Find" on an episode (or "Find
+   torrents" for the whole show) searches it with your search plugins, over
+   the torrents' network. The best match is marked; results for another
+   episode or season are faded. The names under the search box search the
+   show by its other titles.
+3. "Play" streams that episode (from a batch, only that episode's file is
+   downloaded). "Download" adds it to Downloads with that episode ticked.
 
 
 Keyboard

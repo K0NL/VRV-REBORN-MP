@@ -16,14 +16,15 @@ use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, Vec
 use windows::Win32::Foundation::HWND;
 
 use crate::art::{self, ArtCache, Kind};
+use crate::discover;
 use crate::library::{self, Store};
 use crate::meta::{self, MetaEvent, MetaStore};
 use crate::presets::{self, PRESETS};
 use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
-    AudioOut, ChainNode, ChainRow, ChipItem, ContinueCard, Enh, EpRow, EpisodesHead, Feature, KV, MainWindow, MatchResult, MetaInfo,
-    Opt, ShowCard, ShowDetail, SubView, TrackItem, VrrView,
+    AudioOut, ChainNode, ChainRow, ChipItem, ContinueCard, DiscoverDetail, DiscoverEp, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
+    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, ShowCard, ShowDetail, SubView, TrackItem, VrrView,
 };
 
 thread_local! {
@@ -222,6 +223,9 @@ enum Page {
     Home,
     Library,
     Show(String),
+    Discover,
+    /// A Discover show's page, by AniList id.
+    DiscoverShow(i64),
     Downloads,
     Settings,
 }
@@ -347,6 +351,13 @@ pub struct App {
     finder: crate::finder::Finder,
     /// Watches the library folders while VRV is open (Settings → Library).
     watcher: Option<crate::watch::Watcher>,
+    /// The Discover tab (AniList rows, searches, show pages).
+    discover: crate::discover::Discover,
+    /// Find: the torrent search window for a Discover show.
+    find: Option<crate::discover::Find>,
+    /// What to do with the torrent Find added once its details come: the
+    /// link it is for, the episode, play or not.
+    torrent_intent: Option<(String, crate::discover::Intent)>,
     /// Bumped by every folder change; a re-read waits until they stop.
     library_changes: u64,
 }
@@ -474,6 +485,9 @@ pub fn run() {
             finder: Default::default(),
             watcher: None,
             library_changes: 0,
+            discover: Default::default(),
+            find: None,
+            torrent_intent: None,
         });
     });
     ui.show().expect("show window");
@@ -529,6 +543,7 @@ fn wire(ui: &MainWindow) {
         with_app(move |a| {
             a.navigate(match p.as_str() {
                 "library" => Page::Library,
+                "discover" => Page::Discover,
                 "downloads" => Page::Downloads,
                 "settings" => Page::Settings,
                 _ => Page::Home,
@@ -647,6 +662,29 @@ fn wire(ui: &MainWindow) {
         })
     });
     ui.on_dl_get(|l| with_app(move |a| a.dl_add(l.to_string())));
+    ui.on_discover_search(|q| with_app(move |a| a.discover_search(q.to_string())));
+    ui.on_discover_clear(|| with_app(|a| a.discover_clear()));
+    ui.on_discover_open(|k| {
+        if let Ok(id) = k.parse::<i64>() {
+            with_app(move |a| a.discover_show(id));
+        }
+    });
+    ui.on_discover_retry(|| with_app(|a| a.discover_retry()));
+    // 0: the whole show.
+    ui.on_discover_find(|n| with_app(move |a| a.find_open(u32::try_from(n).ok().filter(|n| *n > 0))));
+    ui.on_discover_library(|k| with_app(move |a| a.navigate(Page::Show(k.to_string()))));
+    ui.on_find_search(|q| with_app(move |a| a.find_search(q.to_string())));
+    ui.on_find_title(|i| with_app(move |a| a.find_title(i)));
+    ui.on_find_plugin(|i| with_app(move |a| a.find_plugin(i)));
+    ui.on_find_play(|l| with_app(move |a| a.find_get(l.to_string(), true)));
+    ui.on_find_download(|l| with_app(move |a| a.find_get(l.to_string(), false)));
+    ui.on_find_page(|p| crate::display::open_url(&p));
+    ui.on_find_plugins_folder(|| {
+        let dir = crate::finder::plugins_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        crate::display::open_url(&dir.to_string_lossy());
+    });
+    ui.on_find_close(|| with_app(|a| a.find_close()));
     ui.on_dl_page(|p| crate::display::open_url(&p));
     ui.on_dl_plugins_folder(|| {
         let dir = crate::finder::plugins_dir();
@@ -785,6 +823,24 @@ fn wire(ui: &MainWindow) {
     ui.on_seek_hover(|t, x, y| with_app(move |a| a.seek_hover(t as f64, x, y)));
     ui.on_nv_setup(|| with_app(|a| a.nv_setup()));
     ui.on_nv_page(|| open_or_log(nvsetup::RTX_SDK_PAGE));
+    ui.on_nv_nr_copy(|| {
+        with_app(|a| {
+            a.nvidia.install_nr_found();
+            a.render_nvidia();
+        })
+    });
+    ui.on_nv_nr_file(|| {
+        let f = rfd::FileDialog::new()
+            .set_title("Pick NVIDIA’s nvngx_dlssnr.dll (DLSS NR 310.8.0.0)")
+            .add_filter("DLSS NR", &["dll"])
+            .pick_file();
+        if let Some(f) = f {
+            with_app(move |a| {
+                a.nvidia.install_nr(f);
+                a.render_nvidia();
+            });
+        }
+    });
     ui.on_nv_zip(|| {
         let f = rfd::FileDialog::new()
             .set_title("Pick the RTX Video SDK zip you downloaded from NVIDIA")
@@ -985,6 +1041,14 @@ impl App {
             self.navigate(Page::Downloads);
             self.dl_add(t);
         }
+        // VRV_TEST_FIND_GET=<magnet, link or .torrent file>: Play in Find on it
+        // for episode VRV_TEST_FIND (0: the whole show); VRV_TEST_FIND_DOWNLOAD=1
+        // presses Download instead.
+        if let Ok(link) = std::env::var("VRV_TEST_FIND_GET") {
+            let episode = std::env::var("VRV_TEST_FIND").ok().and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > 0);
+            self.find = Some(discover::Find::new(&discover::Show { romaji: "Test".into(), ..Default::default() }, episode));
+            self.find_get(link, std::env::var_os("VRV_TEST_FIND_DOWNLOAD").is_none());
+        }
         // VRV_TEST_SEARCH=<text>: searches with the first plugin.
         if let Ok(q) = std::env::var("VRV_TEST_SEARCH") {
             self.navigate(Page::Downloads);
@@ -998,11 +1062,31 @@ impl App {
         if std::env::var("VRV_TEST_NVIDIA").as_deref() == Ok("setup") {
             Timer::single_shot(Duration::from_secs(3), || with_app(|a| a.nv_setup()));
         }
+        // VRV_TEST_NVIDIA=nr: Settings → NVIDIA features → DLSS NR → Copy from Veyra, 3 s in.
+        if std::env::var("VRV_TEST_NVIDIA").as_deref() == Ok("nr") {
+            Timer::single_shot(Duration::from_secs(3), || {
+                with_app(|a| {
+                    a.nvidia.install_nr_found();
+                    a.render_nvidia();
+                })
+            });
+        }
         let first = self.view.shows.first().map(|s| s.key.clone()).unwrap_or_default();
         match v.as_str() {
             "library" => self.navigate(Page::Library),
             "settings" => self.navigate(Page::Settings),
             "downloads" => self.navigate(Page::Downloads),
+            "discover" => self.navigate(Page::Discover),
+            // discover-show:<AniList id>; VRV_TEST_FIND=<episode> (0: the whole
+            // show) opens Find on it once AniList has answered.
+            s if s.starts_with("discover-show:") => {
+                if let Ok(id) = s["discover-show:".len()..].parse::<i64>() {
+                    self.discover_show(id);
+                    if let Some(n) = std::env::var("VRV_TEST_FIND").ok().and_then(|v| v.parse::<u32>().ok()) {
+                        Timer::single_shot(Duration::from_secs(6), move || with_app(move |a| a.find_open((n > 0).then_some(n))));
+                    }
+                }
+            }
             "show" => self.navigate(Page::Show(first)),
             // show:<part of a title>: that show's page.
             s if s.starts_with("show:") => {
@@ -1074,6 +1158,21 @@ impl App {
                     let f = if f == "first" { first_ep.as_str() } else { f };
                     tlog(&format!("test drawer tab={tab} file={f}"));
                     self.play(f);
+                    // VRV_TEST_SET=<id>=<0|1>[,...]: Enhance switches (fNr, fSr,
+                    // fFg...) from 3 s in, 2 s apart (each waits for the engine to
+                    // apply the one before, as clicks would).
+                    if let Ok(set) = std::env::var("VRV_TEST_SET") {
+                        let pairs: Vec<(String, bool)> =
+                            set.split(',').filter_map(|p| p.split_once('=')).map(|(id, v)| (id.trim().to_string(), v.trim() == "1")).collect();
+                        for (i, (id, on)) in pairs.into_iter().enumerate() {
+                            Timer::single_shot(Duration::from_secs(3 + 2 * i as u64), move || {
+                                with_app(move |a| {
+                                    tlog(&format!("test set {id}={on}"));
+                                    a.field_bool(&id, on);
+                                })
+                            });
+                        }
+                    }
                     // VRV_TEST_SEEK=<s>: as for play:, 5 s in.
                     if let Some(t) = std::env::var("VRV_TEST_SEEK").ok().and_then(|v| v.parse::<f64>().ok()) {
                         Timer::single_shot(Duration::from_secs(5), move || {
@@ -1177,18 +1276,27 @@ impl App {
                 Page::Home => "home",
                 Page::Library => "library",
                 Page::Show(_) => "show",
+                Page::Discover => "discover",
+                Page::DiscoverShow(_) => "discover-show",
                 Page::Downloads => "downloads",
                 Page::Settings => "settings",
             }));
             ui.set_show_scroll(0.0);
             ui.set_show_open_ep(ss(""));
             ui.set_show_desc_open(false);
+            ui.set_dshow_scroll(0.0);
+            ui.set_dshow_desc_open(false);
         }
         self.render_library();
         if self.page == Page::Downloads {
             self.torrents.adapters = torrent::net::choices();
             self.finder.reload();
             self.render_downloads();
+        }
+        match self.page {
+            Page::Discover => self.discover_open(),
+            Page::DiscoverShow(_) => self.render_dshow(),
+            _ => {}
         }
     }
 
@@ -1544,9 +1652,16 @@ impl App {
             crate::nvidia::NvEvent::Done(p) => tlog(&format!("nvidia installed {p:?}")),
             crate::nvidia::NvEvent::Failed(p, err) => tlog(&format!("nvidia failed {p:?}: {err}")),
             crate::nvidia::NvEvent::Progress(..) => {}
+            crate::nvidia::NvEvent::NrDone => tlog("nvidia installed DLSS NR"),
+            crate::nvidia::NvEvent::NrFailed(err) => tlog(&format!("nvidia DLSS NR failed: {err}")),
         }
+        let nr = matches!(e, crate::nvidia::NvEvent::NrDone);
         self.nvidia.event(e);
         self.render_nvidia();
+        // The switch in the Enhance panel can turn on now.
+        if nr && self.drawer_open {
+            self.render_drawer();
+        }
     }
 
     /// Starts a fresh VRV and closes this one (the engine loads newly
@@ -1578,6 +1693,8 @@ impl App {
                         a.render_drawer();
                     }
                     a.render_match_results();
+                    a.render_discover();
+                    a.render_dshow();
                 })
             });
         }
@@ -1605,6 +1722,7 @@ impl App {
                 };
                 self.render_match_results();
             }
+            MetaEvent::Discover { request, result } => self.on_discover(request, result),
             MetaEvent::Failed { key, error } => {
                 match &key {
                     Some(k) => self.meta.done(k),
@@ -1618,6 +1736,336 @@ impl App {
                 self.render_meta_status();
             }
         }
+    }
+
+    // ---------------------------------------------------------------- Discover
+
+    /// The tab opened: its rows, fetched again after a quarter of an hour.
+    fn discover_open(&mut self) {
+        if self.discover.needs_rows() {
+            self.discover.loading = true;
+            let _ = self.meta_jobs.send(meta::Job::Discover { request: discover::Request::Rows });
+        }
+        self.render_discover();
+    }
+
+    fn discover_retry(&mut self) {
+        if let (Some(q), true) = (self.discover.search.clone(), self.discover.search_error.is_some()) {
+            return self.discover_search(q);
+        }
+        self.discover.loaded = None;
+        self.discover_open();
+    }
+
+    fn discover_search(&mut self, q: String) {
+        let q = q.trim().to_string();
+        if q.is_empty() {
+            return self.discover_clear();
+        }
+        self.discover.search = Some(q.clone());
+        self.discover.searching = true;
+        self.discover.results.clear();
+        self.discover.search_error = None;
+        let _ = self.meta_jobs.send(meta::Job::Discover { request: discover::Request::Search(q) });
+        self.render_discover();
+    }
+
+    fn discover_clear(&mut self) {
+        self.discover.search = None;
+        self.discover.searching = false;
+        self.discover.results.clear();
+        self.discover.search_error = None;
+        if let Some(ui) = self.ui() {
+            ui.set_discover_query(ss(""));
+        }
+        self.render_discover();
+    }
+
+    /// A show's page: drawn at once from what its card knew, completed
+    /// (description, banner, episode titles) when AniList answers.
+    fn discover_show(&mut self, id: i64) {
+        let full = self.discover.shows.get(&id).is_some_and(|s| s.full);
+        if !full && self.discover.pending.insert(id) {
+            let _ = self.meta_jobs.send(meta::Job::Discover { request: discover::Request::Show(id) });
+        }
+        self.navigate(Page::DiscoverShow(id));
+    }
+
+    fn on_discover(&mut self, request: discover::Request, result: Result<Value, String>) {
+        if !self.discover.accept(&request, result) {
+            return;
+        }
+        match (&self.page, &request) {
+            (Page::Discover, _) => self.render_discover(),
+            (Page::DiscoverShow(id), discover::Request::Show(r)) if id == r => self.render_dshow(),
+            _ => {}
+        }
+    }
+
+    /// Your library show matched to this AniList id, if you have it.
+    fn library_key_for(&self, id: i64) -> Option<String> {
+        self.view.shows.iter().find(|s| self.meta.shows.get(&s.key).and_then(|m| m.id) == Some(id)).map(|s| s.key.clone())
+    }
+
+    fn discover_card(&mut self, s: &discover::Show) -> ShowCard {
+        let title = s.title().to_string();
+        let (c1, c2) = art::colors(&title);
+        let img = self.art.url(&s.cover, Kind::Cover);
+        let sub = if self.library_key_for(s.id).is_some() { format!("In your library · {}", s.card_sub()) } else { s.card_sub() };
+        ShowCard {
+            key: ss(s.id.to_string()),
+            initials: ss(art::initials(&title)),
+            title: ss(title),
+            sub: ss(sub),
+            preset: false,
+            has_img: img.is_some(),
+            img: img.unwrap_or_default(),
+            c1,
+            c2,
+        }
+    }
+
+    fn render_discover(&mut self) {
+        if self.page != Page::Discover {
+            return;
+        }
+        let pick = |ids: &[i64], d: &discover::Discover| -> Vec<discover::Show> { ids.iter().filter_map(|i| d.shows.get(i).cloned()).collect() };
+        let rows: Vec<(&str, Vec<discover::Show>)> = self.discover.rows.iter().map(|(t, ids)| (*t, pick(ids, &self.discover))).collect();
+        let results = pick(&self.discover.results, &self.discover);
+        let d = &self.discover;
+        let (status, warn) = if d.search.is_some() {
+            match (&d.search_error, d.searching, results.is_empty()) {
+                (_, true, _) => ("Searching AniList…".to_string(), false),
+                (Some(e), _, _) => (e.clone(), true),
+                (None, _, true) => ("Nothing found on AniList. Try the English or Japanese title.".into(), false),
+                _ => (String::new(), false),
+            }
+        } else if let Some(e) = &d.error {
+            (e.clone(), true)
+        } else if d.loading && rows.iter().all(|(_, s)| s.is_empty()) {
+            ("Loading from AniList…".into(), false)
+        } else {
+            (String::new(), false)
+        };
+        let (loading, search, searching) = (d.loading, d.search.clone().unwrap_or_default(), d.searching);
+        let mut row_models = Vec::new();
+        for (title, shows) in rows.into_iter().filter(|(_, s)| !s.is_empty()) {
+            let cards: Vec<ShowCard> = shows.iter().map(|s| self.discover_card(s)).collect();
+            row_models.push(DiscoverRow { title: ss(title), shows: model(cards) });
+        }
+        let results: Vec<ShowCard> = results.iter().map(|s| self.discover_card(s)).collect();
+        let Some(ui) = self.ui() else { return };
+        ui.set_discover(DiscoverView { loading, status: ss(status), warn, search: ss(search), searching, results: model(results), rows: model(row_models) });
+    }
+
+    fn render_dshow(&mut self) {
+        let Page::DiscoverShow(id) = self.page else { return };
+        let loading = self.discover.pending.contains(&id);
+        let error = self.discover.page_error.as_ref().filter(|(i, _)| *i == id).map(|(_, e)| e.clone()).unwrap_or_default();
+        let Some(s) = self.discover.shows.get(&id).cloned() else {
+            if let Some(ui) = self.ui() {
+                ui.set_dshow(DiscoverDetail { found: false, loading, error: ss(error), ..Default::default() });
+                ui.set_dshow_eps(model(Vec::new()));
+            }
+            return;
+        };
+        let title = s.title().to_string();
+        let (c1, c2) = art::colors(&title);
+        let img = self.art.url(&s.cover, Kind::Cover);
+        let banner = self.art.url(&s.banner, Kind::Banner);
+        let aired = s.aired();
+        let mut numbers: Vec<u32> = (1..=aired.min(5000)).collect();
+        // An airing show: the newest episode first.
+        if matches!(s.status.as_str(), "RELEASING" | "HIATUS") {
+            numbers.reverse();
+        }
+        let shown = numbers.len().min(500);
+        let ep_note = if s.status == "NOT_YET_RELEASED" {
+            "Not out yet, so there's nothing to find.".to_string()
+        } else if aired == 0 {
+            "AniList doesn't list its episodes: use Find torrents above.".to_string()
+        } else if shown < numbers.len() {
+            format!("{shown} of {} episodes listed; for another one, use Find torrents and add its number.", numbers.len())
+        } else {
+            String::new()
+        };
+        let movie = s.format == "MOVIE" && aired == 1;
+        let mut eps = Vec::with_capacity(shown);
+        for &n in numbers.iter().take(shown) {
+            let (t, thumb) = s.episode_info.get(&n).cloned().unwrap_or_default();
+            let th = if thumb.is_empty() { None } else { self.art.url(&thumb, Kind::Thumb) };
+            eps.push(DiscoverEp {
+                n: n as i32,
+                label: ss(if movie { "The movie".to_string() } else { format!("Episode {n}") }),
+                title: ss(t),
+                has_thumb: th.is_some(),
+                thumb: th.unwrap_or_default(),
+            });
+        }
+        let detail = DiscoverDetail {
+            found: true,
+            loading,
+            error: ss(error),
+            id: ss(s.id.to_string()),
+            romaji: ss(s.other_title()),
+            facts: ss(s.facts()),
+            genres: model(s.genres.iter().map(|g| ss(g)).collect()),
+            desc: ss(&s.description),
+            has_banner: banner.is_some(),
+            banner: banner.unwrap_or_default(),
+            has_img: img.is_some(),
+            img: img.unwrap_or_default(),
+            c1,
+            c2,
+            initials: ss(art::initials(&title)),
+            airing: ss(s.airing_text(library::now() as i64)),
+            library_key: ss(self.library_key_for(s.id).unwrap_or_default()),
+            can_find: s.status != "NOT_YET_RELEASED",
+            ep_note: ss(ep_note),
+            title: ss(title),
+        };
+        let Some(ui) = self.ui() else { return };
+        ui.set_dshow(detail);
+        ui.set_dshow_eps(model(eps));
+    }
+
+    // ---------------------------------------------------------------- Find
+
+    /// Find for the show on screen: episode `n`, or the whole show.
+    fn find_open(&mut self, episode: Option<u32>) {
+        let Page::DiscoverShow(id) = self.page else { return };
+        let Some(show) = self.discover.shows.get(&id) else { return };
+        let f = discover::Find::new(show, episode);
+        let query = f.query.clone();
+        self.find = Some(f);
+        self.finder.reload();
+        if let Some(ui) = self.ui() {
+            ui.set_find_query(ss(&query));
+        }
+        self.find_search(query);
+    }
+
+    /// Searches with the chosen plugin over the torrents' network (the VPN),
+    /// as the Downloads page does; the results are ranked for the episode.
+    fn find_search(&mut self, query: String) {
+        let Some(f) = self.find.as_mut() else { return };
+        let query = query.trim().to_string();
+        f.query = query.clone();
+        let Some(plugin) = self.finder.plugin().cloned().filter(|_| !query.is_empty()) else { return self.render_find() };
+        let interface = match torrents::choose_interface(&self.store.torrents) {
+            Ok(i) => i,
+            Err(Net::Waiting(n)) => {
+                f.status = Some((format!("{n} isn't connected, so VRV won't search: searches use the torrents' network."), true));
+                return self.render_find();
+            }
+            Err(_) => {
+                f.status = Some(("Choose the network torrents may use first, on the Downloads page: searches use it too.".into(), true));
+                return self.render_find();
+            }
+        };
+        let category = self.finder.category();
+        f.generation += 1;
+        let generation = f.generation;
+        f.busy = true;
+        f.hits.clear();
+        f.status = Some((format!("Searching {}…", plugin.name), false));
+        self.render_find();
+        std::thread::spawn(move || {
+            let r = crate::finder::run(&plugin, &query, &category, interface.as_deref());
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if let Some(f) = a.find.as_mut() {
+                        f.done(generation, r);
+                    }
+                    a.render_find();
+                })
+            });
+        });
+    }
+
+    /// One of the show's names, picked above the results.
+    fn find_title(&mut self, i: i32) {
+        let Some(f) = &self.find else { return };
+        let Some(t) = f.titles.get(i as usize) else { return };
+        let query = discover::torrent_query(t, f.episode);
+        if let Some(ui) = self.ui() {
+            ui.set_find_query(ss(&query));
+        }
+        self.find_search(query);
+    }
+
+    fn find_plugin(&mut self, i: i32) {
+        self.finder.choose_plugin(i);
+        let q = self.find.as_ref().map(|f| f.query.clone()).unwrap_or_default();
+        self.find_search(q);
+    }
+
+    fn find_close(&mut self) {
+        self.find = None;
+        self.render_find();
+        if let Some(ui) = self.ui() {
+            ui.invoke_focus_keys();
+        }
+    }
+
+    /// Play or Download on a result: the torrent is added as from the
+    /// Downloads page, then only the episode's file is taken from a batch
+    /// (dl_resolved), and Play starts it streaming.
+    fn find_get(&mut self, link: String, play: bool) {
+        if self.torrents.resolving.is_some() {
+            self.toast("Another torrent is still being added: try again in a moment");
+            return;
+        }
+        let episode = self.find.as_ref().and_then(|f| f.episode);
+        let link = link.trim().trim_matches('"').to_string();
+        self.find_close();
+        self.torrent_intent = Some((link.clone(), discover::Intent { episode, play }));
+        self.navigate(Page::Downloads);
+        self.dl_add(link);
+    }
+
+    fn render_find(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let Some(f) = &self.find else {
+            ui.set_find_view(FindView::default());
+            return;
+        };
+        let plugins = self.finder.view();
+        let note = match torrents::choose_interface(&self.store.torrents) {
+            Ok(Some(i)) => format!("Searches and torrents go through {i}."),
+            Ok(None) => "Searches and torrents may use any network (see the Downloads page).".into(),
+            Err(_) => String::new(),
+        };
+        let hits: Vec<FindHit> = f
+            .hits
+            .iter()
+            .map(|h| FindHit {
+                name: ss(&h.hit.name),
+                cjk: discover::wide_script(&h.hit.name),
+                info: ss(crate::finder::hit_info(&h.hit)),
+                badges: model(h.badges().iter().map(|b| ss(b)).collect()),
+                best: h.best,
+                dim: h.dim(),
+                link: ss(&h.hit.link),
+                page: ss(&h.hit.page),
+            })
+            .collect();
+        let (status, warn) = f.status.clone().unwrap_or_default();
+        ui.set_find_view(FindView {
+            open: true,
+            show: ss(&f.show),
+            sub: ss(f.subtitle()),
+            titles: model(f.titles.iter().map(|t| ss(t)).collect()),
+            has_plugins: plugins.has_plugins,
+            folder: plugins.folder,
+            plugins: plugins.plugins,
+            plugin_index: plugins.plugin_index,
+            busy: f.busy,
+            status: ss(status),
+            warn,
+            note: ss(note),
+            hits: model(hits),
+        });
     }
 
     // ---------------------------------------------------------------- Fix match
@@ -2321,6 +2769,8 @@ impl App {
             ("Anti-aliasing".into(), s.anti_alias.enabled, s.anti_alias.enabled && running),
             ("Super resolution".into(), s.sr, sr_live),
             ("Second SR".into(), s.sr && s.dual_sr.is_some(), s.sr && s.dual_sr.is_some() && sr_live),
+            // Veyra's order: SR -> NR -> frame generation.
+            ("AI noise reduction".into(), s.nr, st.is_some_and(|x| x.nr_active)),
             ("RTX Video HDR".into(), s.video_hdr, st.is_some_and(|x| x.video_hdr_active)),
             (if s.multiplier > 1 { format!("Frame gen {}X", s.multiplier) } else { "Frame gen".into() }, s.multiplier > 1, st.is_some_and(|x| x.fg_active)),
             ("Output".into(), true, true),
@@ -2497,6 +2947,9 @@ impl App {
             luma: s.denoise.map(|d| (d.0 * 100.0).round()).unwrap_or(20.0),
             chroma: s.denoise.map(|d| (d.1 * 100.0).round()).unwrap_or(60.0),
             hdr: s.video_hdr,
+            nr: s.nr,
+            nr_ok: self.nvidia.nr_ok(),
+            nr_note: ss(self.nvidia.nr_note()),
             fg: fg_on,
             fg_method: method as i32,
             mult: ss(if fg_on { s.multiplier.to_string() } else { "0".into() }),
@@ -2891,6 +3344,13 @@ impl App {
     fn key(&mut self, text: &str, modded: bool) -> bool {
         use slint::platform::Key;
         tlog(&format!("key {text:?} modded={modded}"));
+        if self.find.is_some() {
+            if is_key(text, Key::Escape) {
+                self.find_close();
+                return true;
+            }
+            return false;
+        }
         if self.match_key.is_some() {
             if is_key(text, Key::Escape) {
                 self.close_match();
@@ -3797,6 +4257,10 @@ impl App {
     /// come from peers), then lets you choose the files.
     fn dl_add(&mut self, link: String) {
         let link = link.trim().trim_matches('"').to_string();
+        // Find's intent belongs to its own link only.
+        if self.torrent_intent.as_ref().is_some_and(|(l, _)| *l != link) {
+            self.torrent_intent = None;
+        }
         if link.is_empty() || self.torrents.resolving.is_some() {
             return;
         }
@@ -3819,6 +4283,7 @@ impl App {
 
     fn dl_resolved(&mut self, r: Result<torrent::Listing, String>) {
         let cancelled = self.torrents.resolving.take().is_some_and(|c| c.load(Ordering::Relaxed));
+        let intent = self.torrent_intent.take().map(|(_, i)| i);
         match r {
             Ok(mut listing) => {
                 self.torrents.status = None;
@@ -3831,6 +4296,17 @@ impl App {
                 torrents::sort_files(&mut listing);
                 let on = torrents::default_choice(&listing);
                 self.torrents.pick = Some(torrents::Pick { listing, on, folder: None });
+                // From Find: only the episode's file, and Play starts it.
+                if let (Some(i), Some(p)) = (intent, self.torrents.pick.as_mut()) {
+                    let one = (i.play || i.episode.is_some()) && discover::choose_episode(&p.listing.files, &mut p.on, i.episode);
+                    if i.play && one {
+                        self.dl_pick_confirm(true);
+                        return;
+                    }
+                    if let (Some(e), false) = (i.episode, one) {
+                        self.torrents.status = Some((format!("Choose the file for episode {e} below: the file names don’t make it clear."), false));
+                    }
+                }
                 // Tests: VRV_TEST_TORRENT_PICK=1 stops at the file choice (for a picture).
                 if std::env::var_os("VRV_TEST_TORRENT").is_some() && std::env::var_os("VRV_TEST_TORRENT_PICK").is_none() {
                     self.dl_pick_confirm(std::env::var_os("VRV_TEST_TORRENT_PLAY").is_some());

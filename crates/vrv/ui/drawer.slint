@@ -608,6 +608,19 @@ export component Drawer inherits Rectangle {
                     }
                     if tab == "picture" && enh.loaded: Group {
                         Head {
+                            title: "AI noise reduction (DLSS NR)";
+                            has-toggle: enh.nr-ok || enh.nr;
+                            checked: enh.nr;
+                            toggled(on) => {
+                                root.set-bool("fNr", on);
+                            }
+                        }
+                        Help {
+                            text: enh.nr-note;
+                        }
+                    }
+                    if tab == "picture" && enh.loaded: Group {
+                        Head {
                             title: "Debanding";
                             checked: enh.deband;
                             toggled(on) => {

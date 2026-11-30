@@ -592,6 +592,8 @@ export component SettingsPage inherits Rectangle {
     callback nv-setup();
     callback nv-page();
     callback nv-zip();
+    callback nv-nr-copy();
+    callback nv-nr-file();
     callback nv-cancel();
     callback nv-restart();
     fl := Flickable {
@@ -679,6 +681,56 @@ export component SettingsPage inherits Rectangle {
                         min-width: 120px;
                         text: p.state;
                         color: p.installed ? Theme.good : p.failed ? Theme.warn : p.busy ? Theme.blue : Theme.muted;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                }
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        T {
+                            text: "NVIDIA DLSS NR 310.8 (experimental)";
+                        }
+                        T {
+                            text: "AI noise reduction in the player (Enhance → Picture) · RTX 50 cards";
+                            color: Theme.muted;
+                            font-size: 12.5px;
+                            overflow: elide;
+                        }
+                        T {
+                            text: "NVIDIA doesn’t offer it for download: VRV copies NVIDIA’s signed file from your Veyra install, or from a file you pick · 166 MB";
+                            color: Theme.faint;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        if !nv.nr-installed && nv.nr-gpu-ok: HorizontalLayout {
+                            padding-top: 6px;
+                            spacing: 8px;
+                            alignment: start;
+                            if nv.nr-can-copy: Btn {
+                                text: "Copy from Veyra";
+                                kind: "primary";
+                                enabled: !nv.nr-busy;
+                                clicked => {
+                                    root.nv-nr-copy();
+                                }
+                            }
+                            Btn {
+                                text: "Add file…";
+                                enabled: !nv.nr-busy;
+                                clicked => {
+                                    root.nv-nr-file();
+                                }
+                            }
+                        }
+                    }
+                    T {
+                        min-width: 120px;
+                        text: nv.nr-state;
+                        color: nv.nr-installed ? Theme.good : nv.nr-failed ? Theme.warn : nv.nr-busy ? Theme.blue : Theme.muted;
                         font-size: 12.5px;
                         vertical-alignment: center;
                         horizontal-alignment: right;

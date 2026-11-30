@@ -51,6 +51,8 @@ export struct Enh {
     sr: bool, sr-fam: int, sr-tier: string, tiers-enabled: bool, sr-target: string, smart: bool,
     dual: bool, prescale: string, dual-fam: int, dual-target: string,
     den: bool, luma: float, chroma: float, hdr: bool,
+    // DLSS NR: on, can be turned on (file installed, RTX 50), the line under it
+    nr: bool, nr-ok: bool, nr-note: string,
     // motion
     fg: bool, fg-method: int, mult: string, mult-help: string, is-vfg: bool, vfg-q: int, vfg-warn: bool,
     adaptive: bool, pacing: bool, content: int, flow: string, refine: bool, subhold: bool, hud: string,
@@ -88,7 +90,8 @@ export struct EpisodesHead { in-library: bool, title: string, help: string, img:
 
 // Settings → NVIDIA features: one row per NVIDIA component (progress -1 = none).
 export struct NvPart { name: string, unlocks: string, source: string, state: string, installed: bool, busy: bool, progress: float, failed: bool }
-export struct NvView { gpu: string, note: string, parts: [NvPart], busy: bool, all: bool, watching: bool, restart: bool, message: string, warn: bool }
+export struct NvView { gpu: string, note: string, parts: [NvPart], busy: bool, all: bool, watching: bool, restart: bool, message: string, warn: bool,
+    nr-state: string, nr-installed: bool, nr-busy: bool, nr-failed: bool, nr-can-copy: bool, nr-gpu-ok: bool }
 
 // Downloads page (torrents). tone: 0 plain, 1 good, 2 faint, 3 warning.
 // One file of a torrent: pct 0..100; path: where it is on disk (Play takes it).
@@ -96,6 +99,21 @@ export struct DlFile { index: int, name: string, size: string, pct: float, done:
 export struct DlRow { id: int, name: string, state: string, tone: int, pct: float, detail: string, paused: bool, open: bool, files: [DlFile], has-video: bool, first-video: string, done: bool }
 // Search plugins (Lua files you add): one result, and the search box's state.
 export struct DlHit { name: string, info: string, link: string, page: string }
+
+// ---- Discover (AniList) and finding a show's episodes with search plugins ----
+export struct DiscoverRow { title: string, shows: [ShowCard] }
+export struct DiscoverView { loading: bool, status: string, warn: bool, search: string, searching: bool, results: [ShowCard], rows: [DiscoverRow] }
+export struct DiscoverDetail {
+    found: bool, loading: bool, error: string, id: string, title: string, romaji: string, facts: string, genres: [string], desc: string,
+    banner: image, has-banner: bool, img: image, has-img: bool, c1: color, c2: color, initials: string,
+    airing: string, library-key: string, can-find: bool, ep-note: string,
+}
+export struct DiscoverEp { n: int, label: string, title: string, thumb: image, has-thumb: bool }
+export struct FindHit { name: string, cjk: bool, info: string, badges: [string], best: bool, dim: bool, link: string, page: string }
+export struct FindView {
+    open: bool, show: string, sub: string, titles: [string], has-plugins: bool, folder: string,
+    plugins: [Opt], plugin-index: int, busy: bool, status: string, warn: bool, note: string, hits: [FindHit],
+}
 export struct DlSearch { has-plugins: bool, folder: string, plugins: [Opt], plugin-index: int, cats: [Opt], cat-index: int,
     busy: bool, status: string, warn: bool, hits: [DlHit] }
 // Choosing files after a torrent's details arrive.

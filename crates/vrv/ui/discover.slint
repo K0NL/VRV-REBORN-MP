@@ -1,0 +1,819 @@
+// Discover (AniList rows, search and a show's page) and Find, the window that
+// searches your plugins for a show's episodes. Layout only: the Rust side
+// (src/discover.rs, src/app.rs) fills everything in and does every action.
+import { Theme, Icons } from "theme.slint";
+import { Opt, ShowCard, DiscoverRow, DiscoverView, DiscoverDetail, DiscoverEp, FindHit, FindView } from "structs.slint";
+import { T, Icon, Btn, IconBtn, Select, ScrollThumb } from "widgets.slint";
+import { Art, H1, H2, Lede, PosterCard, PosterGrid, EmptyBox } from "cards.slint";
+
+// A text box with a magnifier and a placeholder.
+component SearchBox inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    callback accepted(string);
+    height: 40px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.blue : Theme.line;
+    background: Theme.panel;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                d: Icons.search;
+                width: 16px;
+                height: 16px;
+                color: Theme.muted;
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                vertical-alignment: center;
+                text <=> root.text;
+                color: Theme.text;
+                font-size: 14px;
+                selection-background-color: #2f8bff80;
+                single-line: true;
+                accepted => {
+                    root.accepted(self.text);
+                }
+            }
+            if root.text == "": T {
+                x: 0;
+                height: parent.height;
+                vertical-alignment: center;
+                text: root.placeholder;
+                color: Theme.faint;
+            }
+        }
+    }
+}
+
+// Round arrow button over a row's edge.
+component Arrow inherits Rectangle {
+    in property <string> icon;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    background: ta.has-hover ? #1a2540f2 : #0c1120d9;
+    border-width: 1px;
+    border-color: Theme.line-hover;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000080;
+    Icon {
+        d: root.icon;
+        width: 20px;
+        height: 20px;
+        color: Theme.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A row of posters that scrolls sideways: drag it, or use the arrows.
+component PosterRow inherits Rectangle {
+    in property <[ShowCard]> shows;
+    callback open(string);
+    property <length> cw: 168px;
+    property <length> ch: cw * 1.5 + 54px;
+    height: ch + 6px;
+    fl := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: lay.preferred-width;
+        content-height: self.height;
+        lay := HorizontalLayout {
+            padding-top: 4px;
+            spacing: 18px;
+            alignment: start;
+            for s in root.shows: PosterCard {
+                width: root.cw;
+                height: root.ch;
+                show: s;
+                clicked => {
+                    root.open(s.key);
+                }
+            }
+        }
+    }
+    if fl.content-x < 0px: Arrow {
+        x: 6px;
+        y: root.cw * 0.75 - self.height / 2;
+        icon: Icons.chevron-left;
+        clicked => {
+            fl.content-x = Math.min(0px, fl.content-x + fl.width * 0.8);
+        }
+    }
+    if fl.content-x > fl.width - fl.content-width + 1px: Arrow {
+        x: root.width - self.width - 6px;
+        y: root.cw * 0.75 - self.height / 2;
+        icon: Icons.chevron-right;
+        clicked => {
+            fl.content-x = Math.max(fl.width - fl.content-width, fl.content-x - fl.width * 0.8);
+        }
+    }
+}
+
+export component DiscoverPage inherits Rectangle {
+    in property <DiscoverView> view;
+    in-out property <string> query;
+    in-out property <length> scroll <=> fl.content-y;
+    callback search(string);
+    callback clear-search();
+    callback open(string);
+    callback retry();
+    fl := Flickable {
+        content-width: self.width;
+        content-height: lay.preferred-height;
+        lay := VerticalLayout {
+            width: fl.width;
+            padding-left: 34px;
+            padding-right: 34px;
+            padding-top: 28px;
+            padding-bottom: 60px;
+            H1 {
+                text: "Discover";
+            }
+            Lede {
+                text: "New and popular anime from AniList. Open a show to find its episodes with your search plugins.";
+            }
+            HorizontalLayout {
+                padding-top: 18px;
+                spacing: 8px;
+                alignment: start;
+                SearchBox {
+                    width: Math.min(560px, root.width - 300px);
+                    placeholder: "Search AniList for a show…";
+                    text <=> root.query;
+                    accepted(t) => {
+                        root.search(t);
+                    }
+                }
+                Btn {
+                    text: "Search";
+                    kind: "primary";
+                    clicked => {
+                        root.search(root.query);
+                    }
+                }
+                if view.search != "": Btn {
+                    text: "Back to the lists";
+                    kind: "ghost";
+                    clicked => {
+                        root.clear-search();
+                    }
+                }
+            }
+            if view.status != "": HorizontalLayout {
+                padding-top: 16px;
+                spacing: 12px;
+                alignment: start;
+                T {
+                    text: view.status;
+                    color: view.warn ? Theme.warn : Theme.muted;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                if view.warn: Btn {
+                    text: "Try again";
+                    kind: "ghost";
+                    clicked => {
+                        root.retry();
+                    }
+                }
+            }
+            if view.search != "" && view.results.length > 0: H2 {
+                text: "Results for “" + view.search + "”";
+                count: view.results.length;
+            }
+            if view.search != "": PosterGrid {
+                shows: view.results;
+                open(k) => {
+                    root.open(k);
+                }
+            }
+            if view.search == "": VerticalLayout {
+                for r in view.rows: VerticalLayout {
+                    H2 {
+                        text: r.title;
+                    }
+                    PosterRow {
+                        shows: r.shows;
+                        open(k) => {
+                            root.open(k);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ScrollThumb {
+        x: parent.width - 10px;
+        content-y: fl.content-y;
+        content-height: fl.content-height;
+        view-height: fl.height;
+    }
+}
+
+// One episode on a Discover show page: thumbnail, number and title, Find.
+component EpisodeFindRow inherits Rectangle {
+    in property <DiscoverEp> ep;
+    callback find();
+    height: 64px;
+    border-radius: 10px;
+    background: ta.has-hover ? Theme.panel-2 : Theme.panel;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.line-hover : Theme.line;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.find();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 14px;
+        Rectangle {
+            width: 86px;
+            height: 48px;
+            border-radius: 6px;
+            clip: true;
+            background: Theme.well;
+            if ep.has-thumb: Image {
+                width: parent.width;
+                height: parent.height;
+                source: ep.thumb;
+                image-fit: cover;
+            }
+            if !ep.has-thumb: T {
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "\{ep.n}";
+                font-size: 18px;
+                font-weight: 800;
+                color: Theme.faint;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            T {
+                text: ep.label;
+                font-weight: 650;
+                overflow: elide;
+            }
+            if ep.title != "": T {
+                text: ep.title;
+                color: Theme.muted;
+                font-size: 12.5px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                text: "Find";
+                icon: Icons.search;
+                clicked => {
+                    root.find();
+                }
+            }
+        }
+    }
+}
+
+export component DiscoverShowPage inherits Rectangle {
+    in property <DiscoverDetail> show;
+    in property <[DiscoverEp]> episodes;
+    in-out property <length> scroll <=> fl.content-y;
+    in-out property <bool> desc-open;
+    callback find(int);
+    callback open-library(string);
+    callback back();
+    fl := Flickable {
+        content-width: self.width;
+        content-height: content.height;
+        content := Rectangle {
+            width: fl.width;
+            height: lay.preferred-height;
+            // AniList banner, fading into the page (as on a library show).
+            if show.has-banner: Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 240px;
+                opacity: 0.85;
+                clip: true;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: show.banner;
+                    image-fit: cover;
+                }
+                Rectangle {
+                    background: @linear-gradient(180deg, #070a1200 30%, #070a12 100%);
+                }
+            }
+            lay := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                padding-left: 34px;
+                padding-right: 34px;
+                padding-top: show.has-banner ? 120px : 28px;
+                padding-bottom: 60px;
+                if !show.found: VerticalLayout {
+                    padding-top: 40px;
+                    EmptyBox {
+                        title: show.loading ? "Loading from AniList…" : "Show not found";
+                        body: show.error;
+                        action: "Back to Discover";
+                        act => {
+                            root.back();
+                        }
+                    }
+                }
+                if show.found: HorizontalLayout {
+                    spacing: 28px;
+                    VerticalLayout {
+                        alignment: end;
+                        Rectangle {
+                            width: 180px;
+                            height: 270px;
+                            drop-shadow-blur: 40px;
+                            drop-shadow-offset-y: 18px;
+                            drop-shadow-color: #00000073;
+                            border-radius: Theme.radius;
+                            background: Theme.panel;
+                            Art {
+                                width: parent.width;
+                                height: parent.height;
+                                border-radius: Theme.radius;
+                                img: show.img;
+                                has-img: show.has-img;
+                                c1: show.c1;
+                                c2: show.c2;
+                                initials: show.initials;
+                            }
+                            Rectangle {
+                                border-radius: Theme.radius;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: end;
+                        H1 {
+                            text: show.title;
+                        }
+                        if show.romaji != "": T {
+                            text: show.romaji;
+                            color: Theme.muted;
+                        }
+                        Lede {
+                            text: show.facts;
+                            wrap: no-wrap;
+                            overflow: elide;
+                        }
+                        if show.genres.length > 0: HorizontalLayout {
+                            padding-top: 10px;
+                            spacing: 6px;
+                            alignment: start;
+                            for g in show.genres: Rectangle {
+                                height: 24px;
+                                border-radius: 12px;
+                                background: Theme.panel-2;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    T {
+                                        text: g;
+                                        color: Theme.muted;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+                                }
+                            }
+                        }
+                        if show.desc != "": Rectangle {
+                            max-width: 860px;
+                            height: root.desc-open ? desc.preferred-height + 12px : Math.min(desc.preferred-height, 60px) + 12px;
+                            clip: true;
+                            desc := T {
+                                x: 0;
+                                y: 12px;
+                                width: parent.width;
+                                height: self.preferred-height;
+                                text: show.desc;
+                                color: #b9c6dd;
+                                wrap: word-wrap;
+                                vertical-alignment: top;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.desc-open = !root.desc-open;
+                                }
+                            }
+                        }
+                        if show.loading && show.desc == "": T {
+                            text: "Loading the description and episodes…";
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                        }
+                        if show.airing != "": T {
+                            text: show.airing;
+                            color: Theme.good;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+                        HorizontalLayout {
+                            padding-top: 16px;
+                            spacing: 10px;
+                            alignment: start;
+                            if show.can-find: Btn {
+                                text: "Find torrents";
+                                kind: "primary";
+                                icon: Icons.search;
+                                clicked => {
+                                    root.find(0);
+                                }
+                            }
+                            if show.library-key != "": Btn {
+                                text: "Open in your library";
+                                kind: "ghost";
+                                clicked => {
+                                    root.open-library(show.library-key);
+                                }
+                            }
+                            Btn {
+                                text: "Back to Discover";
+                                kind: "ghost";
+                                clicked => {
+                                    root.back();
+                                }
+                            }
+                        }
+                    }
+                }
+                if show.found: VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 6px;
+                    if episodes.length > 0: H2 {
+                        text: "Episodes";
+                        count: episodes.length;
+                    }
+                    if show.ep-note != "": T {
+                        text: show.ep-note;
+                        color: Theme.faint;
+                        wrap: word-wrap;
+                    }
+                    for e in episodes: EpisodeFindRow {
+                        ep: e;
+                        find => {
+                            root.find(e.n);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ScrollThumb {
+        x: parent.width - 10px;
+        content-y: fl.content-y;
+        content-height: fl.content-height;
+        view-height: fl.height;
+    }
+}
+
+// A small label on a result: "Best match", "1080p", "Episodes 1–12".
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    height: 20px;
+    border-radius: 10px;
+    background: strong ? Theme.blue-soft : Theme.panel-2;
+    border-width: 1px;
+    border-color: strong ? #4cb8ff80 : Theme.line;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        T {
+            text: root.text;
+            font-size: 11.5px;
+            font-weight: 650;
+            color: root.strong ? Theme.blue : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A title to search with.
+component Chip inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 26px;
+    max-width: 260px;
+    border-radius: 13px;
+    background: ta.has-hover ? Theme.panel-2 : Theme.panel;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.line-hover : Theme.line;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        T {
+            text: root.text;
+            font-size: 12.5px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component HitRow inherits Rectangle {
+    in property <FindHit> hit;
+    callback play();
+    callback download();
+    callback page();
+    min-height: 62px;
+    border-radius: 10px;
+    background: hit.best ? #4cb8ff14 : Theme.panel;
+    border-width: 1px;
+    border-color: hit.best ? #4cb8ff66 : Theme.line;
+    opacity: hit.dim ? 0.55 : 1;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            T {
+                text: hit.name;
+                font-family: hit.cjk ? "Microsoft YaHei UI" : Theme.font;
+                font-size: 13px;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for b in hit.badges: Pill {
+                    text: b;
+                    strong: b == "Best match";
+                }
+                T {
+                    text: hit.info;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if hit.page != "": VerticalLayout {
+            alignment: center;
+            Btn {
+                text: "Page";
+                kind: "ghost";
+                clicked => {
+                    root.page();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                text: "Download";
+                icon: Icons.download;
+                clicked => {
+                    root.download();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                text: "Play";
+                kind: "primary";
+                icon: Icons.play;
+                icon-filled: true;
+                clicked => {
+                    root.play();
+                }
+            }
+        }
+    }
+}
+
+// The search window: your plugins' results for one show, best first.
+export component FindModal inherits Rectangle {
+    in property <FindView> view;
+    in-out property <string> query;
+    callback search(string);
+    callback title(int);
+    callback plugin(int);
+    callback play(string);
+    callback download(string);
+    callback page(string);
+    callback plugins-folder();
+    callback close();
+    background: #03050aa8;
+    // a click outside the card closes it
+    TouchArea {
+        clicked => {
+            root.close();
+        }
+    }
+    card := Rectangle {
+        width: Math.min(920px, root.width * 0.94);
+        height: Math.min(lay.preferred-height, root.height * 0.88);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.bg-2;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 80px;
+        drop-shadow-offset-y: 30px;
+        drop-shadow-color: #0000008c;
+        TouchArea { }
+        lay := VerticalLayout {
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                padding-top: 14px;
+                padding-bottom: 4px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    T {
+                        text: "Find “" + view.show + "”";
+                        font-size: 16px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    T {
+                        text: view.sub;
+                        color: Theme.muted;
+                        font-size: 12.5px;
+                    }
+                }
+                IconBtn {
+                    icon: Icons.close;
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+            if !view.has-plugins: VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                T {
+                    text: "No search plugins yet. Put a search plugin (a .lua file) in your plugins folder, then open this again. VRV comes with none.";
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Btn {
+                        text: "Open plugins folder";
+                        icon: Icons.folder;
+                        clicked => {
+                            root.plugins-folder();
+                        }
+                    }
+                }
+            }
+            if view.has-plugins: HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 8px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                SearchBox {
+                    horizontal-stretch: 1;
+                    placeholder: "What to search for…";
+                    text <=> root.query;
+                    accepted(t) => {
+                        root.search(t);
+                    }
+                }
+                if view.plugins.length > 1: Select {
+                    width: 170px;
+                    options: view.plugins;
+                    index: view.plugin-index;
+                    selected(i) => {
+                        root.plugin(i);
+                    }
+                }
+                Btn {
+                    text: view.busy ? "Searching…" : "Search";
+                    kind: "primary";
+                    enabled: !view.busy;
+                    clicked => {
+                        root.search(root.query);
+                    }
+                }
+            }
+            if view.has-plugins && view.titles.length > 1: HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-bottom: 6px;
+                spacing: 6px;
+                alignment: start;
+                T {
+                    text: "Search as:";
+                    color: Theme.faint;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+                for t[i] in view.titles: Chip {
+                    text: t;
+                    clicked => {
+                        root.title(i);
+                    }
+                }
+            }
+            if view.has-plugins: VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-bottom: 8px;
+                spacing: 2px;
+                if view.status != "": T {
+                    text: view.status;
+                    color: view.warn ? Theme.warn : Theme.muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                if view.note != "": T {
+                    text: view.note;
+                    color: Theme.faint;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            if view.has-plugins: Rectangle {
+                vertical-stretch: 1;
+                preferred-height: rl.preferred-height;
+                min-height: 80px;
+                fl := Flickable {
+                    content-width: self.width;
+                    content-height: rl.preferred-height;
+                    rl := VerticalLayout {
+                        width: fl.width;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: 12px;
+                        spacing: 6px;
+                        for h in view.hits: HitRow {
+                            hit: h;
+                            play => {
+                                root.play(h.link);
+                            }
+                            download => {
+                                root.download(h.link);
+                            }
+                            page => {
+                                root.page(h.page);
+                            }
+                        }
+                    }
+                }
+                ScrollThumb {
+                    x: parent.width - 9px;
+                    content-y: fl.content-y;
+                    content-height: fl.content-height;
+                    view-height: fl.height;
+                }
+            }
+        }
+    }
+}

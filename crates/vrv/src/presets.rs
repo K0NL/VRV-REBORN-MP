@@ -229,6 +229,7 @@ pub fn apply_bool(s: &Settings, id: &str, on: bool) -> Option<Settings> {
             n.sr = s.sr || on;
         }
         "fDen" => n.denoise = on.then_some((0.2, 0.6)),
+        "fNr" => n.nr = on,
         "fHdr" => n.video_hdr = on,
         "fFg" => n.multiplier = if on { if s.multiplier > 1 { s.multiplier.clamp(2, 4) } else { 4 } } else { 1 },
         "fAdaptive" => n.fg_adaptive = on,

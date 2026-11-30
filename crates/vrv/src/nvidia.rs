@@ -18,6 +18,9 @@ pub enum NvEvent {
     Progress(Part, u64, u64),
     Done(Part),
     Failed(Part, String),
+    /// DLSS NR copied in (or not).
+    NrDone,
+    NrFailed(String),
 }
 
 #[derive(Default, Clone)]
@@ -53,6 +56,11 @@ pub struct NvidiaSetup {
     newly: bool,
     message: Option<(String, bool)>,
     gpu: Option<(String, bool)>,
+    /// DLSS NR: installed, a copy found in a Veyra install, being copied, failed.
+    nr: bool,
+    nr_found: Option<PathBuf>,
+    nr_busy: bool,
+    nr_failed: bool,
 }
 
 impl NvidiaSetup {
@@ -68,6 +76,10 @@ impl NvidiaSetup {
             newly: false,
             message: None,
             gpu: crate::display::gpu_name(),
+            nr: false,
+            nr_found: None,
+            nr_busy: false,
+            nr_failed: false,
         };
         s.refresh();
         s
@@ -76,6 +88,56 @@ impl NvidiaSetup {
     pub fn refresh(&mut self) {
         for p in Part::ALL {
             self.installed[idx(p)] = nvsetup::installed(&self.root, p);
+        }
+        self.nr = nvsetup::nr_installed(&self.root);
+        self.nr_found = std::env::var_os("LOCALAPPDATA").and_then(|d| nvsetup::find_nr(Path::new(&d)));
+    }
+
+    /// An RTX 50 (Blackwell) card: NVIDIA's DLSS NR runs on those only.
+    pub fn rtx50(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|(name, nvidia)| *nvidia && rtx_series(name) == Some(50))
+    }
+
+    /// The player can turn DLSS NR on.
+    pub fn nr_ok(&self) -> bool {
+        self.nr && self.rtx50()
+    }
+
+    /// Under the switch in the Enhance panel.
+    pub fn nr_note(&self) -> String {
+        if !self.rtx50() {
+            "NVIDIA’s neural noise reduction from DLSS 5 (experimental). It needs an RTX 50 card.".into()
+        } else if !self.nr {
+            "NVIDIA’s neural noise reduction from DLSS 5 (experimental). Its file isn’t installed yet: Settings → NVIDIA features → DLSS NR.".into()
+        } else {
+            "NVIDIA’s neural noise reduction from DLSS 5 (experimental), after upscaling. Removes noise and compression artefacts; costs more GPU time than Video denoise.".into()
+        }
+    }
+
+    /// Copies DLSS NR in from `src` (checked like every NVIDIA file).
+    pub fn install_nr(&mut self, src: PathBuf) {
+        if self.nr_busy {
+            return;
+        }
+        if !nvsetup::writable(&self.root) {
+            self.note(format!("VRV can’t write to {}.", self.root.display()), true);
+            return;
+        }
+        self.nr_busy = true;
+        self.nr_failed = false;
+        let root = self.root.clone();
+        let _ = std::thread::Builder::new().name("vrv-nvidia-nr".into()).spawn(move || {
+            post(match nvsetup::install_nr(&root, &src) {
+                Ok(()) => NvEvent::NrDone,
+                Err(e) => NvEvent::NrFailed(e),
+            });
+        });
+    }
+
+    /// Copies DLSS NR in from the Veyra install it was found in.
+    pub fn install_nr_found(&mut self) {
+        if let Some(src) = self.nr_found.clone() {
+            self.install_nr(src);
         }
     }
 
@@ -206,6 +268,16 @@ impl NvidiaSetup {
                     self.note(format!("{} didn’t install: {err}", p.name()), true);
                 }
             }
+            NvEvent::NrDone => {
+                self.nr_busy = false;
+                self.refresh();
+                self.note("DLSS NR is installed: turn it on in the player’s Enhance panel → Picture → AI noise reduction.", false);
+            }
+            NvEvent::NrFailed(err) => {
+                self.nr_busy = false;
+                self.nr_failed = true;
+                self.note(format!("DLSS NR didn’t install: {err}"), true);
+            }
         }
     }
 
@@ -240,7 +312,24 @@ impl NvidiaSetup {
             .collect();
         let (gpu, note) = gpu_text(self.gpu.as_ref());
         let (message, warn) = self.message.clone().unwrap_or_default();
+        let nr_state = if self.nr_busy {
+            "Copying…"
+        } else if self.nr {
+            "Installed"
+        } else if !self.rtx50() {
+            "Needs an RTX 50 card"
+        } else if self.nr_failed {
+            "Didn’t install"
+        } else {
+            "Not installed"
+        };
         NvView {
+            nr_state: nr_state.into(),
+            nr_installed: self.nr,
+            nr_busy: self.nr_busy,
+            nr_failed: self.nr_failed && !self.nr,
+            nr_can_copy: self.nr_found.is_some(),
+            nr_gpu_ok: self.rtx50(),
             gpu: gpu.into(),
             note: note.into(),
             parts: ModelRc::new(VecModel::from(parts)),

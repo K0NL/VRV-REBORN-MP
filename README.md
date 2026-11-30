@@ -59,6 +59,7 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
   - **Output size:** 2K up to 8K.
 - **Picture:**
   - video denoise (luma/chroma)
+  - **AI noise reduction (DLSS NR)**: NVIDIA's neural denoiser from DLSS 5, as Veyra runs it (experimental, RTX 50 cards), after upscaling
   - **debanding** (Low/Medium/High), new in VRV
   - anti-aliasing (FXAA, SMAA with optional temporal, MLAA, DLAA)
   - **RTX Video HDR** (SDR to HDR on a Windows HDR screen)
@@ -99,11 +100,19 @@ A torrent client built in, in Rust ([rqbit](https://github.com/ikatson/rqbit)):
 
 Only download what you have the right to. VRV doesn't come with, recommend or search any site by itself.
 
+### Discover new shows
+- **Discover tab:** what's trending, popular this season, coming next season, all-time popular and top rated on [AniList](https://anilist.co), and a search. A show's page has its banner, description and genres, and every episode with its title and thumbnail where AniList has them. Shows you already have are marked "In your library".
+- **Find an episode:** **Find** on an episode (or **Find torrents** for the whole show) searches it with your search plugins, over the torrents' network. Results are ranked: the right episode and season first (releases of another episode or season are faded), then 1080p, then seeders, with the **Best match** marked. The show's other names (English, romaji, a sequel's "S2") are one click away.
+- **Play** streams the episode with the built-in torrent client; from a batch torrent VRV takes only that episode's file. **Download** adds it to Downloads with that episode ticked.
+
+AniList gets the list queries and what you search for, nothing about your files or what you watch. VRV comes with no search plugins.
+
 ### NVIDIA setup inside the app
 NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in-the-download)). **Settings → NVIDIA features → Set up NVIDIA features** fetches them:
 - **DLSS** and **Video Effects** download straight from NVIDIA.
 - **RTX Video SDK:** NVIDIA asks for a free NVIDIA Developer sign-in, so VRV opens that page in your browser. It then installs the zip from your Downloads folder as soon as it arrives.
 - **Checked before use:** every file must carry NVIDIA's signature and match the exact version VRV was tested with.
+- **DLSS NR** (optional, RTX 50): NVIDIA doesn't offer it for download, so VRV doesn't fetch it. **Copy from Veyra** takes NVIDIA's signed `nvngx_dlssnr.dll` 310.8.0.0 from a Veyra install on your PC (**Add file…** for a copy elsewhere), with the same signature and hash checks. Community-modified builds are refused.
 
 ---
 
@@ -214,6 +223,9 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | **Torrents: play while downloading** | ✅ On the test PC only | A local seeder on the loopback adapter, no internet: a 158 MB episode played while about a third of it had arrived, and its subtitles kept coming to the end (scan done at 116 s). Engine tests: download, reading any part of a file early, saving to a chosen folder, removing while keeping finished files |
 | **Torrents held to one network (VPN)** | ✅ On the test PC only | Tests: held to the loopback adapter, connections and datagrams to outside addresses are refused at once; held to an adapter, every socket uses its address (the ProtonVPN adapter: 10.2.0.2) |
 | Search plugins (Lua) | ✅ Sandbox and format | Tests: no file, program or module access; runaway plugins stopped; a qBittorrent-style plugin ported to Lua read a sample results page |
+| **AI noise reduction (DLSS NR)** | ✅ Works on RTX 50 | NVIDIA's signed 310.8.0.0 copied from a Veyra install through VRV's checks; the engine loaded it from `nr-original` and created DLSS NR (NGX feature 18). At 1080p it took about 8–17 ms a frame (p95) on the RTX 5070. With RTX Video SR to 4K and VFG 4X the total was 43.6 ms against 41.7 ms for 24 fps, measured while another video played on the same GPU: use it with SR, or with frame generation below 4X |
+| **Discover** | ✅ Works | Live from AniList: the five rows in one request (20 shows each), search, and a show's page with its 28 episode titles and thumbnails |
+| **Find: search, rank, play** | ✅ On the test PC | A real search with a user's plugin over the ProtonVPN adapter: 48 results for one episode. A sequel's releases with more seeders came first, so the ranking now reads seasons (a test is built from that search). Play on a three-episode batch from a local seeder downloaded only episode 2 and streamed it |
 | Proton port forwarding (NAT-PMP) | ⚠️ Protocol only | Tested against a stand-in gateway on the test PC |
 
 ### Not tested yet
@@ -223,7 +235,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 - HDR10 / Dolby Vision source files with debanding on.
 - Night mode by ear, and Windows 10.
 - Installing "for all users" (into Program Files). The in-app NVIDIA setup needs to write next to the app, so it asks you to reinstall per user.
-- Torrents with real peers and through Proton VPN, a live search with a plugin, and Proton's real port forwarding.
+- Torrents with real peers through Proton VPN (a plugin search through it works), and Proton's real port forwarding.
 
 Found a problem? Please open an issue with your GPU, what you did, and `%APPDATA%\VRV-REBORN\logs\engine.log`.
 
@@ -239,6 +251,7 @@ So the public download carries none of NVIDIA's files, and the app fetches them 
 - DLSS comes from [NVIDIA's own GitHub](https://github.com/NVIDIA/DLSS).
 - Video Effects comes from NVIDIA's package server.
 - The RTX Video SDK comes from [developer.nvidia.com](https://developer.nvidia.com/rtx-video-sdk/getting-started), where NVIDIA asks for a free sign-in.
+- DLSS NR isn't published by NVIDIA for download: VRV only copies NVIDIA's signed file from your own PC.
 
 The files and their licence texts end up in `runtime_local\` next to the app, and uninstalling removes them.
 
@@ -297,7 +310,8 @@ cargo xtask package --public --installer
 
 ```
 crates/
-  vrv/        The app: Rust + Slint (ui/*.slint). Library, metadata, player, drawer,
+  vrv/        The app: Rust + Slint (ui/*.slint). Library, metadata, Discover and Find
+              (src/discover.rs), library folder watching (src/watch.rs), player, drawer,
               seek previews (src/preview.rs), NVIDIA setup page (src/nvidia.rs)
   player/     Safe Rust wrapper over the engine bridge (settings, tracks, chapters, thumbnails)
   veyra-sys/  Raw FFI to veyra_capi.dll; build.rs stages the engine DLLs

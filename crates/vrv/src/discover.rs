@@ -1,0 +1,1063 @@
+//! Discover: new and popular anime from AniList, and finding a show's
+//! episodes with your search plugins. Plain Rust with no UI: the AniList
+//! queries and their answers, the rows, the search text for a torrent site,
+//! ranking what a plugin finds, and choosing the episode's file in a batch
+//! torrent. app.rs draws it; meta.rs sends the requests (one AniList client,
+//! kept under AniList's rate limit).
+//!
+//! Privacy: AniList gets the list queries and what you type in the search,
+//! nothing about your files or what you watch.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// Fields for cards (checked against AniList on 2026-11-29: one request with
+/// the five rows of 20 shows passes its complexity limit, about 77 KB).
+const LIGHT: &str = "id title{romaji english native} synonyms format status episodes season seasonYear averageScore genres \
+    coverImage{large color} nextAiringEpisode{episode airingAt}";
+/// More for a show's page: description, banner, studio, episode titles.
+const FULL: &str = "duration bannerImage description(asHtml:false) studios(isMain:true){nodes{name}} streamingEpisodes{title thumbnail}";
+/// How long the rows are kept before the tab asks again.
+const ROWS_FRESH: Duration = Duration::from_secs(15 * 60);
+
+/// The rows in order: the query's alias for it, its title.
+pub const ROWS: [(&str, &str); 5] = [
+    ("trending", "Trending now"),
+    ("season", "Popular this season"),
+    ("next", "Coming next season"),
+    ("popular", "All-time popular"),
+    ("top", "Top rated"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The five rows, in one request.
+    Rows,
+    Search(String),
+    /// One show's page.
+    Show(i64),
+}
+
+/// The anime season a month is in (shows start in January, April, July and
+/// October) and the one after it, as AniList names them.
+pub fn seasons(year: i32, month: u32) -> ((&'static str, i32), (&'static str, i32)) {
+    match month {
+        1..=3 => (("WINTER", year), ("SPRING", year)),
+        4..=6 => (("SPRING", year), ("SUMMER", year)),
+        7..=9 => (("SUMMER", year), ("FALL", year)),
+        _ => (("FALL", year), ("WINTER", year + 1)),
+    }
+}
+
+/// The GraphQL text and variables for a request; `now` is Unix time (UTC).
+pub fn query(request: &Request, now: i64) -> (String, Value) {
+    match request {
+        Request::Rows => {
+            let day = crate::meta::ymd(now);
+            let year = day.get(0..4).and_then(|y| y.parse().ok()).unwrap_or(2026);
+            let month = day.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
+            let ((s, sy), (ns, ny)) = seasons(year, month);
+            let row = |alias: &str, args: &str| format!("{alias}:Page(perPage:20){{media(type:ANIME,{args}isAdult:false){{...F}}}}");
+            let q = format!(
+                "query($s:MediaSeason,$y:Int,$ns:MediaSeason,$ny:Int){{{} {} {} {} {}}} fragment F on Media{{{LIGHT}}}",
+                row("trending", "sort:TRENDING_DESC,"),
+                row("season", "season:$s,seasonYear:$y,sort:POPULARITY_DESC,"),
+                row("next", "season:$ns,seasonYear:$ny,sort:POPULARITY_DESC,"),
+                row("popular", "sort:POPULARITY_DESC,"),
+                row("top", "sort:SCORE_DESC,"),
+            );
+            (q, json!({ "s": s, "y": sy, "ns": ns, "ny": ny }))
+        }
+        Request::Search(text) => (
+            format!("query($q:String){{Page(perPage:30){{media(search:$q,type:ANIME,sort:SEARCH_MATCH,isAdult:false){{{LIGHT}}}}}}}"),
+            json!({ "q": text }),
+        ),
+        Request::Show(id) => (format!("query($id:Int){{Media(id:$id,type:ANIME){{{LIGHT} {FULL}}}}}"), json!({ "id": id })),
+    }
+}
+
+/// One anime as AniList describes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Show {
+    pub id: i64,
+    pub romaji: String,
+    pub english: String,
+    pub native: String,
+    pub synonyms: Vec<String>,
+    /// TV, MOVIE, ONA, OVA, TV_SHORT, SPECIAL, MUSIC.
+    pub format: String,
+    /// FINISHED, RELEASING, NOT_YET_RELEASED, CANCELLED, HIATUS.
+    pub status: String,
+    pub episodes: Option<u32>,
+    /// Minutes per episode.
+    pub duration: Option<u32>,
+    pub season: String,
+    pub year: Option<i32>,
+    /// 0-100.
+    pub score: Option<u32>,
+    pub genres: Vec<String>,
+    pub cover: String,
+    pub banner: String,
+    pub description: String,
+    /// The next episode and when it airs (Unix time).
+    pub next: Option<(u32, i64)>,
+    pub studio: String,
+    /// Episode titles and thumbnails AniList lists, by number.
+    pub episode_info: BTreeMap<u32, (String, String)>,
+    /// The show page's fields came (description, banner, episode titles).
+    pub full: bool,
+}
+
+impl Show {
+    pub fn from_json(m: &Value) -> Option<Show> {
+        let id = m.get("id")?.as_i64()?;
+        let s = |p: &str| m.pointer(p).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let n = |p: &str| m.pointer(p).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+        let strings = |k: &str| -> Vec<String> {
+            m.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default()
+        };
+        let mut episode_info = BTreeMap::new();
+        for e in m.get("streamingEpisodes").and_then(Value::as_array).into_iter().flatten() {
+            if let Some((n, title)) = e.get("title").and_then(Value::as_str).and_then(crate::meta::parse_episode_title) {
+                let thumb = e.get("thumbnail").and_then(Value::as_str).unwrap_or("").to_string();
+                episode_info.entry(n).or_insert((title, thumb));
+            }
+        }
+        let next = m.get("nextAiringEpisode").filter(|v| !v.is_null()).and_then(|v| {
+            Some((u32::try_from(v.get("episode")?.as_u64()?).ok()?, v.get("airingAt")?.as_i64()?))
+        });
+        Some(Show {
+            id,
+            romaji: s("/title/romaji"),
+            english: s("/title/english"),
+            native: s("/title/native"),
+            synonyms: strings("synonyms"),
+            format: s("/format"),
+            status: s("/status"),
+            episodes: n("/episodes"),
+            duration: n("/duration"),
+            season: s("/season"),
+            year: m.get("seasonYear").and_then(Value::as_i64).and_then(|y| i32::try_from(y).ok()),
+            score: n("/averageScore"),
+            genres: strings("genres"),
+            cover: s("/coverImage/large"),
+            banner: s("/bannerImage"),
+            description: crate::meta::strip_html(&s("/description")),
+            next,
+            studio: s("/studios/nodes/0/name"),
+            episode_info,
+            full: m.get("description").is_some(),
+        })
+    }
+
+    /// A row's lighter copy of a show must not wipe its page's fields.
+    pub fn merge(&mut self, newer: Show) {
+        if newer.full || !self.full {
+            *self = newer;
+        } else {
+            let old = std::mem::take(self);
+            *self = Show {
+                duration: old.duration,
+                banner: old.banner,
+                description: old.description,
+                studio: old.studio,
+                episode_info: old.episode_info,
+                full: true,
+                ..newer
+            };
+        }
+    }
+
+    /// English title, else romaji, else Japanese.
+    pub fn title(&self) -> &str {
+        [&self.english, &self.romaji, &self.native].into_iter().find(|t| !t.is_empty()).map(String::as_str).unwrap_or("")
+    }
+
+    /// The romaji title when the card shows the English one.
+    pub fn other_title(&self) -> &str {
+        if !self.english.is_empty() && !self.romaji.is_empty() && !self.romaji.eq_ignore_ascii_case(&self.english) { &self.romaji } else { "" }
+    }
+
+    /// Episodes out now (as far as AniList knows).
+    pub fn aired(&self) -> u32 {
+        match self.status.as_str() {
+            "NOT_YET_RELEASED" => 0,
+            "RELEASING" | "HIATUS" => self.next.map(|(e, _)| e.saturating_sub(1)).or(self.episodes).unwrap_or(0),
+            _ => self.episodes.unwrap_or(0),
+        }
+    }
+
+    pub fn format_label(&self) -> String {
+        match self.format.as_str() {
+            "TV" | "OVA" | "ONA" => self.format.clone(),
+            "TV_SHORT" => "TV short".into(),
+            "MOVIE" => "Movie".into(),
+            "SPECIAL" => "Special".into(),
+            "MUSIC" => "Music".into(),
+            other => other.replace('_', " "),
+        }
+    }
+
+    fn status_label(&self) -> &'static str {
+        match self.status.as_str() {
+            "RELEASING" => "Airing",
+            "NOT_YET_RELEASED" => "Not out yet",
+            "CANCELLED" => "Cancelled",
+            "HIATUS" => "On hiatus",
+            _ => "",
+        }
+    }
+
+    /// Under a card: "TV · 28 eps · 91%".
+    pub fn card_sub(&self) -> String {
+        let mut p = vec![self.format_label()];
+        match self.status.as_str() {
+            "RELEASING" => p.push("Airing".into()),
+            "NOT_YET_RELEASED" => p.push("Upcoming".into()),
+            _ => {
+                if let Some(e) = self.episodes.filter(|_| self.format != "MOVIE") {
+                    p.push(format!("{e} ep{}", if e == 1 { "" } else { "s" }));
+                }
+            }
+        }
+        if let Some(s) = self.score {
+            p.push(format!("{s}%"));
+        }
+        p.retain(|x| !x.is_empty());
+        p.join(" · ")
+    }
+
+    /// The show page's line: "TV · Fall 2023 · 28 episodes · 24 min · 91% · MADHOUSE".
+    pub fn facts(&self) -> String {
+        let mut p = vec![self.format_label()];
+        p.push(self.status_label().to_string());
+        if let (false, Some(y)) = (self.season.is_empty(), self.year) {
+            let mut c = self.season.to_lowercase();
+            if let Some(f) = c.get_mut(0..1) {
+                f.make_ascii_uppercase();
+            }
+            p.push(format!("{c} {y}"));
+        } else if let Some(y) = self.year {
+            p.push(y.to_string());
+        }
+        if let Some(e) = self.episodes {
+            p.push(format!("{e} episode{}", if e == 1 { "" } else { "s" }));
+        }
+        if let Some(d) = self.duration {
+            p.push(format!("{d} min"));
+        }
+        if let Some(s) = self.score {
+            p.push(format!("{s}%"));
+        }
+        p.push(self.studio.clone());
+        p.retain(|x| !x.is_empty());
+        p.join(" · ")
+    }
+
+    /// "Episode 6 airs in 3 days" for an airing show.
+    pub fn airing_text(&self, now: i64) -> String {
+        let Some((e, at)) = self.next else { return String::new() };
+        let d = at - now;
+        let when = if d <= 0 {
+            return format!("Episode {e} is out");
+        } else if d >= 2 * 86_400 {
+            format!("{} days", d / 86_400)
+        } else if d >= 86_400 {
+            "1 day".into()
+        } else if d >= 7_200 {
+            format!("{} hours", d / 3_600)
+        } else if d >= 3_600 {
+            "1 hour".into()
+        } else {
+            "under an hour".into()
+        };
+        format!("Episode {e} airs in {when}")
+    }
+
+    /// The season its titles name ("2nd Season", "Season 2", "S2"); None for
+    /// a first season or a show with one.
+    pub fn season(&self) -> Option<u32> {
+        [&self.romaji, &self.english].into_iter().chain(&self.synonyms).find_map(|t| season_in(t))
+    }
+
+    /// Names to search a torrent site with: romaji first (most releases use
+    /// it), English, then up to two short Latin-script synonyms. For a later
+    /// season the title without its season words comes first: releases name
+    /// it "S2", "2nd Season" or "Season 2", and the ranking sorts out which
+    /// season a result is.
+    pub fn search_titles(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if self.season().is_some_and(|s| s >= 2) {
+            let base = if self.romaji.is_empty() { &self.english } else { &self.romaji };
+            add_title(&mut out, &strip_season(base));
+        }
+        for t in [self.romaji.as_str(), self.english.as_str()] {
+            add_title(&mut out, t);
+        }
+        let mut synonyms = 0;
+        for s in &self.synonyms {
+            if synonyms < 2 && s.chars().count() <= 40 && add_title(&mut out, s) {
+                synonyms += 1;
+            }
+        }
+        if out.is_empty() && !self.native.is_empty() {
+            out.push(self.native.clone());
+        }
+        out
+    }
+}
+
+/// The season a name says: "S2", "S02E05", "2nd Season", "Season 2".
+pub fn season_in(text: &str) -> Option<u32> {
+    let lower = text.to_lowercase();
+    let b = lower.as_bytes();
+    for i in 0..b.len() {
+        if b[i] != b's' || (i > 0 && b[i - 1].is_ascii_alphanumeric()) {
+            continue;
+        }
+        let n = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let after = b.get(i + 1 + n);
+        if (1..=2).contains(&n) && after.is_none_or(|c| !c.is_ascii_alphanumeric() || *c == b'e') {
+            return lower[i + 1..i + 1 + n].parse().ok().filter(|s| *s > 0);
+        }
+    }
+    if let Some(i) = lower.find(" season") {
+        let word = lower[..i].rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
+        let digits: String = word.chars().take_while(char::is_ascii_digit).collect();
+        if !digits.is_empty() && matches!(&word[digits.len()..], "st" | "nd" | "rd" | "th") {
+            return digits.parse().ok();
+        }
+    }
+    let i = lower.find("season ")?;
+    let digits: String = lower[i + 7..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// "Sousou no Frieren 2nd Season" -> "Sousou no Frieren"; "X Season 2" -> "X".
+pub fn strip_season(title: &str) -> String {
+    let words: Vec<&str> = title.split_whitespace().collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].to_lowercase();
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+        let digits: String = w.chars().take_while(char::is_ascii_digit).collect();
+        let ordinal = !digits.is_empty() && matches!(&w[digits.len()..], "st" | "nd" | "rd" | "th");
+        let next = words.get(i + 1).map(|n| n.to_lowercase());
+        if ordinal && next.as_deref().is_some_and(|n| n.starts_with("season")) {
+            i += 2;
+            continue;
+        }
+        if w == "season" && next.as_deref().is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+            i += 2;
+            continue;
+        }
+        out.push(words[i]);
+        i += 1;
+    }
+    out.join(" ").trim_end_matches([':', '-', ' ', ',']).to_string()
+}
+
+/// Chinese, Japanese or Korean script (names that need a CJK font).
+pub fn wide_script(s: &str) -> bool {
+    s.chars().any(|c| matches!(c as u32, 0x3000..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xac00..=0xd7af | 0xff00..=0xffef))
+}
+
+fn add_title(out: &mut Vec<String>, t: &str) -> bool {
+    let t = t.trim();
+    if t.is_empty() || !latin(t) || out.iter().any(|o| o.eq_ignore_ascii_case(t)) {
+        return false;
+    }
+    out.push(t.to_string());
+    true
+}
+
+/// Mostly Latin script (torrent names are; Korean or Thai synonyms aren't).
+fn latin(t: &str) -> bool {
+    let all = t.chars().filter(|c| !c.is_whitespace()).count();
+    let ok = t.chars().filter(|c| !c.is_whitespace() && (*c as u32) < 0x0250 || matches!(c, '’' | '‘' | '“' | '”' | '–' | '—')).count();
+    all > 0 && ok * 10 >= all * 9
+}
+
+/// The search text for a torrent site: the title with quotes straightened
+/// and characters search boxes treat as operators removed, then the episode
+/// as releases number it ("Sousou no Frieren 05").
+pub fn torrent_query(title: &str, episode: Option<u32>) -> String {
+    let mut t = String::with_capacity(title.len() + 4);
+    for c in title.chars() {
+        match c {
+            '’' | '‘' | '`' | '´' => t.push('\''),
+            '“' | '”' | '"' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '*' => t.push(' '),
+            _ => t.push(c),
+        }
+    }
+    // "-word" excludes the word on many sites.
+    let mut q = t.split_whitespace().map(|w| w.trim_start_matches('-')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if let Some(e) = episode {
+        q.push_str(&format!(" {e:02}"));
+    }
+    q
+}
+
+/// Which episodes a torrent's name says it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Eps {
+    One(u32),
+    Range(u32, u32),
+    /// A season or series without numbers ("Batch", "Complete", "S01").
+    Batch,
+    Unknown,
+}
+
+pub fn torrent_eps(name: &str) -> Eps {
+    let lower = name.to_lowercase();
+    if let Some((a, b)) = episode_range(&lower) {
+        return Eps::Range(a, b);
+    }
+    if let Some(n) = crate::library::explicit_episode(name) {
+        return Eps::One(n);
+    }
+    let batch = ["batch", "complete", "season pack"].iter().any(|w| lower.contains(w)) || season_marker(&lower);
+    if batch {
+        return Eps::Batch;
+    }
+    loose_number(name).map_or(Eps::Unknown, Eps::One)
+}
+
+/// A number standing alone between spaces or brackets ("[Group] Show 05
+/// [1080p]"); "AAC2.0", "H.264" or "10bit" are not episode numbers.
+fn loose_number(name: &str) -> Option<u32> {
+    name.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | '_'))
+        .filter(|w| !w.is_empty() && w.len() <= 3 && w.chars().all(|c| c.is_ascii_digit()))
+        .last()
+        .and_then(|w| w.parse().ok())
+}
+
+/// "01-12", "01 ~ 12", "E01-E12", "(1-28)": a range of episode numbers, not
+/// a date, a resolution or part of a release hash.
+fn episode_range(lower: &str) -> Option<(u32, u32)> {
+    let b = lower.as_bytes();
+    let run = |i: usize| -> usize { b[i..].iter().take_while(|c| c.is_ascii_digit()).count() };
+    let mut i = 0;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() || (i > 0 && b[i - 1].is_ascii_digit()) {
+            i += 1;
+            continue;
+        }
+        let n = run(i);
+        let start_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'e';
+        // A number chained to another by a dash ("2024-05-12") is a date.
+        let chained = i >= 2 && b[i - 1] == b'-' && b[i - 2].is_ascii_digit();
+        if n > 4 || !start_ok || chained {
+            i += n;
+            continue;
+        }
+        let mut j = i + n;
+        while j < b.len() && b[j] == b' ' {
+            j += 1;
+        }
+        let dash = lower[j..].chars().next().filter(|c| matches!(c, '-' | '~' | '–'));
+        if let Some(d) = dash {
+            j += d.len_utf8();
+            while j < b.len() && b[j] == b' ' {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'e') {
+                j += 1;
+                if b.get(j) == Some(&b'p') {
+                    j += 1;
+                }
+            }
+            let m = if j < b.len() { run(j) } else { 0 };
+            let end = j + m;
+            let end_ok = end == b.len() || !(b[end].is_ascii_alphanumeric() || b[end] == b'-') || b[end] == b'v';
+            if (1..=4).contains(&m) && end_ok {
+                let (x, y): (u32, u32) = (lower[i..i + n].parse().ok()?, lower[j..end].parse().ok()?);
+                if x < y && y < 3000 && y - x <= 2000 && !(x >= 1900 && y >= 1900) {
+                    return Some((x, y));
+                }
+            }
+        }
+        i += n;
+    }
+    None
+}
+
+/// "S01" or "Season 2" without an episode: a season pack.
+fn season_marker(lower: &str) -> bool {
+    let b = lower.as_bytes();
+    if let Some(i) = lower.find("season ") {
+        if b.get(i + 7).is_some_and(u8::is_ascii_digit) {
+            return true;
+        }
+    }
+    (0..b.len()).any(|i| {
+        b[i] == b's'
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + 1).is_some_and(u8::is_ascii_digit)
+            && {
+                let n = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+                n <= 2 && b.get(i + 1 + n).is_none_or(|c| !c.is_ascii_alphanumeric())
+            }
+    })
+}
+
+/// 2160, 1080, 720 or 480 from "1080p", "4K" or "1920x1080".
+pub fn resolution(name: &str) -> Option<u32> {
+    let lower = name.to_lowercase();
+    for (marks, r) in [(&["2160p", "3840x2160", "4k"][..], 2160), (&["1080p", "1920x1080"][..], 1080), (&["720p", "1280x720"][..], 720), (&["480p"][..], 480)] {
+        for m in marks {
+            if let Some(i) = lower.find(m) {
+                let before = lower[..i].chars().next_back();
+                let after = lower[i + m.len()..].chars().next();
+                if before.is_none_or(|c| !c.is_ascii_alphanumeric()) && after.is_none_or(|c| !c.is_ascii_alphanumeric()) {
+                    return Some(r);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// How well a result fits what you asked for (better first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fit {
+    /// That episode alone, or a batch when you asked for the whole show.
+    Exact,
+    /// A batch that holds the episode.
+    Contains,
+    /// The name doesn't say.
+    Unknown,
+    /// Another episode, or a batch without it.
+    Other,
+}
+
+pub fn fit(eps: Eps, episode: Option<u32>) -> Fit {
+    match (episode, eps) {
+        (Some(e), Eps::One(n)) => if n == e { Fit::Exact } else { Fit::Other },
+        (Some(e), Eps::Range(a, b)) => if (a..=b).contains(&e) { Fit::Contains } else { Fit::Other },
+        (Some(_), Eps::Batch) => Fit::Contains,
+        (Some(_), Eps::Unknown) => Fit::Unknown,
+        (None, Eps::Range(..) | Eps::Batch) => Fit::Exact,
+        (None, _) => Fit::Unknown,
+    }
+}
+
+/// A result for another season fits nothing; one without a season for a
+/// later season may be its first season (or numbered as a whole).
+pub fn season_fit(base: Fit, result: Option<u32>, show: Option<u32>) -> Fit {
+    match (show, result) {
+        (Some(s), Some(r)) if s != r => Fit::Other,
+        (None, Some(r)) if r >= 2 => Fit::Other,
+        (Some(s), None) if s >= 2 && base <= Fit::Contains => Fit::Unknown,
+        _ => base,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Ranked {
+    pub hit: search::Hit,
+    pub eps: Eps,
+    pub res: Option<u32>,
+    /// The season its name says.
+    pub season: Option<u32>,
+    pub fit: Fit,
+    pub best: bool,
+}
+
+impl Ranked {
+    pub fn badges(&self) -> Vec<String> {
+        let mut b = Vec::new();
+        if self.best {
+            b.push("Best match".to_string());
+        }
+        if let Some(s) = self.season {
+            b.push(format!("Season {s}"));
+        }
+        match self.eps {
+            Eps::One(n) => b.push(format!("Episode {n}")),
+            Eps::Range(x, y) => b.push(format!("Episodes {x}–{y}")),
+            Eps::Batch => b.push("Batch".into()),
+            Eps::Unknown => {}
+        }
+        if let Some(r) = self.res {
+            b.push(if r == 2160 { "4K".into() } else { format!("{r}p") });
+        }
+        if self.hit.seeds == 0 {
+            b.push("No seeders".into());
+        }
+        b
+    }
+
+    /// Shown faded: another episode, or nobody sharing it.
+    pub fn dim(&self) -> bool {
+        self.fit == Fit::Other || self.hit.seeds == 0
+    }
+}
+
+/// 1080p first, then 720p, 4K, unknown, smaller.
+fn res_order(r: Option<u32>) -> u8 {
+    match r {
+        Some(1080) => 0,
+        Some(720) => 1,
+        Some(2160) => 2,
+        None => 3,
+        Some(_) => 4,
+    }
+}
+
+/// Best first: what fits the request (episode and season), then results with
+/// seeders, then resolution, then the most seeders. The first one, when it
+/// fits and has seeders, is the best match.
+pub fn rank(hits: Vec<search::Hit>, episode: Option<u32>, season: Option<u32>) -> Vec<Ranked> {
+    let mut v: Vec<Ranked> = hits
+        .into_iter()
+        .map(|hit| {
+            let eps = torrent_eps(&hit.name);
+            let res = resolution(&hit.name);
+            let s = season_in(&hit.name);
+            Ranked { fit: season_fit(fit(eps, episode), s, season), eps, res, season: s, hit, best: false }
+        })
+        .collect();
+    v.sort_by(|a, b| {
+        a.fit.cmp(&b.fit).then((a.hit.seeds == 0).cmp(&(b.hit.seeds == 0))).then(res_order(a.res).cmp(&res_order(b.res))).then(b.hit.seeds.cmp(&a.hit.seeds))
+    });
+    if let Some(first) = v.first_mut() {
+        first.best = first.hit.seeds != 0 && matches!(first.fit, Fit::Exact | Fit::Contains);
+    }
+    v
+}
+
+/// The files to get from a torrent for one episode (for the whole show when
+/// `episode` is None: its first episode, to play): that video alone, its
+/// subtitles follow when the download starts. True when that is exactly one
+/// file, so it can start without asking; otherwise the likely files stay
+/// ticked for you to choose.
+pub fn choose_episode(files: &[torrent::FileEntry], on: &mut [bool], episode: Option<u32>) -> bool {
+    let videos: Vec<usize> = files.iter().enumerate().filter(|(_, f)| crate::torrents::is_video(&f.path)).map(|(i, _)| i).collect();
+    if videos.len() <= 1 {
+        return videos.len() == 1;
+    }
+    let number = |i: usize| Path::new(&files[i].path).file_stem().and_then(|s| s.to_str()).and_then(crate::library::episode_number);
+    let target = episode.or_else(|| videos.iter().filter_map(|&i| number(i)).min());
+    let chosen: Vec<usize> = match target {
+        Some(t) => videos.iter().copied().filter(|&i| number(i) == Some(t)).collect(),
+        None => vec![videos[0]],
+    };
+    for o in on.iter_mut() {
+        *o = false;
+    }
+    for &i in &chosen {
+        on[i] = true;
+    }
+    chosen.len() == 1
+}
+
+/// What to do once a torrent picked in Find has its details.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Intent {
+    pub episode: Option<u32>,
+    pub play: bool,
+}
+
+/// The Discover tab's state.
+#[derive(Default)]
+pub struct Discover {
+    /// Every show seen, by AniList id.
+    pub shows: HashMap<i64, Show>,
+    pub rows: Vec<(&'static str, Vec<i64>)>,
+    pub loaded: Option<Instant>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// The search on screen (None: the rows).
+    pub search: Option<String>,
+    pub searching: bool,
+    pub results: Vec<i64>,
+    pub search_error: Option<String>,
+    /// Show pages asked for and not answered yet.
+    pub pending: HashSet<i64>,
+    pub page_error: Option<(i64, String)>,
+}
+
+impl Discover {
+    /// The rows were never loaded, or are older than a quarter of an hour.
+    pub fn needs_rows(&self) -> bool {
+        !self.loading && self.loaded.is_none_or(|t| t.elapsed() > ROWS_FRESH)
+    }
+
+    fn take(&mut self, list: Option<&Value>) -> Vec<i64> {
+        let mut ids = Vec::new();
+        for m in list.and_then(Value::as_array).into_iter().flatten() {
+            let Some(s) = Show::from_json(m) else { continue };
+            if ids.contains(&s.id) {
+                continue;
+            }
+            ids.push(s.id);
+            match self.shows.get_mut(&s.id) {
+                Some(old) => old.merge(s),
+                None => {
+                    self.shows.insert(s.id, s);
+                }
+            }
+        }
+        ids
+    }
+
+    /// An answer from AniList. False for a search nobody waits for anymore.
+    pub fn accept(&mut self, request: &Request, result: Result<Value, String>) -> bool {
+        match request {
+            Request::Rows => {
+                self.loading = false;
+                match result {
+                    Ok(v) => {
+                        let mut rows = Vec::new();
+                        for (alias, title) in ROWS {
+                            let ids = self.take(v.pointer(&format!("/data/{alias}/media")));
+                            rows.push((title, ids));
+                        }
+                        self.rows = rows;
+                        self.loaded = Some(Instant::now());
+                        self.error = None;
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+                true
+            }
+            Request::Search(q) => {
+                if self.search.as_deref() != Some(q.as_str()) {
+                    return false;
+                }
+                self.searching = false;
+                match result {
+                    Ok(v) => {
+                        self.results = self.take(v.pointer("/data/Page/media"));
+                        self.search_error = None;
+                    }
+                    Err(e) => {
+                        self.results.clear();
+                        self.search_error = Some(e);
+                    }
+                }
+                true
+            }
+            Request::Show(id) => {
+                self.pending.remove(id);
+                match result.map(|v| v.pointer("/data/Media").and_then(Show::from_json)) {
+                    Ok(Some(s)) => {
+                        match self.shows.get_mut(&s.id) {
+                            Some(old) => old.merge(s),
+                            None => {
+                                self.shows.insert(s.id, s);
+                            }
+                        }
+                        self.page_error = None;
+                    }
+                    Ok(None) => self.page_error = Some((*id, "AniList has no anime with that id.".into())),
+                    Err(e) => self.page_error = Some((*id, e)),
+                }
+                true
+            }
+        }
+    }
+}
+
+/// The torrent search window for one show (and episode).
+pub struct Find {
+    /// The show's title, for the window's heading.
+    pub show: String,
+    /// Names to search with (the first is used first).
+    pub titles: Vec<String>,
+    pub episode: Option<u32>,
+    /// The show's season (None: first or only).
+    pub season: Option<u32>,
+    pub query: String,
+    pub busy: bool,
+    pub status: Option<(String, bool)>,
+    pub hits: Vec<Ranked>,
+    /// Bumped by every search, so an older answer is dropped.
+    pub generation: u64,
+}
+
+impl Find {
+    pub fn new(show: &Show, episode: Option<u32>) -> Find {
+        let titles = show.search_titles();
+        let query = torrent_query(titles.first().map(String::as_str).unwrap_or(show.title()), episode);
+        Find { show: show.title().to_string(), titles, episode, season: show.season(), query, busy: false, status: None, hits: Vec::new(), generation: 0 }
+    }
+
+    pub fn subtitle(&self) -> String {
+        match self.episode {
+            Some(e) => format!("Episode {e}"),
+            None => "Whole show".into(),
+        }
+    }
+
+    /// A search came back (dropped when a newer one started since).
+    pub fn done(&mut self, generation: u64, r: anyhow::Result<Vec<search::Hit>>) {
+        if generation != self.generation {
+            return;
+        }
+        self.busy = false;
+        match r {
+            Ok(hits) => {
+                self.hits = rank(hits, self.episode, self.season);
+                self.hits.truncate(60);
+                let fitting = self.hits.iter().filter(|h| h.fit != Fit::Other).count();
+                self.status = Some((
+                    match (self.hits.len(), fitting) {
+                        (0, _) => "Nothing found. Try another name above, or fewer words.".into(),
+                        (n, f) if f == n => format!("{n} result{}, best first", if n == 1 { "" } else { "s" }),
+                        (n, f) => format!("{n} results, best first ({} for other episodes or seasons, faded)", n - f),
+                    },
+                    false,
+                ));
+            }
+            Err(e) => {
+                self.hits.clear();
+                self.status = Some((format!("The search didn’t work: {e:#}"), true));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(name: &str, seeds: i64) -> search::Hit {
+        search::Hit { name: name.into(), link: format!("magnet:?xt=urn:btih:{name}"), size: String::new(), bytes: 0, seeds, leech: 0, date: -1, page: String::new() }
+    }
+
+    /// The shape AniList answered with on 2026-11-29 (Frieren's page, trimmed).
+    fn frieren() -> Value {
+        json!({
+            "id": 154587,
+            "title": { "romaji": "Sousou no Frieren", "english": "Frieren: Beyond Journey’s End", "native": "葬送のフリーレン" },
+            "synonyms": ["Frieren at the Funeral", "장송의 프리렌", "Frieren - Oltre la Fine del Viaggio", "คำอธิษฐานในวันที่จากลา Frieren"],
+            "format": "TV", "status": "FINISHED", "episodes": 28, "season": "FALL", "seasonYear": 2023, "averageScore": 89,
+            "genres": ["Adventure", "Drama", "Fantasy"],
+            "coverImage": { "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/x.jpg", "color": "#d6f1f1" },
+            "nextAiringEpisode": null,
+            "duration": 24, "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/x.jpg",
+            "description": "The adventure is over but life goes on for an elf mage.<br><br>(Source: Crunchyroll)",
+            "studios": { "nodes": [{ "name": "MADHOUSE" }] },
+            "streamingEpisodes": [
+                { "title": "Episode 1 - The Journey's End", "thumbnail": "https://img1.ak.crunchyroll.com/a.jpg" },
+                { "title": "Episode 2 - It Didn't Have to Be Magic...", "thumbnail": "https://img1.ak.crunchyroll.com/b.jpg" }
+            ]
+        })
+    }
+
+    #[test]
+    fn queries_are_well_formed() {
+        // 2026-11-29: fall 2026 now, winter 2027 next.
+        let (q, vars) = query(&Request::Rows, 1_796_000_000);
+        assert_eq!((vars["s"].as_str(), vars["y"].as_i64(), vars["ns"].as_str(), vars["ny"].as_i64()), (Some("FALL"), Some(2026), Some("WINTER"), Some(2027)));
+        for (q, _) in [(q, ()), (query(&Request::Search("frieren".into()), 0).0, ()), (query(&Request::Show(1), 0).0, ())] {
+            assert_eq!(q.matches('{').count(), q.matches('}').count(), "{q}");
+            assert!(q.starts_with("query("), "{q}");
+        }
+        assert!(query(&Request::Rows, 0).0.contains("trending:Page(perPage:20){media(type:ANIME,sort:TRENDING_DESC,isAdult:false){...F}}"));
+        assert_eq!(seasons(2026, 3), (("WINTER", 2026), ("SPRING", 2026)));
+        assert_eq!(seasons(2026, 7), (("SUMMER", 2026), ("FALL", 2026)));
+    }
+
+    #[test]
+    fn reads_a_show() {
+        let s = Show::from_json(&frieren()).unwrap();
+        assert_eq!((s.id, s.title(), s.other_title()), (154587, "Frieren: Beyond Journey’s End", "Sousou no Frieren"));
+        assert_eq!(s.aired(), 28);
+        assert_eq!(s.card_sub(), "TV · 28 eps · 89%");
+        assert_eq!(s.facts(), "TV · Fall 2023 · 28 episodes · 24 min · 89% · MADHOUSE");
+        assert_eq!(s.description, "The adventure is over but life goes on for an elf mage.\n\n(Source: Crunchyroll)");
+        assert_eq!(s.episode_info.get(&2).map(|e| e.0.as_str()), Some("It Didn't Have to Be Magic..."));
+        assert!(s.full);
+        // Romaji first, English, then Latin synonyms only (two at most).
+        assert_eq!(s.search_titles(), ["Sousou no Frieren", "Frieren: Beyond Journey’s End", "Frieren at the Funeral", "Frieren - Oltre la Fine del Viaggio"]);
+    }
+
+    #[test]
+    fn airing_shows() {
+        let mut m = frieren();
+        m["status"] = json!("RELEASING");
+        m["episodes"] = json!(null);
+        m["nextAiringEpisode"] = json!({ "episode": 6, "airingAt": 1_000_000 + 3 * 86_400 + 60 });
+        let s = Show::from_json(&m).unwrap();
+        assert_eq!(s.aired(), 5);
+        assert_eq!(s.card_sub(), "TV · Airing · 89%");
+        assert_eq!(s.airing_text(1_000_000), "Episode 6 airs in 3 days");
+        assert_eq!(s.airing_text(1_000_000 + 3 * 86_400 - 2 * 3_600 + 60), "Episode 6 airs in 2 hours");
+        assert_eq!(s.airing_text(2_000_000), "Episode 6 is out");
+    }
+
+    #[test]
+    fn a_row_keeps_the_page_fields() {
+        let mut full = Show::from_json(&frieren()).unwrap();
+        let mut light = frieren();
+        for k in ["description", "bannerImage", "streamingEpisodes", "duration", "studios"] {
+            light.as_object_mut().unwrap().remove(k);
+        }
+        light["averageScore"] = json!(90);
+        full.merge(Show::from_json(&light).unwrap());
+        assert!(full.full && !full.description.is_empty() && full.episode_info.len() == 2);
+        assert_eq!(full.score, Some(90));
+    }
+
+    #[test]
+    fn rows_and_searches() {
+        let mut d = Discover::default();
+        assert!(d.needs_rows());
+        d.loading = true;
+        assert!(!d.needs_rows());
+        let v = json!({ "data": { "trending": { "media": [frieren(), frieren()] }, "season": { "media": [] } } });
+        assert!(d.accept(&Request::Rows, Ok(v)));
+        assert_eq!(d.rows.len(), 5);
+        assert_eq!(d.rows[0], ("Trending now", vec![154587]));
+        assert!(!d.needs_rows());
+        // An older search's answer is dropped.
+        d.search = Some("new".into());
+        assert!(!d.accept(&Request::Search("old".into()), Ok(json!({}))));
+        assert!(d.accept(&Request::Search("new".into()), Err("Couldn't reach AniList".into())));
+        assert_eq!(d.search_error.as_deref(), Some("Couldn't reach AniList"));
+    }
+
+    #[test]
+    fn torrent_queries() {
+        assert_eq!(torrent_query("Sousou no Frieren", Some(5)), "Sousou no Frieren 05");
+        assert_eq!(torrent_query("Frieren: Beyond Journey’s End", None), "Frieren: Beyond Journey's End");
+        assert_eq!(torrent_query("Oshi no Ko (2nd Season)", Some(112)), "Oshi no Ko 2nd Season 112");
+        assert_eq!(torrent_query("Show -Special- \"Quoted\"", Some(1)), "Show Special- Quoted 01");
+    }
+
+    #[test]
+    fn reads_torrent_names() {
+        assert_eq!(torrent_eps("[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCD1234].mkv"), Eps::One(5));
+        assert_eq!(torrent_eps("[Erai-raws] Sousou no Frieren - 05v2 [1080p][Multiple Subtitle]"), Eps::One(5));
+        assert_eq!(torrent_eps("Sousou.no.Frieren.S01E05.1080p.WEB.H264"), Eps::One(5));
+        assert_eq!(torrent_eps("[Judas] Sousou no Frieren (Season 1) [1080p][HEVC x265 10bit][Multi-Subs] (Batch)"), Eps::Batch);
+        assert_eq!(torrent_eps("[Group] Sousou no Frieren S01 [1080p]"), Eps::Batch);
+        assert_eq!(torrent_eps("[Group] Sousou no Frieren - 01-28 [1080p] [Dual Audio]"), Eps::Range(1, 28));
+        assert_eq!(torrent_eps("[Group] Sousou no Frieren (01 ~ 12) [BD 1080p]"), Eps::Range(1, 12));
+        assert_eq!(torrent_eps("Sousou no Frieren S01E01-E28 1080p"), Eps::Range(1, 28));
+        assert_eq!(torrent_eps("[Group] Show [2023-10-06] [1080p]"), Eps::Unknown);
+        assert_eq!(torrent_eps("[Group] Show 2019-2020 Complete"), Eps::Batch);
+        assert_eq!(torrent_eps("[Group] Show H.264-10bit AAC2.0"), Eps::Unknown);
+        assert_eq!(resolution("[SubsPlease] Show - 05 (1080p) [ABCD1234]"), Some(1080));
+        assert_eq!(resolution("Show 4K HDR"), Some(2160));
+        assert_eq!(resolution("Show [1920x1080 x265]"), Some(1080));
+        assert_eq!(resolution("Show 10800p"), None);
+    }
+
+    #[test]
+    fn best_first() {
+        let hits = vec![
+            hit("[A] Show - 04 (1080p)", 900),
+            hit("[B] Show - 05 (720p)", 400),
+            hit("[C] Show - 05 (1080p)", 120),
+            hit("[D] Show - 01-12 (1080p) [Batch]", 50),
+            hit("[E] Show - 05 (1080p)", 0),
+            hit("[F] Show something", 10),
+        ];
+        let r = rank(hits.clone(), Some(5), None);
+        let names: Vec<&str> = r.iter().map(|h| &h.hit.name[..3]).collect();
+        assert_eq!(names, ["[C]", "[B]", "[E]", "[D]", "[F]", "[A]"]);
+        assert!(r[0].best && !r[1].best);
+        assert_eq!(r[0].badges(), ["Best match", "Episode 5", "1080p"]);
+        assert!(r[2].dim() && r[5].dim() && !r[3].dim());
+        assert_eq!(r[3].badges(), ["Episodes 1–12", "1080p"]);
+        // The whole show: batches first.
+        let r = rank(hits, None, None);
+        assert_eq!(&r[0].hit.name[..3], "[D]");
+        assert!(r[0].best);
+        // Nothing fitting with seeders: no best match.
+        let r = rank(vec![hit("[X] Show - 07", 30)], Some(5), None);
+        assert!(!r[0].best && r[0].dim());
+    }
+
+    #[test]
+    fn chooses_the_episode_in_a_batch() {
+        let f = |i: usize, p: &str| torrent::FileEntry { index: i, path: p.into(), len: 1 };
+        let files = vec![
+            f(0, "Show S1/[G] Show - 01 (1080p).mkv"),
+            f(1, "Show S1/[G] Show - 02 (1080p).mkv"),
+            f(2, "Show S1/[G] Show - 03 (1080p).mkv"),
+            f(3, "Show S1/[G] Show - 02 (1080p).ass"),
+        ];
+        let mut on = vec![true; 4];
+        assert!(choose_episode(&files, &mut on, Some(2)));
+        assert_eq!(on, [false, true, false, false]);
+        // The whole show, to play: its first episode.
+        assert!(choose_episode(&files, &mut on, None));
+        assert_eq!(on, [true, false, false, false]);
+        // Not in it: nothing ticked, you choose.
+        assert!(!choose_episode(&files, &mut on, Some(9)));
+        assert_eq!(on, [false; 4]);
+        // One video: nothing to choose.
+        let mut on = vec![true];
+        assert!(choose_episode(&files[..1], &mut on, Some(7)));
+    }
+
+    #[test]
+    fn find_window() {
+        let s = Show::from_json(&frieren()).unwrap();
+        let mut f = Find::new(&s, Some(5));
+        assert_eq!((f.query.as_str(), f.subtitle()), ("Sousou no Frieren 05", "Episode 5".to_string()));
+        f.generation = 2;
+        f.busy = true;
+        f.done(1, Ok(vec![hit("[A] Sousou no Frieren - 05 (1080p)", 9)]));
+        assert!(f.busy && f.hits.is_empty(), "an older search's answer");
+        f.done(2, Ok(vec![hit("[A] Sousou no Frieren - 05 (1080p)", 9), hit("[B] Sousou no Frieren - 06 (1080p)", 9)]));
+        assert!(!f.busy);
+        assert_eq!(f.status.as_ref().unwrap().0, "2 results, best first (1 for other episodes or seasons, faded)");
+    }
+
+    #[test]
+    fn seasons_in_names_and_titles() {
+        assert_eq!(season_in("[SubsPlease] Sousou no Frieren S2 - 05 (1080p) [6AAEC79A].mkv"), Some(2));
+        assert_eq!(season_in("[Erai-raws] Sousou no Frieren 2nd Season - 05 [1080p CR WEB-DL AVC AAC]"), Some(2));
+        assert_eq!(season_in("[Yameii] Frieren: Beyond Journey's End - S02E05 [English Dub]"), Some(2));
+        assert_eq!(season_in("[Judas] Sousou no Frieren (Season 1) [1080p] (Batch)"), Some(1));
+        assert_eq!(season_in("[ASW] Sousou no Frieren - 05 [1080p HEVC x265 10Bit][AAC]"), None);
+        assert_eq!(season_in("Shingeki no Kyojin: The Final Season"), None);
+        assert_eq!(season_in("[Group] Show [A1S2B3C4]"), None);
+        assert_eq!(strip_season("Sousou no Frieren 2nd Season"), "Sousou no Frieren");
+        assert_eq!(strip_season("Frieren: Beyond Journey’s End Season 2"), "Frieren: Beyond Journey’s End");
+        assert_eq!(strip_season("Oshi no Ko"), "Oshi no Ko");
+        assert!(wide_script("[北宇治字幕组] 葬送的芙莉莲 / Sousou no Frieren [05]") && wide_script("フリーレン") && !wide_script("Sousou no Frieren"));
+    }
+
+    /// The live search for episode 5 of the first season (2026-11-29): the
+    /// second season's episode 5 had more seeders and came first.
+    #[test]
+    fn the_right_season_first() {
+        let hits = vec![
+            hit("[SubsPlease] Sousou no Frieren S2 - 05 (1080p) [6AAEC79A].mkv", 443),
+            hit("[Erai-raws] Sousou no Frieren 2nd Season - 05 [1080p CR WEB-DL AVC AAC][MultiSub][42940134]", 175),
+            hit("[Yameii] Frieren: Beyond Journey's End - S02E05 [English Dub] [CR WEB-DL 1080p H264 AAC]", 59),
+            hit("[ASW] Sousou no Frieren - 05 [1080p HEVC x265 10Bit][AAC]", 26),
+            hit("[Erai-raws] Sousou no Frieren - 05 [1080p][Multiple Subtitle][ENG][POR-BR]", 18),
+        ];
+        let first = rank(hits.clone(), Some(5), None);
+        assert_eq!(&first[0].hit.name[..5], "[ASW]");
+        assert!(first[0].best && first[1].fit == Fit::Exact);
+        assert!(first[2..].iter().all(|h| h.fit == Fit::Other && h.dim()));
+        assert_eq!(first[4].badges(), ["Season 2", "Episode 5", "1080p"]);
+        // The second season's page: its releases first, the others after.
+        let second = rank(hits, Some(5), Some(2));
+        let names: Vec<&str> = second.iter().map(|h| &h.hit.name[..5]).collect();
+        assert_eq!(names, ["[Subs", "[Erai", "[Yame", "[ASW]", "[Erai"]);
+        assert!(second[0].best && second[3].fit == Fit::Unknown);
+        // A sequel searches without its season words first.
+        let mut m = frieren();
+        m["title"] = json!({ "romaji": "Sousou no Frieren 2nd Season", "english": "Frieren: Beyond Journey’s End Season 2", "native": "" });
+        m["synonyms"] = json!([]);
+        let s = Show::from_json(&m).unwrap();
+        assert_eq!(s.season(), Some(2));
+        assert_eq!(s.search_titles(), ["Sousou no Frieren", "Sousou no Frieren 2nd Season", "Frieren: Beyond Journey’s End Season 2"]);
+        let f = Find::new(&s, Some(5));
+        assert_eq!((f.query.as_str(), f.season), ("Sousou no Frieren 05", Some(2)));
+    }
+}

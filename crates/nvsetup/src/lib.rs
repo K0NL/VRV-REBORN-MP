@@ -8,6 +8,9 @@
 //!   RTX Video SDK 1.1.0  developer.nvidia.com: NVIDIA asks for a (free) NVIDIA
 //!                        Developer sign-in before the download, so the user
 //!                        downloads the zip and VRV installs it from there.
+//!   DLSS NR 310.8.0.0    not offered for download by NVIDIA: VRV copies the
+//!                        signed file from a copy on this PC (Veyra's release
+//!                        carries it). RTX 50 only; see `install_nr`.
 //!
 //! Files go where Veyra looks (src/base/RuntimePaths.cpp):
 //! <root>\runtime_local\nvidia, <root> being the first of the exe's folder and
@@ -118,6 +121,49 @@ const SDK: [Pin; 2] = [
     Pin { from: "bin/Windows/x64/rel/nvngx_vsr.dll", to: "nvngx_vsr.dll", size: 19_140_144, sha: "C3D88EEA5FF7A548EDEFA66414CF6E77464D0947277C904F324DD23ABF58A1ED" },
     Pin { from: "bin/Windows/x64/rel/nvngx_truehdr.dll", to: "nvngx_truehdr.dll", size: 3_955_752, sha: "9A80575F247190C05FE80EAC0C4BAA1D0D4D932348F26808310B5EC4BF9EEB4B" },
 ];
+
+/// DLSS NR, the DLSS 5 neural noise reduction Veyra runs as "NR": NVIDIA's
+/// signed 310.8.0.0 build (the one Veyra's runtime lock pins), in the slot
+/// Veyra's engine reads for NVIDIA's original. The community-modified builds
+/// (unsigned, or with a broken signature) are refused like any other file.
+const NR: Pin = Pin { from: "nvngx_dlssnr.dll", to: r"nr-original\nvngx_dlssnr.dll", size: 165_840_496, sha: "E16BCF15E16E13F527491CDF7845B2FE6521A738D8F7C9C721866A8496E1FC8E" };
+
+/// DLSS NR is in place with its expected size (checked when installed).
+pub fn nr_installed(root: &Path) -> bool {
+    std::fs::metadata(nvidia_dir(root).join(NR.to)).is_ok_and(|m| m.len() == NR.size)
+}
+
+/// NVIDIA's DLSS NR in a Veyra install on this PC, newest version first:
+/// <local app data>\Programs\Veyra (NVIDIA)\versions\<v>\runtime\experimental\nr-original.
+/// Only the size is looked at here; installing checks the rest.
+pub fn find_nr(local_app_data: &Path) -> Option<PathBuf> {
+    let versions = local_app_data.join(r"Programs\Veyra (NVIDIA)\versions");
+    let key = |p: &Path| -> Vec<u32> {
+        p.file_name().map(|n| n.to_string_lossy().split('.').map(|x| x.parse().unwrap_or(0)).collect()).unwrap_or_default()
+    };
+    let mut found: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(&versions)
+        .ok()?
+        .flatten()
+        .map(|e| (key(&e.path()), e.path().join(r"runtime\experimental\nr-original\nvngx_dlssnr.dll")))
+        .filter(|(_, f)| std::fs::metadata(f).is_ok_and(|m| m.len() == NR.size))
+        .collect();
+    found.sort();
+    found.pop().map(|f| f.1)
+}
+
+/// Installs DLSS NR from a copy on this PC: the same checks as every NVIDIA
+/// file (size, pinned SHA-256, NVIDIA's signature), then into nr-original.
+pub fn install_nr(root: &Path, src: &Path) -> Result {
+    place(root, &NR, src).map_err(|e| {
+        if e.contains("SHA-256") {
+            format!("this isn't NVIDIA's signed DLSS NR 310.8.0.0, the build VRV uses (community-modified builds aren't accepted) ({e})")
+        } else {
+            e
+        }
+    })?;
+    let _ = write_manifest(root);
+    Ok(())
+}
 
 /// Veyra's applicationRoot(): the first of `exe_dir` and up to five parents
 /// that holds runtime_local; `exe_dir` itself when none does.
@@ -310,6 +356,16 @@ pub fn write_manifest(root: &Path) -> Result {
                 }));
             }
         }
+    }
+    if nr_installed(root) {
+        files.push(serde_json::json!({
+            "file": format!(r"nvidia\{}", NR.to),
+            "version": sign::file_version(&dir.join(NR.to)).unwrap_or_default(),
+            "size": NR.size,
+            "sha256": NR.sha,
+            "signer": "NVIDIA Corporation",
+            "source": "a copy on this PC (NVIDIA doesn't offer DLSS NR for download)",
+        }));
     }
     let doc = serde_json::json!({
         "sources": [
@@ -526,6 +582,46 @@ pub mod sign {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DLSS NR: a Veyra install's copy is found by size, newest version
+    /// first; a file that isn't NVIDIA's signed 310.8.0.0 is refused.
+    #[test]
+    fn dlss_nr_found_and_checked() {
+        let base = std::env::temp_dir().join(format!("nvsetup-nr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(find_nr(&base), None);
+        for v in ["2.2.2", "2.10.0", "1.9.0"] {
+            let dir = base.join(format!(r"Programs\Veyra (NVIDIA)\versions\{v}\runtime\experimental\nr-original"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::File::create(dir.join("nvngx_dlssnr.dll")).unwrap().set_len(NR.size).unwrap();
+        }
+        let wrong = base.join(r"Programs\Veyra (NVIDIA)\versions\3.0.0\runtime\experimental\nr-original");
+        std::fs::create_dir_all(&wrong).unwrap();
+        std::fs::write(wrong.join("nvngx_dlssnr.dll"), b"too small").unwrap();
+        let found = find_nr(&base).expect("found");
+        assert!(found.to_string_lossy().contains(r"\2.10.0\"), "{}", found.display());
+        // Right size, wrong content: refused, nothing installed.
+        let root = base.join("vrv");
+        let e = install_nr(&root, &found).unwrap_err();
+        assert!(e.contains("isn't NVIDIA's signed DLSS NR 310.8.0.0"), "{e}");
+        assert!(!nr_installed(&root));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// The real file, when this PC has it: installs into a temp root.
+    /// Run: cargo test -p nvsetup real_dlss_nr -- --ignored  (VRV_TEST_NR=<nvngx_dlssnr.dll>)
+    #[test]
+    #[ignore]
+    fn real_dlss_nr() {
+        let src = std::env::var("VRV_TEST_NR").map(PathBuf::from).ok().or_else(|| find_nr(&PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()))).expect("a DLSS NR file");
+        let root = std::env::temp_dir().join(format!("nvsetup-nr-real-{}", std::process::id()));
+        install_nr(&root, &src).unwrap();
+        assert!(nr_installed(&root));
+        let manifest = std::fs::read_to_string(root.join(r"runtime_local\vrv-runtime-manifest.json")).unwrap();
+        // NVIDIA writes this file's FileVersion with commas ("310,8,0,0").
+        assert!(manifest.contains("nr-original") && (manifest.contains("310,8,0,0") || manifest.contains("310.8.0.0")), "{manifest}");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     /// A Windows system file is validly signed; an unsigned file is rejected.
     #[test]
