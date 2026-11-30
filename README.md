@@ -86,6 +86,18 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
   - **Levelling / Night mode:** a compressor that brings dialogue up and explosions down.
   - Automatic or manual audio sync.
 
+### Downloads (torrents)
+A torrent client built in, in Rust ([rqbit](https://github.com/ikatson/rqbit)):
+- **Add** a magnet link, a link to a .torrent file, an info hash, or a .torrent file. Choose the episodes you want (the subtitle files that go with them come along) and where to save them.
+- **Remove** a torrent from the list once it's done: the episodes stay in your library. **Clear finished** does it for all finished torrents.
+- **Watch while it downloads:** an episode plays as soon as its start and end have arrived. VRV fetches the part you're watching first, and subtitles keep coming as the file downloads. Finished episodes appear in your library like any other file.
+- **VPN only:** choose the network torrents may use, e.g. your Proton VPN adapter. Every connection (peers, trackers, DHT, searches) is then held to it. If the VPN disconnects, torrents pause, and they carry on when it's back. Windows support for this is a patch to rqbit ([`third_party/`](third_party/)).
+- **Proton port forwarding:** on Proton's P2P servers VRV asks for a forwarded port (NAT-PMP), so other peers can connect to you.
+- Speed limits, and sharing finished torrents while VRV is open (on by default, can be turned off).
+- **Search plugins:** you can add search plugins written in Lua (qBittorrent-style search engines ported to Lua). VRV runs them sandboxed: no file or program access, web pages only through VRV over the torrents' network. **VRV comes with no search plugins.** Put your own `.lua` files in `%APPDATA%\VRV-REBORN\plugins`. The plugin format is described at the top of [`crates/search/src/lib.rs`](crates/search/src/lib.rs).
+
+Only download what you have the right to. VRV doesn't come with, recommend or search any site by itself.
+
 ### NVIDIA setup inside the app
 NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in-the-download)). **Settings → NVIDIA features → Set up NVIDIA features** fetches them:
 - **DLSS** and **Video Effects** download straight from NVIDIA.
@@ -196,7 +208,11 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | Audio output devices | ✅ Works | All outputs listed, Windows default selected |
 | Installer | ✅ Works | Per-user install, no admin rights |
 | App memory | ✅ About 160–185 MB idle | One process (the interface is native, not a web view) |
-| G-SYNC switch | ⚠️ Partly | NVIDIA profile read and backed up. The test monitors didn't offer VRV a variable-refresh mode, so the switch wasn't seen working |
+| G-SYNC switch | ⚠️ Partly | NVIDIA profile read and backed up. When the driver has G-SYNC off for the video's screen, VRV now says so and names the screen it is on (checked on the test PC, where the driver had it on for the other monitor), so G-SYNC running wasn't seen this time |
+| **Torrents: play while downloading** | ✅ On the test PC only | A local seeder on the loopback adapter, no internet: a 158 MB episode played while about a third of it had arrived, and its subtitles kept coming to the end (scan done at 116 s). Engine tests: download, reading any part of a file early, saving to a chosen folder, removing while keeping finished files |
+| **Torrents held to one network (VPN)** | ✅ On the test PC only | Tests: held to the loopback adapter, connections and datagrams to outside addresses are refused at once; held to an adapter, every socket uses its address (the ProtonVPN adapter: 10.2.0.2) |
+| Search plugins (Lua) | ✅ Sandbox and format | Tests: no file, program or module access; runaway plugins stopped; a qBittorrent-style plugin ported to Lua read a sample results page |
+| Proton port forwarding (NAT-PMP) | ⚠️ Protocol only | Tested against a stand-in gateway on the test PC |
 
 ### Not tested yet
 - **Any GPU other than the RTX 5070** (RTX 20 / 30 / 40, laptops). The card table above is NVIDIA's and Veyra's requirements.
@@ -205,6 +221,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 - HDR10 / Dolby Vision source files with debanding on.
 - Night mode by ear, and Windows 10.
 - Installing "for all users" (into Program Files). The in-app NVIDIA setup needs to write next to the app, so it asks you to reinstall per user.
+- Torrents with real peers and through Proton VPN, a live search with a plugin, and Proton's real port forwarding.
 
 Found a problem? Please open an issue with your GPU, what you did, and `%APPDATA%\VRV-REBORN\logs\engine.log`.
 
@@ -283,10 +300,14 @@ crates/
   player/     Safe Rust wrapper over the engine bridge (settings, tracks, chapters, thumbnails)
   veyra-sys/  Raw FFI to veyra_capi.dll; build.rs stages the engine DLLs
   nvsetup/    NVIDIA components: download, Authenticode + SHA-256 checks, install
+  torrent/    Torrents: rqbit in the app, the local stream VRV plays from, network
+              interfaces, NAT-PMP port forwarding, a web client held to the VPN
+  search/     Search plugins: Lua 5.4 (mlua), sandboxed
   xtask/      Build tasks in Rust: deps, engine, runtimes, icon, package, testplayer
   testplayer/ Minimal player window for engine tests
 engine/capi/  The C bridge (veyra_capi.dll) compiled into Veyra's CMake build
 veyra-patch/  VRV's changes to Veyra (GPL-3.0), against commit 52481824
+third_party/  rqbit crates with VRV's Windows network-interface patch (Apache-2.0)
 packaging/    Inno Setup script
 ui/brand/     Icon and logo
 docs/         Screenshots
@@ -298,6 +319,8 @@ docs/         Screenshots
 
 - **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** by Likely7 is the video engine behind everything you see. It is built from source with a small patch ([`veyra-patch/`](veyra-patch/)).
 - **[mpv](https://github.com/mpv-player/mpv)** inspired the player features: chapters and skip, speed, screenshots, subtitle auto-loading, a second subtitle track, debanding, levelling and seek previews. They were written from scratch; no mpv code is used.
+- **[rqbit](https://github.com/ikatson/rqbit)** by Igor Katson is the torrent engine (Apache-2.0), with VRV's patch in [`third_party/`](third_party/).
+- **Search plugins** run on [Lua](https://www.lua.org) 5.4 through [mlua](https://github.com/mlua-rs/mlua) (both MIT).
 - **Show information:** [AniList](https://anilist.co) and [Kitsu](https://kitsu.io).
 - **Interface:** [Slint](https://slint.dev).
 - **Libraries:** FFmpeg, libass and the others listed in [CREDITS.md](CREDITS.md), with their licences.

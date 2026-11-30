@@ -5,7 +5,7 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
-pub const VEYRA_CAPI_VERSION: u32 = 6;
+pub const VEYRA_CAPI_VERSION: u32 = 7;
 
 pub const VEYRA_OK: c_int = 0;
 pub const VEYRA_E_ARG: c_int = -1;
@@ -135,6 +135,8 @@ pub struct veyra_snapshot {
     pub vrr_minimum_hz: f64,
     // v6: screenshot
     pub saved_frame_path: [c_char; 520],
+    // v7: VEYRA_VRR_* bits
+    pub display_vrr_flags: u32,
 }
 
 #[repr(C)]

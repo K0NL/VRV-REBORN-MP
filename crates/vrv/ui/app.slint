@@ -1,9 +1,10 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView } from "structs.slint";
+import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, DlRow, DlPick, DlView, DlSearch } from "structs.slint";
 import { T, Icon, Btn } from "widgets.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
+import { DownloadsPage } from "downloads.slint";
 import { PlayerPage } from "player.slint";
 import { Drawer } from "drawer.slint";
 import { MatchModal } from "modal.slint";
@@ -155,6 +156,14 @@ export component MainWindow inherits Window {
     in property <[MatchResult]> match-results;
     // ---- toasts ----
     in property <[string]> toasts;
+    // ---- Downloads (torrents) ----
+    in property <DlView> dl-view;
+    in property <[DlRow]> dl-rows;
+    in property <DlPick> dl-pick;
+    in property <DlSearch> dl-search;
+    in property <bool> dl-any-done;
+    in-out property <string> dl-link;
+    in-out property <string> dl-query;
 
     // navigation and library
     callback navigate(string);
@@ -214,6 +223,35 @@ export component MainWindow inherits Window {
     callback match-choose(int);
     callback match-none();
     callback match-close();
+    // Downloads
+    callback dl-add(string);
+    callback dl-open-file();
+    callback dl-cancel();
+    callback dl-pick-toggle(int);
+    callback dl-pick-all(bool);
+    callback dl-pick-confirm(bool);
+    callback dl-pick-cancel();
+    callback dl-pick-folder();
+    callback dl-clear-finished();
+    callback dl-pause(int);
+    callback dl-resume(int);
+    callback dl-remove(int, bool);
+    callback dl-expand(int);
+    callback dl-want(int, int);
+    callback dl-net(int);
+    callback dl-retry();
+    callback dl-open-folder();
+    callback dl-change-folder();
+    callback dl-up-limit(int);
+    callback dl-down-limit(int);
+    callback dl-seed(bool);
+    callback dl-forward(bool);
+    callback dl-find(string);
+    callback dl-plugin(int);
+    callback dl-category(int);
+    callback dl-get(string);
+    callback dl-page(string);
+    callback dl-plugins-folder();
     // keyboard: returns true when the key was used
     callback key(string, bool) -> bool;
 
@@ -315,6 +353,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Tab {
+                                text: "Downloads";
+                                on: page == "downloads";
+                                clicked => {
+                                    root.navigate("downloads");
+                                }
+                            }
+                            Tab {
                                 text: "Settings";
                                 on: page == "settings";
                                 clicked => {
@@ -398,6 +443,102 @@ export component MainWindow inherits Window {
                         }
                         library => {
                             root.navigate("library");
+                        }
+                    }
+                    if page == "downloads": DownloadsPage {
+                        view: dl-view;
+                        rows: dl-rows;
+                        pick: dl-pick;
+                        search: dl-search;
+                        link <=> root.dl-link;
+                        query <=> root.dl-query;
+                        find(q) => {
+                            root.dl-find(q);
+                        }
+                        plugin(i) => {
+                            root.dl-plugin(i);
+                        }
+                        category(i) => {
+                            root.dl-category(i);
+                        }
+                        get(l) => {
+                            root.dl-get(l);
+                        }
+                        page(p) => {
+                            root.dl-page(p);
+                        }
+                        plugins-folder => {
+                            root.dl-plugins-folder();
+                        }
+                        add(l) => {
+                            root.dl-add(l);
+                        }
+                        open-file => {
+                            root.dl-open-file();
+                        }
+                        cancel => {
+                            root.dl-cancel();
+                        }
+                        pick-toggle(i) => {
+                            root.dl-pick-toggle(i);
+                        }
+                        pick-all(on) => {
+                            root.dl-pick-all(on);
+                        }
+                        pick-confirm(play) => {
+                            root.dl-pick-confirm(play);
+                        }
+                        pick-cancel => {
+                            root.dl-pick-cancel();
+                        }
+                        pick-folder => {
+                            root.dl-pick-folder();
+                        }
+                        clear-finished => {
+                            root.dl-clear-finished();
+                        }
+                        any-done: dl-any-done;
+                        pause(id) => {
+                            root.dl-pause(id);
+                        }
+                        resume(id) => {
+                            root.dl-resume(id);
+                        }
+                        remove(id, delete) => {
+                            root.dl-remove(id, delete);
+                        }
+                        expand(id) => {
+                            root.dl-expand(id);
+                        }
+                        play(f) => {
+                            root.play(f);
+                        }
+                        want(id, i) => {
+                            root.dl-want(id, i);
+                        }
+                        net(i) => {
+                            root.dl-net(i);
+                        }
+                        retry => {
+                            root.dl-retry();
+                        }
+                        open-folder => {
+                            root.dl-open-folder();
+                        }
+                        change-folder => {
+                            root.dl-change-folder();
+                        }
+                        up-limit(i) => {
+                            root.dl-up-limit(i);
+                        }
+                        down-limit(i) => {
+                            root.dl-down-limit(i);
+                        }
+                        seed(on) => {
+                            root.dl-seed(on);
+                        }
+                        forward(on) => {
+                            root.dl-forward(on);
                         }
                     }
                     if page == "settings": SettingsPage {

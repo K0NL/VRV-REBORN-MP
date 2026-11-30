@@ -26,7 +26,7 @@ extern "C" {
 #define VEYRA_API __declspec(dllimport)
 #endif
 
-#define VEYRA_CAPI_VERSION 6u
+#define VEYRA_CAPI_VERSION 7u
 
 typedef struct veyra_engine veyra_engine;
 
@@ -135,7 +135,25 @@ typedef struct veyra_snapshot {
     /* Screenshot (v6): set once the last veyra_save_frame has been written;
      * the extension can differ from the request (HDR frames are saved as .jxr). */
     char     saved_frame_path[520];
+    /* Variable refresh detail (v7): what the driver and the monitor reported
+     * for the screen the video is on, VEYRA_VRR_* bits. */
+    uint32_t display_vrr_flags;
 } veyra_snapshot;
+
+/* display_vrr_flags (v7). DRIVER_* are NVIDIA GetVRRInfo flags; CAPS_* are the
+ * monitor capabilities NVIDIA reports. */
+#define VEYRA_VRR_DRIVER_ENABLED     0x001u
+#define VEYRA_VRR_DRIVER_POSSIBLE    0x002u
+#define VEYRA_VRR_DRIVER_REQUESTED   0x004u
+#define VEYRA_VRR_DRIVER_INDICATOR   0x008u
+#define VEYRA_VRR_DRIVER_IN_VRR_MODE 0x010u
+#define VEYRA_VRR_CAPS_KNOWN         0x020u
+#define VEYRA_VRR_CAPS_SUPPORTS      0x040u
+#define VEYRA_VRR_CAPS_CURRENT_MODE  0x080u
+#define VEYRA_VRR_CAPS_GSYNC_MODULE  0x100u
+#define VEYRA_VRR_AMD                0x200u
+#define VEYRA_VRR_SIMULATED          0x400u
+#define VEYRA_VRR_KNOWN              0x800u
 
 /* Where the engine looks for its files, and which features have them.
  * Veyra resolves everything from the running .exe: the app root is the first

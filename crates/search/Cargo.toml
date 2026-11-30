@@ -1,0 +1,11 @@
+[package]
+name = "search"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "VRV's search plugins: Lua scripts you add (qBittorrent-style search engines), run sandboxed"
+publish = false
+
+[dependencies]
+mlua = { version = "0.12", features = ["lua54", "vendored", "anyhow"] }
+anyhow = "1"

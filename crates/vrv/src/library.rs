@@ -38,6 +38,9 @@ pub struct Store {
     /// G-SYNC switch and audio output device, shared by every file.
     #[serde(default)]
     pub playback: PlaybackPrefs,
+    /// Downloads page: folder, network interface, speed limits, seeding.
+    #[serde(default)]
+    pub torrents: TorrentPrefs,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -74,6 +77,35 @@ pub struct PlaybackPrefs {
     /// Loudness levelling before the volume: 0 off, 1 level, 2 night.
     #[serde(default)]
     pub audio_leveling: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentPrefs {
+    /// Where torrents download; "" = Videos\VRV Downloads.
+    #[serde(default)]
+    pub folder: String,
+    /// The network interface all torrent traffic is held to, by the name
+    /// Windows shows (e.g. "ProtonVPN"). "" = not chosen yet, "*" = any.
+    #[serde(default)]
+    pub interface: String,
+    /// KiB/s; 0 = no limit.
+    #[serde(default)]
+    pub upload_limit_kib: u32,
+    #[serde(default)]
+    pub download_limit_kib: u32,
+    /// Keep uploading finished torrents while VRV is open.
+    #[serde(default = "yes")]
+    pub seed: bool,
+    /// Ask a Proton VPN gateway to forward a port (NAT-PMP), so peers can
+    /// connect in.
+    #[serde(default = "yes")]
+    pub port_forward: bool,
+}
+
+impl Default for TorrentPrefs {
+    fn default() -> Self {
+        Self { folder: String::new(), interface: String::new(), upload_limit_kib: 0, download_limit_kib: 0, seed: true, port_forward: true }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,6 +390,45 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// A folder name for a show from one episode's release name, so single
+/// episodes downloaded one by one land together (the library groups episodes
+/// by folder): "[Grp] Show Name - 05 (1080p) [ABCD].mkv" -> "Show Name".
+pub fn show_folder_name(release: &str) -> String {
+    let stem = Path::new(release).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| release.to_string());
+    let t = clean_title(&stem);
+    // "Show - 05", "86 - Eighty Six - 05": before the last " - " that an episode follows.
+    // "05", "05v2", "E05", "EP05", "S01E05", "S01E05-E06" (up to 4 digits).
+    let episode_like = |w: &str| {
+        let w = w.to_ascii_lowercase();
+        let digits = |s: &str| !s.is_empty() && s.len() <= 4 && s.chars().all(|c| c.is_ascii_digit());
+        digits(w.split('v').next().unwrap_or(""))
+            || w.strip_prefix("ep").is_some_and(|r| digits(r.trim_start_matches('.')))
+            || w.strip_prefix('e').is_some_and(|r| digits(r))
+            || w.strip_prefix('s').and_then(|r| r.split_once('e')).is_some_and(|(s, e)| digits(s) && digits(e.split('-').next().unwrap_or("")))
+    };
+    let mut name = t.clone();
+    if let Some(i) = t.rfind(" - ") {
+        if t[i + 3..].split_whitespace().next().is_some_and(|w| episode_like(w)) && i > 0 {
+            name = t[..i].to_string();
+        }
+    }
+    if name == t {
+        let words: Vec<&str> = t.split_whitespace().collect();
+        if let Some(k) = words.iter().enumerate().skip(1).find(|(_, w)| episode_like(w)).map(|(k, _)| k) {
+            name = words[..k].join(" ");
+        }
+    }
+    safe_folder_name(&name)
+}
+
+/// A name Windows accepts for a folder: no \ / : * ? " < > | or control
+/// characters, no dots or spaces at the end.
+pub fn safe_folder_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control()).collect();
+    let name = name.trim().trim_end_matches(['.', ' ', '-']).trim().to_string();
+    if name.is_empty() { "Downloads".into() } else { name }
+}
+
 /// "[Group] Show Name - 03 [1080p][ABCD1234]" -> "Show Name - 03"
 fn clean_title(s: &str) -> String {
     let mut out = String::new();
@@ -489,6 +560,16 @@ mod tests {
     fn titles() {
         assert_eq!(clean_title("[SubsPlease] Frieren - 03 (1080p) [ABCD]"), "Frieren - 03");
         assert_eq!(clean_title("Show_Name.S01E02"), "Show Name S01E02");
+    }
+    #[test]
+    fn show_folders_for_single_episodes() {
+        assert_eq!(show_folder_name("[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCD1234].mkv"), "Sousou no Frieren");
+        assert_eq!(show_folder_name("[Group] 86 - Eighty Six - 05v2 [1080p].mkv"), "86 - Eighty Six");
+        assert_eq!(show_folder_name("Show.Name.S01E05.1080p.WEB-DL.mkv"), "Show Name");
+        assert_eq!(show_folder_name("[Erai-raws] Kimi no Na wa [1080p].mkv"), "Kimi no Na wa");
+        assert_eq!(show_folder_name("Show Name EP07.mp4"), "Show Name");
+        assert_eq!(show_folder_name("[Grp] Re:Zero - 03.mkv"), "ReZero");
+        assert_eq!(show_folder_name("[Grp] [1080p].mkv"), "[Grp] [1080p]");
     }
     #[test]
     fn settings_and_prefs_survive_save_and_load() {

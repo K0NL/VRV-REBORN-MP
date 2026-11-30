@@ -23,6 +23,15 @@ VRV (REBORN MP) is a small Rust app wrapped around other people's excellent work
   - **loudness levelling / night mode:** the compressor idea behind mpv's audio filters
   - **seek-bar previews:** the thumbnail idea from mpv's community scripts
 
+### rqbit, by Igor Katson: the torrent engine
+- https://github.com/ikatson/rqbit · **Apache-2.0**
+- **Code used:** yes. `librqbit` and its crates run the Downloads page: magnet links, peers, DHT, trackers, and the streams VRV plays from while a torrent downloads.
+- VRV adds Windows support for holding all of it to one network interface (a VPN's), as changed copies of two crates in [`third_party/`](third_party/) (see its README).
+
+### qBittorrent's search plugins: reference for the plugin format
+- https://github.com/qbittorrent/search-plugins · GPL-2.0+
+- **Code used:** none. VRV's Lua search plugins take the same shape (a `search(what, category)` function, results with name, link, size, seeders, leechers), so plugins written for qBittorrent can be ported to Lua. VRV ships no plugins.
+
 ### Through Veyra
 Veyra credits these in its [THIRD_PARTY_NOTICES.md](https://github.com/Likely7/Veyra-NRVideo/blob/main/THIRD_PARTY_NOTICES.md) (copied into the installer as `licenses\Veyra-THIRD_PARTY_NOTICES.md`). The ones VRV leans on most:
 - **Magpie** ([Blinue/Magpie](https://github.com/Blinue/Magpie), GPL-3.0) and **Anime4K** ([bloc97/Anime4K](https://github.com/bloc97/Anime4K), MIT): the bilateral video denoise. VRV's debanding was added to this same shader.
@@ -53,6 +62,10 @@ Veyra credits these in its [THIRD_PARTY_NOTICES.md](https://github.com/Likely7/V
 | zip | MIT |
 | sha2 | MIT or Apache-2.0 |
 | tiny-skia (build tool only) | BSD-3-Clause |
+| librqbit and its crates (rqbit) | Apache-2.0 (two patched copies in `third_party/`) |
+| tokio, reqwest, bytes, rand, anyhow, url | MIT or Apache-2.0 |
+| windows-sys | MIT or Apache-2.0 |
+| mlua, lua-src (Lua 5.4 built in) | MIT; Lua itself MIT (`licenses\Lua-MIT.txt`) |
 
 ## Show information
 - **[AniList](https://anilist.co)**: covers, banners, titles, synopses, genres, scores and the airing schedule, through its public GraphQL API.

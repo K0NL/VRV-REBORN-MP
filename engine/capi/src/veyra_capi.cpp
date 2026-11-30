@@ -433,6 +433,7 @@ int veyra_get_snapshot(veyra_engine* e, veyra_snapshot* out) {
         o.audio_video_waits = p.audioVideoWaits;
         o.vrr_sync = p.presentationVrrSync;
         o.vrr_minimum_hz = p.displayVrrMinimumHz;
+        o.display_vrr_flags = p.displayVrrFlags;
         copyUtf8(o.saved_frame_path, sizeof o.saved_frame_path, p.savedFramePath);
         *out = o;
         return VEYRA_OK;

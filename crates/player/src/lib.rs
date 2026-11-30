@@ -306,6 +306,55 @@ pub struct Snapshot {
     pub vrr_minimum_hz: f64,
     /// Where the last `save_frame` was written ("" until it has been).
     pub saved_frame_path: String,
+    /// What the driver and the monitor report for the screen the video is on.
+    pub vrr: VrrFlags,
+}
+
+/// The screen's variable refresh as reported (bridge v7). `driver_*` are
+/// NVIDIA's GetVRRInfo flags, `monitor_*` the monitor capabilities NVIDIA reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct VrrFlags {
+    pub known: bool,
+    pub driver_enabled: bool,
+    pub driver_possible: bool,
+    pub driver_requested: bool,
+    pub driver_indicator: bool,
+    pub driver_in_vrr_mode: bool,
+    pub monitor_known: bool,
+    pub monitor_supports: bool,
+    pub monitor_current_mode: bool,
+    pub gsync_module: bool,
+    pub amd: bool,
+    pub simulated: bool,
+}
+
+impl VrrFlags {
+    pub fn from_bits(b: u32) -> Self {
+        let on = |m: u32| b & m != 0;
+        Self {
+            driver_enabled: on(0x001),
+            driver_possible: on(0x002),
+            driver_requested: on(0x004),
+            driver_indicator: on(0x008),
+            driver_in_vrr_mode: on(0x010),
+            monitor_known: on(0x020),
+            monitor_supports: on(0x040),
+            monitor_current_mode: on(0x080),
+            gsync_module: on(0x100),
+            amd: on(0x200),
+            simulated: on(0x400),
+            known: on(0x800),
+        }
+    }
+
+    /// The monitor can do VRR in its current mode, but the NVIDIA driver
+    /// reports none of it (not possible, requested or active): G-SYNC is
+    /// most likely switched off for this screen in the NVIDIA Control Panel.
+    pub fn off_in_driver(&self) -> bool {
+        self.known && !self.amd && !self.simulated && self.monitor_known && self.monitor_supports
+            && self.monitor_current_mode && !self.driver_possible && !self.driver_requested
+            && !self.driver_enabled && !self.driver_in_vrr_mode
+    }
 }
 
 impl Snapshot {
@@ -361,6 +410,7 @@ impl Snapshot {
             vrr_sync: r.vrr_sync != 0,
             vrr_minimum_hz: r.vrr_minimum_hz,
             saved_frame_path: text(&r.saved_frame_path),
+            vrr: VrrFlags::from_bits(r.display_vrr_flags),
         }
     }
 }
@@ -915,7 +965,7 @@ mod v6_tests {
     #[ignore]
     fn v6_file() {
         let f = std::env::var("VRV_TEST_FILE").expect("VRV_TEST_FILE");
-        assert_eq!(super::capi_version(), 6);
+        assert_eq!(super::capi_version(), 7);
         let ch = super::chapters(&f).expect("chapters");
         for c in &ch {
             println!("chapter {:8.2}-{:8.2} {:?}", c.start_s, c.end_s, c.title);
@@ -940,5 +990,36 @@ mod v6_tests {
         assert_ne!(px, px2);
         drop(t);
         println!("memory: after close +{:.1} MB", private_mb() - before);
+    }
+}
+
+#[cfg(test)]
+mod vrr_flag_tests {
+    use super::VrrFlags;
+
+    // Bit patterns from the user's engine.log, 2026-11-29 (Veyra's vrrFlags).
+    const LG_AFTER_RECONNECT: u32 = 0x800 | 0x020 | 0x040 | 0x080; // caps say VRR, driver flags clear
+    const LG_BEFORE: u32 = LG_AFTER_RECONNECT | 0x002 | 0x010; // + possible, in VRR mode
+    const SAMSUNG_NOW: u32 = 0x800 | 0x020 | 0x002; // driver possible, caps say no VRR
+
+    #[test]
+    fn off_in_driver_only_when_the_driver_reports_nothing() {
+        assert!(VrrFlags::from_bits(LG_AFTER_RECONNECT).off_in_driver());
+        assert!(!VrrFlags::from_bits(LG_BEFORE).off_in_driver());
+        assert!(!VrrFlags::from_bits(SAMSUNG_NOW).off_in_driver());
+        assert!(!VrrFlags::from_bits(LG_AFTER_RECONNECT | 0x004).off_in_driver(), "requested");
+        assert!(!VrrFlags::from_bits(LG_AFTER_RECONNECT | 0x200).off_in_driver(), "AMD answers differently");
+        assert!(!VrrFlags::from_bits(LG_AFTER_RECONNECT | 0x400).off_in_driver(), "simulated");
+        assert!(!VrrFlags::from_bits(LG_AFTER_RECONNECT & !0x800).off_in_driver(), "unknown");
+        assert!(!VrrFlags::from_bits(0x800 | 0x020 | 0x040).off_in_driver(), "not in the current mode");
+    }
+
+    #[test]
+    fn bits_map_to_fields() {
+        let f = VrrFlags::from_bits(LG_BEFORE | 0x001 | 0x004 | 0x008 | 0x100);
+        assert!(f.known && f.driver_enabled && f.driver_possible && f.driver_requested && f.driver_indicator);
+        assert!(f.driver_in_vrr_mode && f.monitor_known && f.monitor_supports && f.monitor_current_mode && f.gsync_module);
+        assert!(!f.amd && !f.simulated);
+        assert_eq!(VrrFlags::from_bits(0), VrrFlags::default());
     }
 }

@@ -91,6 +91,22 @@ pub fn downloads_dir() -> std::path::PathBuf {
     std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default().join("Downloads")
 }
 
+/// The user's Videos folder (Windows' known folder; it can live elsewhere).
+pub fn videos_dir() -> std::path::PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None) {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            if !s.is_empty() {
+                return std::path::PathBuf::from(s);
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default().join("Videos")
+}
+
 /// The graphics card's name and whether it is NVIDIA's: the first NVIDIA
 /// adapter, else the first hardware one (DXGI; software adapters skipped).
 pub fn gpu_name() -> Option<(String, bool)> {

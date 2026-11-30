@@ -11,6 +11,18 @@ index d032aa5b..5afbedd1 100644
 +if(VRV_CAPI_DIR AND TARGET veyra_engine)
 +  add_subdirectory("${VRV_CAPI_DIR}" vrv_capi)
 +endif()
+diff --git a/include/veyra/engine/EngineController.h b/include/veyra/engine/EngineController.h
+index a0741a83..9be1d79a 100644
+--- a/include/veyra/engine/EngineController.h
++++ b/include/veyra/engine/EngineController.h
+@@ -209,6 +209,7 @@ struct PlayerSnapshot {
+     // now, 3 possible, 4 active. presentationVrrSync: the 可变刷新 switch made
+     // Automatic present like Vsync for it.
+     unsigned displayVrr=0;
++    unsigned displayVrrFlags=0;   // VRV: gfx::vrrFlags of the same state
+     double displayVrrMinimumHz=0;
+     int displayCompositionMode=-1;
+     TearingHint tearingHint=TearingHint::None;
 diff --git a/include/veyra/engine/VideoDenoiseSettings.h b/include/veyra/engine/VideoDenoiseSettings.h
 index 303c76ad..2e074a8f 100644
 --- a/include/veyra/engine/VideoDenoiseSettings.h
@@ -37,6 +49,146 @@ index 303c76ad..2e074a8f 100644
      }
  };
  }
+diff --git a/include/veyra/gfx/NvidiaVrr.h b/include/veyra/gfx/NvidiaVrr.h
+index 513d456c..53cf16f1 100644
+--- a/include/veyra/gfx/NvidiaVrr.h
++++ b/include/veyra/gfx/NvidiaVrr.h
+@@ -55,6 +55,13 @@ constexpr unsigned vrrLevel(const VrrState& s){
+     if(s.supportsVrr||s.currentlyCapable)return 2;
+     return 1;
+ }
++// VRV: the state packed as bits for the C bridge, so the interface can say why
++// VRR is or isn't confirmed (the driver's flags against the monitor's caps).
++constexpr unsigned vrrFlags(const VrrState& s){
++    return (s.enabled?1u:0u)|(s.possible?2u:0u)|(s.requested?4u:0u)|(s.indicator?8u:0u)|(s.inVrrMode?16u:0u)
++        |(s.capsKnown?32u:0u)|(s.supportsVrr?64u:0u)|(s.currentlyCapable?128u:0u)|(s.trueGsync?256u:0u)
++        |(s.amd?512u:0u)|(s.simulated?1024u:0u)|(s.known?2048u:0u);
++}
+ // AMD FreeSync of one display from ADL2_Display_FreeSync_Cap (caps) and
+ // ADL2_Display_FreeSyncState_Get (current use-case bits, 0 = off in Adrenalin).
+ // ADL reports whether FreeSync is on, not whether a flip is in VRR mode, so the
+diff --git a/include/veyra/media/NetworkInput.h b/include/veyra/media/NetworkInput.h
+index 85869512..dbbb0460 100644
+--- a/include/veyra/media/NetworkInput.h
++++ b/include/veyra/media/NetworkInput.h
+@@ -26,6 +26,17 @@ inline bool httpMediaInput(std::wstring_view path) {
+            (path.size() >= 8 && _wcsnicmp(path.data(), L"https://", 8) == 0);
+ }
+ 
++// VRV: an HTTP stream served by this PC, such as VRV's torrent stream. Its
++// bytes can still be arriving (a torrent fetches them as they are read), so a
++// slow read means "not here yet", not a dead server: readers wait longer.
++inline bool localStreamInput(std::wstring_view path) {
++    for (std::wstring_view host : {std::wstring_view(L"http://127.0.0.1:"), std::wstring_view(L"http://localhost:"),
++                                   std::wstring_view(L"http://[::1]:")}) {
++        if (path.size() >= host.size() && _wcsnicmp(path.data(), host.data(), host.size()) == 0) return true;
++    }
++    return false;
++}
++
+ // A file on a server: a UNC path (\\host\share\...) or a drive letter mapped to a
+ // network share (GetDriveType == DRIVE_REMOTE). Local extended paths (\\?\C:\...)
+ // are local. Implemented in DemuxSession.cpp.
+diff --git a/include/veyra/sink/AudioLeveler.h b/include/veyra/sink/AudioLeveler.h
+new file mode 100644
+index 00000000..6d613845
+--- /dev/null
++++ b/include/veyra/sink/AudioLeveler.h
+@@ -0,0 +1,94 @@
++#pragma once
++// VRV loudness levelling / night mode: a feed-forward compressor on the decoded
++// PCM, before the user volume. Loud passages are turned down and the whole
++// signal brought back up (makeup gain), so dialogue and explosions sit closer
++// together. Channel-linked (one gain for every channel) so the stereo/surround
++// image does not move. A soft ceiling keeps transients that get through the
++// attack below full scale instead of hard clipping.
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++
++namespace veyra::sink {
++
++enum class LevelingMode : uint8_t { Off = 0, Level = 1, Night = 2 };
++
++struct LevelerParams {
++    float thresholdDb, ratio, kneeDb, makeupDb, attackMs, releaseMs;
++};
++
++// Level: gentle, for content with a wide range at normal volume.
++// Night: strong, so quiet speech is audible without loud scenes waking anyone.
++inline LevelerParams levelerParams(LevelingMode mode)
++{
++    switch (mode) {
++    case LevelingMode::Level: return {-24.0f, 2.5f, 8.0f, 6.0f, 15.0f, 400.0f};
++    case LevelingMode::Night: return {-34.0f, 5.0f, 8.0f, 13.0f, 5.0f, 250.0f};
++    default: return {0.0f, 1.0f, 0.0f, 0.0f, 15.0f, 250.0f};
++    }
++}
++
++class AudioLeveler {
++public:
++    void reset() { levelSq_ = 0.0f; gainDb_ = 0.0f; }
++    bool idle() const { return gainDb_ == 0.0f; }
++    float gainDb() const { return gainDb_; }
++
++    // Interleaved float PCM in place. With the mode off the gain glides back
++    // to 0 dB at the release rate, so switching off is not a jump.
++    void process(float* samples, size_t frames, unsigned channels, uint32_t rate, LevelingMode mode)
++    {
++        if (!frames || !channels || !rate) return;
++        if (mode == LevelingMode::Off && idle()) return;
++        const LevelerParams p = levelerParams(mode);
++        const float fs = float(rate);
++        // 10 ms RMS detector; attack/release act on the gain in dB.
++        const float detect = std::exp(-1.0f / (0.010f * fs));
++        const float attack = std::exp(-1.0f / (p.attackMs * 0.001f * fs));
++        const float release = std::exp(-1.0f / (p.releaseMs * 0.001f * fs));
++        const float slope = 1.0f - 1.0f / p.ratio;
++        for (size_t i = 0; i < frames; ++i) {
++            float* f = samples + i * channels;
++            float peakSq = 0.0f;
++            for (unsigned c = 0; c < channels; ++c) {
++                if (!std::isfinite(f[c])) f[c] = 0.0f;
++                peakSq = std::max(peakSq, f[c] * f[c]);
++            }
++            levelSq_ = detect * levelSq_ + (1.0f - detect) * peakSq;
++            float target = 0.0f;
++            if (mode != LevelingMode::Off) {
++                const float levelDb = 10.0f * std::log10(levelSq_ + 1e-12f);
++                const float over = levelDb - p.thresholdDb;
++                float reduction = 0.0f;
++                if (over >= p.kneeDb * 0.5f) reduction = slope * over;
++                else if (over > -p.kneeDb * 0.5f) {
++                    const float x = over + p.kneeDb * 0.5f;
++                    reduction = slope * x * x / (2.0f * p.kneeDb);
++                }
++                // Makeup fades out below -50 dB so room tone and hiss are not lifted.
++                const float makeup = p.makeupDb * std::clamp((levelDb + 70.0f) / 20.0f, 0.0f, 1.0f);
++                target = makeup - reduction;
++            }
++            const float k = target < gainDb_ ? attack : release;
++            gainDb_ = k * gainDb_ + (1.0f - k) * target;
++            if (mode == LevelingMode::Off && std::abs(gainDb_) < 0.01f) gainDb_ = 0.0f;
++            const float g = std::pow(10.0f, gainDb_ * 0.05f);
++            for (unsigned c = 0; c < channels; ++c) f[c] = softCeiling(f[c] * g);
++        }
++    }
++
++private:
++    // Identity below 0.9; above it bends smoothly toward 1.0, never past it.
++    static float softCeiling(float x)
++    {
++        const float a = std::abs(x);
++        if (a <= 0.9f) return x;
++        return std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) / 0.1f), x);
++    }
++
++    float levelSq_ = 0.0f;
++    float gainDb_ = 0.0f;
++};
++
++} // namespace veyra::sink
 diff --git a/include/veyra/sink/WasapiAudioSink.h b/include/veyra/sink/WasapiAudioSink.h
 index 59e4cd2e..0747380e 100644
 --- a/include/veyra/sink/WasapiAudioSink.h
@@ -149,6 +301,72 @@ index 2c78e65d..d99b1e73 100644
 +    const float3 denoised = source.rgb + chromaStrength * (change - y) + lumaStrength * y;
 +    Output[at] = float4(debanding ? Deband(at, denoised, hdr) : denoised, source.a);
  }
+diff --git a/src/engine/EngineController.cpp b/src/engine/EngineController.cpp
+index 9c11b454..070a31d1 100644
+--- a/src/engine/EngineController.cpp
++++ b/src/engine/EngineController.cpp
+@@ -4544,7 +4544,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
+                     snapshot_.hdrAboveCeilingPercent=coverage.aboveCeilingPercent();
+                     snapshot_.hdrInRollOffPercent=coverage.inRollOffPercent();
+                     snapshot_.hdrInLiftPercent=coverage.inLiftPercent();
+-                    snapshot_.displayVrr=gfx::vrrLevel(presenter->displayVrr());snapshot_.presentationVrrSync=presenter->vrrSync();
++                    snapshot_.displayVrr=gfx::vrrLevel(presenter->displayVrr());snapshot_.displayVrrFlags=gfx::vrrFlags(presenter->displayVrr());snapshot_.presentationVrrSync=presenter->vrrSync();
+                     snapshot_.displayVrrMinimumHz=presenter->displayVrr().minimumHz;
+                     snapshot_.displayCompositionMode=presenter->displayCompositionMode();
+                     snapshot_.tearingHint=presenter->tearingHint();
+diff --git a/src/engine/Subtitles.cpp b/src/engine/Subtitles.cpp
+index 41d0fe6f..440fb41a 100644
+--- a/src/engine/Subtitles.cpp
++++ b/src/engine/Subtitles.cpp
+@@ -506,8 +506,11 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
+     if(stop.stop_requested())return tracks;
+     const auto started=std::chrono::steady_clock::now();
+     const bool http=media::httpMediaInput(path);
++    // VRV: a stream from this PC (a torrent still downloading) is read as its
++    // bytes arrive: no read timeout, no overall limit, and its format probed.
++    const bool local=http&&media::localStreamInput(path);
+     const bool gatedFile=serverGate&&!http;
+-    const std::string sourceLabel=http?"HTTP Matroska":utf8(std::filesystem::path(path).filename().wstring());
++    const std::string sourceLabel=local?"local stream":http?"HTTP Matroska":utf8(std::filesystem::path(path).filename().wstring());
+     ScanAvio serverFile;   // outlives the demuxer below (members are released in reverse order)
+     if(serverGate){
+         // Deferred: the server is not touched until playback has its buffer.
+@@ -525,7 +528,7 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
+     if(!input)return tracks;
+     using ScanClock=std::chrono::steady_clock;
+     struct ScanInterrupt { std::stop_token stop; ScanClock::time_point deadline; };
+-    ScanInterrupt interrupt{stop,http?ScanClock::now()+std::chrono::seconds(75):ScanClock::time_point::max()};
++    ScanInterrupt interrupt{stop,http&&!local?ScanClock::now()+std::chrono::seconds(75):ScanClock::time_point::max()};
+     input->interrupt_callback={[](void* opaque){
+         const auto& control=*static_cast<const ScanInterrupt*>(opaque);
+         return control.stop.stop_requested()||ScanClock::now()>=control.deadline?1:0;
+@@ -535,9 +538,9 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
+     const auto utf8Path=utf8(path);
+     AVDictionary* options=nullptr;
+     if(http){
+-        av_dict_set(&options,"rw_timeout","5000000",0);
++        if(!local)av_dict_set(&options,"rw_timeout","5000000",0);
+         av_dict_set(&options,"protocol_whitelist","http,https,tcp,tls",0);
+-        if(!format)format=av_find_input_format("matroska");
++        if(!format&&!local)format=av_find_input_format("matroska");
+     }
+     const int openResult=avformat_open_input(&input,utf8Path.c_str(),format,&options);
+     av_dict_free(&options);
+diff --git a/src/media/DemuxSession.cpp b/src/media/DemuxSession.cpp
+index 32a2c8d5..6c521047 100644
+--- a/src/media/DemuxSession.cpp
++++ b/src/media/DemuxSession.cpp
+@@ -468,7 +468,9 @@ std::shared_ptr<DemuxSession> DemuxSession::open(const OpenParams& params, std::
+     s.network_ = networkMediaInput(params.path);
+     s.irq_ = std::make_unique<Interrupt>();
+     s.irq_->owner = params.cancelled;
+-    s.reconnectBudgetMs_ = int64_t(envNumber(L"VEYRA_TEST_RECONNECT_BUDGET_MS", 60000));
++    // VRV: a stream from this PC (a torrent) can wait minutes for a piece from
++    // its peers; keep trying for 10 minutes instead of 1.
++    s.reconnectBudgetMs_ = int64_t(envNumber(L"VEYRA_TEST_RECONNECT_BUDGET_MS", localStreamInput(params.path) ? 600000 : 60000));
+     std::wstring failure;
+     if (!s.openContext(&failure, true)) {
+         if (error) *error = failure;
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
 index 01cbc8d6..00a0547d 100644
 --- a/src/pipeline/EnhanceGraph.cpp
@@ -207,103 +425,3 @@ index 824b79cb..18ba1ee3 100644
              fadePcmTail(tail.data(),frames,inputFormat_.channels,smoothedGain_);
              if(!copyPcm(dest,tail.data(),frames,smoothedGain_>1.0f)){render_->ReleaseBuffer(0,0);result=AudioFadeResult::Failed;break;}
              if(!checked(render_->ReleaseBuffer(frames,0),"Fade ReleaseBuffer")){result=AudioFadeResult::Failed;break;}
-diff --git a/include/veyra/sink/AudioLeveler.h b/include/veyra/sink/AudioLeveler.h
-new file mode 100644
-index 00000000..6d613845
---- /dev/null
-+++ b/include/veyra/sink/AudioLeveler.h
-@@ -0,0 +1,94 @@
-+#pragma once
-+// VRV loudness levelling / night mode: a feed-forward compressor on the decoded
-+// PCM, before the user volume. Loud passages are turned down and the whole
-+// signal brought back up (makeup gain), so dialogue and explosions sit closer
-+// together. Channel-linked (one gain for every channel) so the stereo/surround
-+// image does not move. A soft ceiling keeps transients that get through the
-+// attack below full scale instead of hard clipping.
-+#include <algorithm>
-+#include <cmath>
-+#include <cstddef>
-+#include <cstdint>
-+
-+namespace veyra::sink {
-+
-+enum class LevelingMode : uint8_t { Off = 0, Level = 1, Night = 2 };
-+
-+struct LevelerParams {
-+    float thresholdDb, ratio, kneeDb, makeupDb, attackMs, releaseMs;
-+};
-+
-+// Level: gentle, for content with a wide range at normal volume.
-+// Night: strong, so quiet speech is audible without loud scenes waking anyone.
-+inline LevelerParams levelerParams(LevelingMode mode)
-+{
-+    switch (mode) {
-+    case LevelingMode::Level: return {-24.0f, 2.5f, 8.0f, 6.0f, 15.0f, 400.0f};
-+    case LevelingMode::Night: return {-34.0f, 5.0f, 8.0f, 13.0f, 5.0f, 250.0f};
-+    default: return {0.0f, 1.0f, 0.0f, 0.0f, 15.0f, 250.0f};
-+    }
-+}
-+
-+class AudioLeveler {
-+public:
-+    void reset() { levelSq_ = 0.0f; gainDb_ = 0.0f; }
-+    bool idle() const { return gainDb_ == 0.0f; }
-+    float gainDb() const { return gainDb_; }
-+
-+    // Interleaved float PCM in place. With the mode off the gain glides back
-+    // to 0 dB at the release rate, so switching off is not a jump.
-+    void process(float* samples, size_t frames, unsigned channels, uint32_t rate, LevelingMode mode)
-+    {
-+        if (!frames || !channels || !rate) return;
-+        if (mode == LevelingMode::Off && idle()) return;
-+        const LevelerParams p = levelerParams(mode);
-+        const float fs = float(rate);
-+        // 10 ms RMS detector; attack/release act on the gain in dB.
-+        const float detect = std::exp(-1.0f / (0.010f * fs));
-+        const float attack = std::exp(-1.0f / (p.attackMs * 0.001f * fs));
-+        const float release = std::exp(-1.0f / (p.releaseMs * 0.001f * fs));
-+        const float slope = 1.0f - 1.0f / p.ratio;
-+        for (size_t i = 0; i < frames; ++i) {
-+            float* f = samples + i * channels;
-+            float peakSq = 0.0f;
-+            for (unsigned c = 0; c < channels; ++c) {
-+                if (!std::isfinite(f[c])) f[c] = 0.0f;
-+                peakSq = std::max(peakSq, f[c] * f[c]);
-+            }
-+            levelSq_ = detect * levelSq_ + (1.0f - detect) * peakSq;
-+            float target = 0.0f;
-+            if (mode != LevelingMode::Off) {
-+                const float levelDb = 10.0f * std::log10(levelSq_ + 1e-12f);
-+                const float over = levelDb - p.thresholdDb;
-+                float reduction = 0.0f;
-+                if (over >= p.kneeDb * 0.5f) reduction = slope * over;
-+                else if (over > -p.kneeDb * 0.5f) {
-+                    const float x = over + p.kneeDb * 0.5f;
-+                    reduction = slope * x * x / (2.0f * p.kneeDb);
-+                }
-+                // Makeup fades out below -50 dB so room tone and hiss are not lifted.
-+                const float makeup = p.makeupDb * std::clamp((levelDb + 70.0f) / 20.0f, 0.0f, 1.0f);
-+                target = makeup - reduction;
-+            }
-+            const float k = target < gainDb_ ? attack : release;
-+            gainDb_ = k * gainDb_ + (1.0f - k) * target;
-+            if (mode == LevelingMode::Off && std::abs(gainDb_) < 0.01f) gainDb_ = 0.0f;
-+            const float g = std::pow(10.0f, gainDb_ * 0.05f);
-+            for (unsigned c = 0; c < channels; ++c) f[c] = softCeiling(f[c] * g);
-+        }
-+    }
-+
-+private:
-+    // Identity below 0.9; above it bends smoothly toward 1.0, never past it.
-+    static float softCeiling(float x)
-+    {
-+        const float a = std::abs(x);
-+        if (a <= 0.9f) return x;
-+        return std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) / 0.1f), x);
-+    }
-+
-+    float levelSq_ = 0.0f;
-+    float gainDb_ = 0.0f;
-+};
-+
-+} // namespace veyra::sink

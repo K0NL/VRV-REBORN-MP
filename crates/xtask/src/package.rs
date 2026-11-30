@@ -118,6 +118,19 @@ pub fn run(args: &Args) -> Result {
         copy(&dlss, &lic.join("NVIDIA-DLSS-LICENSE.txt"))?;
     }
     copy(&app.join("LICENSE"), &lic.join("VRV-GPL-3.0.txt")).ok();
+    // Torrents (rqbit, Apache-2.0, with VRV's changes) and search plugins (Lua, mlua: MIT).
+    for (src, name) in [
+        (r"third_party\librqbit\LICENSE", "rqbit-Apache-2.0.txt"),
+        (r"third_party\README.md", "rqbit-VRV-changes.md"),
+        (r"third_party\licenses\Lua-MIT.txt", "Lua-MIT.txt"),
+        (r"third_party\licenses\mlua-MIT.txt", "mlua-MIT.txt"),
+        (r"third_party\licenses\lua-src-MIT.txt", "lua-src-MIT.txt"),
+    ] {
+        let f = app.join(src);
+        if f.is_file() {
+            copy(&f, &lic.join(name))?;
+        }
+    }
     if app.join("SETUP.txt").is_file() {
         copy(&app.join("SETUP.txt"), &stage.join("SETUP.txt"))?;
     }

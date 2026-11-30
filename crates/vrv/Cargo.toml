@@ -32,6 +32,11 @@ serde_json = "1"
 rfd = "0.15"
 ureq = "2"
 nvsetup = { path = "../nvsetup" }
+torrent = { path = "../torrent" }
+search = { path = "../search" }
+anyhow = "1"
+# Read-only NVAPI display list (src/nvdisplays.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

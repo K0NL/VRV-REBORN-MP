@@ -8,13 +8,16 @@ mod app;
 mod art;
 mod chapters;
 mod display;
+mod finder;
 mod library;
 mod meta;
+mod nvdisplays;
 mod nvidia;
 mod presets;
 mod preview;
 mod status;
 mod subs;
+mod torrents;
 mod video;
 
 slint::include_modules!();

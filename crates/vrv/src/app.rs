@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -17,6 +19,7 @@ use crate::art::{self, ArtCache, Kind};
 use crate::library::{self, Store};
 use crate::meta::{self, MetaEvent, MetaStore};
 use crate::presets::{self, PRESETS};
+use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
     AudioOut, ChainNode, ChainRow, ChipItem, ContinueCard, Enh, EpRow, EpisodesHead, Feature, KV, MainWindow, MatchResult, MetaInfo,
@@ -219,6 +222,7 @@ enum Page {
     Home,
     Library,
     Show(String),
+    Downloads,
     Settings,
 }
 
@@ -299,6 +303,13 @@ pub struct App {
     vrr_checking: bool,
     vrr_busy: bool,
     vrr_message: Option<(String, i32)>,
+    /// Since when VRV has presented for G-SYNC while the driver reports it off
+    /// for the screen (the warning waits a few seconds: see `vrr_off_in_driver`).
+    vrr_off_since: Option<Instant>,
+    /// With G-SYNC off in the driver for the video's screen: every screen's
+    /// G-SYNC state and name, for the monitor it was read for.
+    vrr_where: Option<(isize, Vec<crate::nvdisplays::NvScreen>)>,
+    vrr_where_busy: bool,
     // audio outputs, refreshed when the Audio & subs tab is drawn
     audio_devices: Vec<player::AudioDevice>,
     audio_seen: Option<String>,
@@ -316,6 +327,21 @@ pub struct App {
     shot_waiting: Option<String>,
     // the monitor the window is on: (monitor handle, width, height, HDR on)
     screen: Option<crate::display::Screen>,
+    /// Torrents: the engine, the Downloads page, which files are torrent files.
+    torrents: torrents::Torrents,
+    /// A link to add once the torrent engine runs.
+    torrent_pending: Option<String>,
+    /// A file clicked while torrents were starting: played once they run.
+    torrent_play_pending: Option<String>,
+    /// Cancels the opening episode's "get its start from the torrent" step.
+    torrent_prepare: Option<Arc<AtomicBool>>,
+    /// One engine start or stop at a time (they share rqbit's saved state).
+    torrent_lock: Arc<Mutex<()>>,
+    torrent_ticks: u32,
+    /// Which files the torrents hold, last time the library was drawn.
+    torrent_files_seen: Vec<(String, bool)>,
+    /// Search plugins (Lua files in <data dir>\plugins) and the last search.
+    finder: crate::finder::Finder,
 }
 
 /// Starts the app and runs until the window closes.
@@ -413,6 +439,9 @@ pub fn run() {
             vrr_profile: None,
             vrr_checking: false,
             vrr_busy: false,
+            vrr_off_since: None,
+            vrr_where: None,
+            vrr_where_busy: false,
             vrr_message: None,
             audio_devices: Vec::new(),
             audio_seen: None,
@@ -427,6 +456,14 @@ pub fn run() {
             rate: 1.0,
             shot_waiting: None,
             screen: None,
+            torrents: Default::default(),
+            torrent_pending: None,
+            torrent_play_pending: None,
+            torrent_prepare: None,
+            torrent_lock: Arc::new(Mutex::new(())),
+            torrent_ticks: 0,
+            torrent_files_seen: Vec::new(),
+            finder: Default::default(),
         });
     });
     ui.show().expect("show window");
@@ -482,6 +519,7 @@ fn wire(ui: &MainWindow) {
         with_app(move |a| {
             a.navigate(match p.as_str() {
                 "library" => Page::Library,
+                "downloads" => Page::Downloads,
                 "settings" => Page::Settings,
                 _ => Page::Home,
             })
@@ -510,6 +548,100 @@ fn wire(ui: &MainWindow) {
         if let Some(f) = rfd::FileDialog::new().add_filter("Video", &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts"]).pick_file() {
             with_app(move |a| a.play(&f.to_string_lossy()));
         }
+    });
+    // Downloads (torrents)
+    ui.on_dl_add(|l| with_app(move |a| a.dl_add(l.to_string())));
+    ui.on_dl_open_file(|| {
+        if let Some(f) = rfd::FileDialog::new().set_title("Open a .torrent file").add_filter("Torrent", &["torrent"]).pick_file() {
+            with_app(move |a| a.dl_add(f.to_string_lossy().into_owned()));
+        }
+    });
+    ui.on_dl_cancel(|| with_app(|a| a.dl_cancel()));
+    ui.on_dl_pick_toggle(|i| with_app(move |a| a.dl_pick_toggle(i)));
+    ui.on_dl_pick_all(|on| with_app(move |a| a.dl_pick_all(on)));
+    ui.on_dl_pick_confirm(|play| with_app(move |a| a.dl_pick_confirm(play)));
+    ui.on_dl_clear_finished(|| {
+        with_app(|a| {
+            let done: Vec<i32> = a.torrents.statuses.iter().filter(|t| t.finished()).map(|t| t.id.0 as i32).collect();
+            for id in done {
+                a.dl_remove(id, false);
+            }
+        })
+    });
+    ui.on_dl_pick_folder(|| {
+        if let Some(folder) = rfd::FileDialog::new().set_title("Where should this torrent go?").pick_folder() {
+            with_app(move |a| {
+                if let Some(p) = &mut a.torrents.pick {
+                    p.folder = Some(folder);
+                }
+                a.render_downloads();
+            });
+        }
+    });
+    ui.on_dl_pick_cancel(|| {
+        with_app(|a| {
+            a.torrents.pick = None;
+            a.render_downloads();
+        })
+    });
+    ui.on_dl_pause(|id| with_app(move |a| a.dl_pause(id, true)));
+    ui.on_dl_resume(|id| with_app(move |a| a.dl_pause(id, false)));
+    ui.on_dl_remove(|id, delete| with_app(move |a| a.dl_remove(id, delete)));
+    ui.on_dl_expand(|id| {
+        with_app(move |a| {
+            let id = id as usize;
+            if !a.torrents.open.remove(&id) {
+                a.torrents.open.insert(id);
+            }
+            a.render_downloads();
+        })
+    });
+    ui.on_dl_want(|id, i| with_app(move |a| a.dl_want(id, i)));
+    ui.on_dl_net(|i| with_app(move |a| a.dl_net(i)));
+    ui.on_dl_retry(|| with_app(|a| a.torrent_start()));
+    ui.on_dl_open_folder(|| with_app(|a| a.dl_open_folder()));
+    ui.on_dl_change_folder(|| {
+        if let Some(folder) = rfd::FileDialog::new().set_title("Where should torrents download?").pick_folder() {
+            with_app(move |a| a.dl_set_folder(folder));
+        }
+    });
+    ui.on_dl_up_limit(|i| with_app(move |a| a.dl_set_limit(true, i)));
+    ui.on_dl_down_limit(|i| with_app(move |a| a.dl_set_limit(false, i)));
+    ui.on_dl_seed(|on| with_app(move |a| a.dl_set_seed(on)));
+    ui.on_dl_forward(|on| {
+        with_app(move |a| {
+            a.store.torrents.port_forward = on;
+            a.store.save();
+            if !on {
+                a.torrents.forwarded = None;
+            }
+            // Listening moves to (or off) the forwarded port: restart.
+            if matches!(a.torrents.net, Net::Running(Some(_))) {
+                a.torrent_stop(Net::Off);
+                a.torrent_start();
+            }
+            a.render_downloads();
+        })
+    });
+    ui.on_dl_find(|q| with_app(move |a| a.dl_find(q.to_string())));
+    ui.on_dl_plugin(|i| {
+        with_app(move |a| {
+            a.finder.choose_plugin(i);
+            a.render_downloads();
+        })
+    });
+    ui.on_dl_category(|i| {
+        with_app(move |a| {
+            a.finder.choose_category(i);
+            a.render_downloads();
+        })
+    });
+    ui.on_dl_get(|l| with_app(move |a| a.dl_add(l.to_string())));
+    ui.on_dl_page(|p| crate::display::open_url(&p));
+    ui.on_dl_plugins_folder(|| {
+        let dir = crate::finder::plugins_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        crate::display::open_url(&dir.to_string_lossy());
     });
     ui.on_set_watched(|f, w| {
         with_app(move |a| {
@@ -797,6 +929,10 @@ impl App {
                             ui.invoke_focus_keys();
                         }
                         a.render_library();
+                        // Torrents saved from last time carry on.
+                        if torrents::has_saved_torrents() {
+                            a.torrent_start();
+                        }
                         a.test_hook();
                     });
                     Timer::single_shot(Duration::from_millis(700), || with_app(|a| {
@@ -812,6 +948,22 @@ impl App {
     /// For screenshots of each screen: VRV_TEST_PAGE = library | settings |
     /// show (first show) | show-details | match | play:<file> | drawer:<tab>:<file>.
     fn test_hook(&mut self) {
+        // VRV_TEST_TORRENT=<magnet, link or .torrent file>: adds it from the
+        // Downloads page; VRV_TEST_TORRENT_PEER=<ip:port> gives it a peer to
+        // start with (a local seeder) and VRV_TEST_TORRENT_PLAY=1 picks
+        // "Download and play" (see dl_resolved).
+        if let Ok(t) = std::env::var("VRV_TEST_TORRENT") {
+            self.navigate(Page::Downloads);
+            self.dl_add(t);
+        }
+        // VRV_TEST_SEARCH=<text>: searches with the first plugin.
+        if let Ok(q) = std::env::var("VRV_TEST_SEARCH") {
+            self.navigate(Page::Downloads);
+            if let Some(ui) = self.ui() {
+                ui.set_dl_query(ss(&q));
+            }
+            self.dl_find(q);
+        }
         let Ok(v) = std::env::var("VRV_TEST_PAGE") else { return };
         // VRV_TEST_NVIDIA=setup: Settings → Set up NVIDIA features, 3 s in.
         if std::env::var("VRV_TEST_NVIDIA").as_deref() == Ok("setup") {
@@ -821,6 +973,7 @@ impl App {
         match v.as_str() {
             "library" => self.navigate(Page::Library),
             "settings" => self.navigate(Page::Settings),
+            "downloads" => self.navigate(Page::Downloads),
             "show" => self.navigate(Page::Show(first)),
             // show:<part of a title>: that show's page.
             s if s.starts_with("show:") => {
@@ -944,6 +1097,10 @@ impl App {
         self.store.ui.volume = self.volume;
         self.store.ui.muted = self.muted;
         self.stop_playback(false);
+        if let Some(e) = self.torrents.engine.take() {
+            let _guard = self.torrent_lock.lock();
+            e.shutdown();
+        }
         self.store.save();
         self.meta.save();
     }
@@ -991,6 +1148,7 @@ impl App {
                 Page::Home => "home",
                 Page::Library => "library",
                 Page::Show(_) => "show",
+                Page::Downloads => "downloads",
                 Page::Settings => "settings",
             }));
             ui.set_show_scroll(0.0);
@@ -998,12 +1156,23 @@ impl App {
             ui.set_show_desc_open(false);
         }
         self.render_library();
+        if self.page == Page::Downloads {
+            self.torrents.adapters = torrent::net::choices();
+            self.finder.reload();
+            self.render_downloads();
+        }
     }
 
     /// Re-reads the library folders, queues AniList lookups for new shows
     /// and redraws everything that lists shows or episodes.
     fn refresh_library(&mut self) {
         let mut view = self.store.view();
+        // Files of a torrent you didn't choose exist on disk too, empty.
+        for s in &mut view.shows {
+            s.episodes.retain(|e| !self.torrents.hidden(&e.file));
+        }
+        view.shows.retain(|s| !s.episodes.is_empty());
+        view.continue_watching.retain(|c| !self.torrents.hidden(&c.file));
         for show in &mut view.shows {
             let titles: Vec<&str> = show.episodes.iter().map(|e| e.title.as_str()).collect();
             show.search = meta::search_name(&show.title, &titles);
@@ -1507,17 +1676,9 @@ impl App {
         self.upnext_dismissed = false;
         ui.set_chapter_marks(model(Vec::new()));
         ui.set_skip_label(ss(""));
-        let f = file.to_string();
-        std::thread::spawn(move || {
-            let found = player::chapters(&f).unwrap_or_default();
-            let _ = slint::invoke_from_event_loop(move || {
-                with_app(move |a| {
-                    if a.file.as_deref() == Some(f.as_str()) {
-                        a.chapters_raw = Some(found);
-                    }
-                })
-            });
-        });
+        if self.torrents.streaming(file).is_none() {
+            self.load_chapters(file, file);
+        }
         self.tracks = Tracks::default();
         self.sub_offset = 0;
         self.sub2_auto = self.store.subtitles.second;
@@ -1559,16 +1720,60 @@ impl App {
         // Place the video before opening: Veyra sizes its swap chain from it.
         self.file = Some(file.to_string());
         self.place_video();
-        let Some(engine) = &self.engine else {
+        if self.engine.is_none() {
             self.file = None;
             self.place_video();
             self.toast("Video engine is not running");
             return;
-        };
+        }
+        let _ = video_hwnd;
+        // A torrent file still downloading plays from the torrent's stream.
+        if let Some(f) = self.torrents.streaming(file) {
+            match self.torrents.engine.clone() {
+                Some(te) => self.open_torrent(file, f, te),
+                None => {
+                    self.file = None;
+                    self.place_video();
+                    self.toast("This episode is still downloading, and torrents aren’t running: see Downloads");
+                }
+            }
+            return;
+        }
+        // Torrents are starting: which files they hold isn't known yet.
+        if self.torrents.engine.is_none() && matches!(self.torrents.net, Net::Starting(_)) && self.in_download_dir(file) {
+            self.torrent_play_pending = Some(file.to_string());
+            if let Some(ui) = self.ui() {
+                ui.set_video_hint(ss("Starting torrents…"));
+            }
+            return;
+        }
+        self.open_source(file, file);
+    }
+
+    /// Reads the chapters of `source` (the file, or a torrent file's stream)
+    /// in the background, for `file`.
+    fn load_chapters(&self, file: &str, source: &str) {
+        let (f, src) = (file.to_string(), source.to_string());
+        std::thread::spawn(move || {
+            let found = player::chapters(&src).unwrap_or_default();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if a.file.as_deref() == Some(f.as_str()) {
+                        a.chapters_raw = Some(found);
+                    }
+                })
+            });
+        });
+    }
+
+    /// Opens `source` in the engine for `file`: the file itself, or the local
+    /// stream of a torrent file that is still downloading.
+    fn open_source(&mut self, file: &str, source: &str) {
+        let (Some(engine), Some(video_hwnd)) = (&self.engine, self.video.as_ref().map(|v| v.hwnd)) else { return };
         if let Some(s) = self.store.settings_for(file) {
             let _ = engine.set_settings(&s);
         }
-        match engine.open(video_hwnd.0, file) {
+        match engine.open(video_hwnd.0, source) {
             Ok(()) => {
                 self.last_tracks.clear();
                 self.resume = self.store.resume_at(file);
@@ -1590,6 +1795,8 @@ impl App {
                                 if a.file.as_deref() != Some(f.as_str()) {
                                     return;
                                 }
+                                // A torrent's subtitle file that isn't complete would load half.
+                                let found: Vec<PathBuf> = found.into_iter().filter(|p| a.torrents.file(&p.to_string_lossy()).is_none_or(|t| t.complete)).collect();
                                 if let Some(e) = &a.engine {
                                     let n = found.iter().filter(|p| e.add_subtitle_file(&p.to_string_lossy()).is_ok()).count();
                                     if n > 0 {
@@ -1621,6 +1828,10 @@ impl App {
     }
 
     fn stop_playback(&mut self, notify: bool) {
+        if let Some(c) = self.torrent_prepare.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.torrent_play_pending = None;
         self.sub_timer.stop();
         self.preview.reset();
         if let (Some(e), Some(f)) = (&self.engine, self.file.take()) {
@@ -1668,6 +1879,16 @@ impl App {
     fn tick(&mut self) {
         self.remember_placement();
         self.preview.idle();
+        self.torrent_ticks = self.torrent_ticks.wrapping_add(1);
+        if self.torrent_ticks % 2 == 0 {
+            self.torrent_poll();
+        }
+        if self.torrent_ticks % 4 == 0 {
+            self.torrent_health();
+        }
+        if self.torrent_ticks % 90 == 0 {
+            self.torrent_renew_port();
+        }
         let (Some(e), Some(file)) = (&self.engine, self.file.clone()) else { return };
         let Ok(s) = e.snapshot() else { return };
         // Resume once the file is open and its duration known.
@@ -1854,6 +2075,7 @@ impl App {
         let gsync = match s.display_vrr {
             4 if on || s.vrr_sync => kv("G-SYNC", "active".into(), 1),
             4 => kv("G-SYNC", "on in driver".into(), 0),
+            3 if self.vrr_off_in_driver() => kv("G-SYNC", "off in NVIDIA driver".into(), 3),
             3 if on => kv("G-SYNC", "waiting for driver".into(), 0),
             3 => kv("G-SYNC", "available".into(), 0),
             2 => kv("G-SYNC", "off for this screen".into(), 3),
@@ -1945,8 +2167,35 @@ impl App {
         if s.transport == Transport::Ended && !self.upnext_shown && !self.upnext_dismissed {
             self.show_upnext();
         }
+        let off = s.running && s.vrr_sync && s.display_vrr == 3 && s.vrr.off_in_driver();
+        self.vrr_off_since = if off { self.vrr_off_since.or(Some(Instant::now())) } else { None };
+        // Which screens do have G-SYNC on, to name them (read once per screen).
+        match (off, self.screen.as_ref().map(|sc| sc.monitor)) {
+            (true, Some(mon)) if self.vrr_where.as_ref().is_none_or(|(m, _)| *m != mon) && !self.vrr_where_busy => {
+                self.vrr_where_busy = true;
+                std::thread::spawn(move || {
+                    let found = crate::nvdisplays::screens(mon).unwrap_or_default();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_app(move |a| {
+                            a.vrr_where_busy = false;
+                            a.vrr_where = Some((mon, found));
+                        })
+                    });
+                });
+            }
+            (false, _) => self.vrr_where = None,
+            _ => {}
+        }
         self.stats = Some(s);
         self.paint_chain();
+    }
+
+    /// VRV presents for G-SYNC, the screen can do it, but for several seconds
+    /// the NVIDIA driver has reported it neither possible nor requested nor
+    /// active. Right after the switch goes on the driver may not have
+    /// answered yet, hence the wait.
+    fn vrr_off_in_driver(&self) -> bool {
+        self.vrr_off_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(6))
     }
 
     /// The fps line, its fill and reference lines at 60/120/144 fps.
@@ -2647,6 +2896,38 @@ fn vrr_backup_path() -> PathBuf {
     library::data_dir().join("driver-profiles").join("vrr.json")
 }
 
+/// The Motion tab's line about G-SYNC on the video's screen; tone 0 plain,
+/// 1 good, 2 faint, 3 warning. `level` is Veyra's (0 unknown .. 4 active);
+/// `off_in_driver`: see `App::vrr_off_in_driver`; `screens`: every screen's
+/// G-SYNC state from the driver (crate::nvdisplays), once read.
+fn vrr_screen_line(level: u32, off_in_driver: bool, on: bool, vrr_sync: bool, hz: &str, screens: &[crate::nvdisplays::NvScreen]) -> (String, i32) {
+    match level {
+        4 if on || vrr_sync => (format!("G-SYNC active{hz}"), 1),
+        4 => (format!("G-SYNC is on in the driver; switch it on above to pace frames with it{hz}"), 0),
+        // Seen on 2026-11-29 after the monitors were reconnected: the screen
+        // still reports VRR in its mode, but the driver had G-SYNC on for
+        // another screen (its per-screen setting).
+        3 if off_in_driver => {
+            let this = screens.iter().find(|s| s.here).map(|s| s.name.clone());
+            let elsewhere: Vec<&str> = screens.iter().filter(|s| s.possible && !s.here).map(|s| s.name.as_str()).collect();
+            let name = this.as_deref().unwrap_or("this screen");
+            let instead = match elsewhere.as_slice() {
+                [] => String::new(),
+                [one] => format!(" It’s on for {one} instead."),
+                many => format!(" It’s on for {} instead.", many.join(" and ")),
+            };
+            let subject = this.as_deref().unwrap_or("This screen");
+            let steps = format!("In the NVIDIA Control Panel: Display → Set up G-SYNC, select {name}, tick “Enable settings for the selected display model”, Apply, then reopen the video");
+            (format!("{subject} supports G-SYNC, but the NVIDIA driver has it switched off for this screen.{instead} {steps}{hz}"), 3)
+        }
+        3 if on => (format!("G-SYNC requested, waiting for the driver to confirm{hz}"), 0),
+        3 => (format!("G-SYNC available{hz}"), 0),
+        2 => (format!("Supports G-SYNC, but it isn’t available in its current mode: turn G-SYNC on for this screen in the NVIDIA Control Panel{hz}"), 3),
+        1 => (format!("No G-SYNC / VRR on this screen{hz}"), 2),
+        _ => (format!("Unknown: the NVIDIA driver didn’t answer{hz}"), 2),
+    }
+}
+
 fn vrr_error_text(p: &player::VrrProfile) -> String {
     use player::VrrProfileError as E;
     if p.driver_status == -175 {
@@ -2670,16 +2951,8 @@ impl App {
             return ("Checked while a video plays".into(), 2);
         };
         let hz = if s.display_refresh_hz > 0.0 { format!(" · {} Hz", s.display_refresh_hz.round()) } else { String::new() };
-        let on = self.store.playback.variable_refresh;
-        match s.display_vrr {
-            4 if on || s.vrr_sync => (format!("G-SYNC active{hz}"), 1),
-            4 => (format!("G-SYNC is on in the driver; switch it on above to pace frames with it{hz}"), 0),
-            3 if on => (format!("G-SYNC requested, waiting for the driver to confirm{hz}"), 0),
-            3 => (format!("G-SYNC available{hz}"), 0),
-            2 => (format!("Supports G-SYNC, but it isn’t available in its current mode: turn G-SYNC on for this screen in the NVIDIA Control Panel{hz}"), 3),
-            1 => (format!("No G-SYNC / VRR on this screen{hz}"), 2),
-            _ => (format!("Unknown: the NVIDIA driver didn’t answer{hz}"), 2),
-        }
+        let screens = self.vrr_where.as_ref().map(|(_, v)| v.as_slice()).unwrap_or(&[]);
+        vrr_screen_line(s.display_vrr, self.vrr_off_in_driver(), self.store.playback.variable_refresh, s.vrr_sync, &hz, screens)
     }
 
     fn render_vrr(&mut self, ui: &MainWindow) {
@@ -3092,7 +3365,7 @@ impl App {
         let (Some(owner), Some(file), Some(ui)) = (self.hwnd, self.file.clone(), self.ui()) else {
             return self.preview.hide();
         };
-        if t < 0.0 || !self.player_visible || self.failed {
+        if t < 0.0 || !self.player_visible || self.failed || self.torrents.streaming(&file).is_some() {
             return self.preview.hide();
         }
         let s = ui.window().scale_factor();
@@ -3178,5 +3451,561 @@ mod lang_tests {
         assert_eq!(super::second_candidate(&eng_only, Some(1), "Japanese"), Some(2));
         assert_eq!(super::second_candidate(&subs[..2], Some(1), "Japanese"), Some(0));
         assert_eq!(super::second_candidate(&subs[..1], Some(0), ""), None);
+    }
+}
+
+// ---------------------------------------------------------------- torrents
+
+impl App {
+    /// `file` is in the torrent download folder.
+    fn in_download_dir(&self, file: &str) -> bool {
+        let dir = torrents::download_dir(&self.store.torrents).to_string_lossy().to_lowercase();
+        file.to_lowercase().starts_with(&dir)
+    }
+
+    /// Starts the torrent engine on a worker thread, held to the chosen network.
+    fn torrent_start(&mut self) {
+        if matches!(self.torrents.net, Net::Starting(_) | Net::Running(_)) {
+            return;
+        }
+        let interface = match torrents::choose_interface(&self.store.torrents) {
+            Ok(i) => i,
+            Err(net) => {
+                self.torrents.net = net;
+                self.torrent_pending = None;
+                self.render_downloads();
+                return;
+            }
+        };
+        // A VPN taken because nothing was chosen yet becomes the choice.
+        if self.store.torrents.interface.is_empty() {
+            if let Some(n) = &interface {
+                self.store.torrents.interface = n.clone();
+                self.store.save();
+                self.toast(&format!("Torrents will use only {n}"));
+            }
+        }
+        self.torrents.net = Net::Starting(interface.clone());
+        self.render_downloads();
+        let prefs = self.store.torrents.clone();
+        let lock = self.torrent_lock.clone();
+        std::thread::spawn(move || {
+            // The VPN's forwarded port first: torrents listen on it.
+            let forwarded = match (&interface, prefs.port_forward) {
+                (Some(n), true) => torrents::forward_port(n),
+                _ => None,
+            };
+            let port = forwarded.as_ref().and_then(|f| f.as_ref().ok().copied());
+            let cfg = torrents::config(&prefs, interface.clone(), port);
+            let r = {
+                let _guard = lock.lock();
+                torrent::Engine::start(&cfg).map(Arc::new).map_err(|e| format!("{e:#}"))
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    a.torrents.forwarded = forwarded;
+                    a.torrent_started(r, interface)
+                })
+            });
+        });
+    }
+
+    /// Keeps the forwarded port (Proton's mapping lasts 60 s). If the VPN
+    /// gives another port, torrents restart on it.
+    fn torrent_renew_port(&mut self) {
+        let (Net::Running(Some(n)), Some(Ok(port))) = (self.torrents.net.clone(), self.torrents.forwarded.clone()) else { return };
+        std::thread::spawn(move || {
+            let r = torrents::forward_port(&n);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    match r {
+                        Some(Ok(p)) if p != port => {
+                            a.toast(&format!("The VPN forwards port {p} now: torrents restart on it"));
+                            a.torrent_stop(Net::Off);
+                            a.torrent_start();
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(e)) => a.torrents.forwarded = Some(Err(e)),
+                        None => {}
+                    }
+                })
+            });
+        });
+    }
+
+    fn torrent_started(&mut self, r: Result<Arc<torrent::Engine>, String>, interface: Option<String>) {
+        // Stopped or switched to another network meanwhile: this start is stale.
+        if self.torrents.net != Net::Starting(interface.clone()) {
+            if let Ok(e) = r {
+                let lock = self.torrent_lock.clone();
+                std::thread::spawn(move || {
+                    let _guard = lock.lock();
+                    e.shutdown();
+                });
+            }
+            return;
+        }
+        match r {
+            Ok(e) => {
+                self.torrents.engine = Some(e);
+                self.torrents.net = Net::Running(interface);
+                self.torrent_poll();
+                if let Some(link) = self.torrent_pending.take() {
+                    self.dl_add(link);
+                }
+                if let Some(f) = self.torrent_play_pending.take() {
+                    if self.file.as_deref() == Some(f.as_str()) {
+                        self.start_playback(&f);
+                    }
+                }
+            }
+            Err(e) => {
+                self.torrents.net = Net::Failed(e);
+                self.torrent_pending = None;
+            }
+        }
+        self.render_downloads();
+    }
+
+    /// Stops the engine on a worker thread (rqbit pauses every torrent and
+    /// saves first). The file map stays: the library keeps hiding files you
+    /// didn't choose, and their episodes say torrents aren't running.
+    fn torrent_stop(&mut self, net: Net) {
+        if let Some(e) = self.torrents.engine.take() {
+            let lock = self.torrent_lock.clone();
+            std::thread::spawn(move || {
+                let _guard = lock.lock();
+                e.shutdown();
+            });
+        }
+        self.torrents.net = net;
+        self.render_downloads();
+    }
+
+    /// New statuses from the engine. Redraws the page, and the library when
+    /// the torrents' files changed.
+    fn torrent_poll(&mut self) {
+        let Some(e) = self.torrents.engine.clone() else { return };
+        self.torrents.update(e.torrents());
+        let mut seen: Vec<(String, bool)> = self
+            .torrents
+            .statuses
+            .iter()
+            .flat_map(|t| t.files.iter().map(|f| (t.folder.join(&f.path).to_string_lossy().into_owned(), f.wanted)))
+            .collect();
+        seen.sort();
+        if seen != self.torrent_files_seen {
+            self.torrent_files_seen = seen;
+            self.refresh_library();
+        }
+        // An episode opening from a torrent: how its start is coming along.
+        if self.torrent_prepare.is_some() {
+            if let (Some(f), Some(ui)) = (self.file.clone(), self.ui()) {
+                if let Some(t) = self.torrents.file(&f).and_then(|r| self.torrents.statuses.iter().find(|t| t.id == r.id)) {
+                    ui.set_video_hint(ss(format!(
+                        "Getting the start of the episode from the torrent… {} peer{} · {}",
+                        t.peers,
+                        if t.peers == 1 { "" } else { "s" },
+                        torrents::speed(t.down_bps)
+                    )));
+                }
+            }
+        }
+        self.render_downloads();
+    }
+
+    /// Torrents pause when their network disconnects and carry on when it's back.
+    fn torrent_health(&mut self) {
+        let up = |n: &str| torrent::net::find(n).is_some_and(|a| a.usable());
+        match self.torrents.net.clone() {
+            Net::Running(Some(n)) if !up(&n) => {
+                self.torrent_stop(Net::Waiting(n.clone()));
+                self.toast(&format!("{n} disconnected: torrents paused"));
+            }
+            Net::Waiting(n) if up(&n) => {
+                self.torrents.net = Net::Off;
+                self.torrent_start();
+                self.toast(&format!("{n} is back: torrents carry on"));
+            }
+            Net::NeedsChoice if self.store.torrents.interface.is_empty() && torrent::net::choices().iter().any(|a| a.vpn) => {
+                self.torrents.net = Net::Off;
+                self.torrent_start();
+            }
+            _ => {}
+        }
+        if self.page == Page::Downloads {
+            self.torrents.adapters = torrent::net::choices();
+        }
+    }
+
+    fn render_downloads(&mut self) {
+        if self.page != Page::Downloads {
+            return;
+        }
+        let Some(ui) = self.ui() else { return };
+        let view = self.torrents.view(&self.store.torrents);
+        ui.set_dl_view(view);
+        ui.set_dl_rows(model(self.torrents.rows()));
+        ui.set_dl_any_done(self.torrents.statuses.iter().any(|t| t.finished()));
+        ui.set_dl_pick(self.torrents.pick_view(&self.store.torrents));
+        ui.set_dl_search(self.finder.view());
+    }
+
+    /// Searches with the chosen plugin on a worker thread. Its web requests go
+    /// over the torrents' network (the VPN), like the torrents it finds.
+    fn dl_find(&mut self, query: String) {
+        let query = query.trim().to_string();
+        if query.is_empty() || self.finder.busy {
+            return;
+        }
+        let Some(plugin) = self.finder.plugin().cloned() else { return };
+        let interface = match torrents::choose_interface(&self.store.torrents) {
+            Ok(i) => i,
+            Err(Net::Waiting(n)) => {
+                self.finder.set_status(format!("{n} isn't connected, so VRV won't search: searches use the torrents' network."), true);
+                return self.render_downloads();
+            }
+            Err(_) => {
+                self.finder.set_status("Choose the network torrents may use first (above): searches use it too.".into(), true);
+                return self.render_downloads();
+            }
+        };
+        let category = self.finder.category();
+        self.finder.busy = true;
+        self.finder.set_status(format!("Searching {}…", plugin.name), false);
+        self.render_downloads();
+        std::thread::spawn(move || {
+            let r = crate::finder::run(&plugin, &query, &category, interface.as_deref());
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    a.finder.done(r);
+                    a.render_downloads();
+                })
+            });
+        });
+    }
+
+    /// Reads a magnet link's, link's or .torrent file's details (a magnet's
+    /// come from peers), then lets you choose the files.
+    fn dl_add(&mut self, link: String) {
+        let link = link.trim().trim_matches('"').to_string();
+        if link.is_empty() || self.torrents.resolving.is_some() {
+            return;
+        }
+        let Some(engine) = self.torrents.engine.clone() else {
+            // Start first; the link is added once the engine runs.
+            self.torrent_pending = Some(link);
+            self.torrent_start();
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.torrents.resolving = Some(cancel.clone());
+        self.torrents.pick = None;
+        self.torrents.status = Some(("Getting the torrent’s details…".into(), false));
+        self.render_downloads();
+        std::thread::spawn(move || {
+            let r = engine.resolve(&link, Duration::from_secs(120), &cancel).map_err(|e| format!("{e:#}"));
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.dl_resolved(r)));
+        });
+    }
+
+    fn dl_resolved(&mut self, r: Result<torrent::Listing, String>) {
+        let cancelled = self.torrents.resolving.take().is_some_and(|c| c.load(Ordering::Relaxed));
+        match r {
+            Ok(mut listing) => {
+                self.torrents.status = None;
+                if let Some(ui) = self.ui() {
+                    ui.set_dl_link(ss(""));
+                }
+                if let Some(p) = std::env::var("VRV_TEST_TORRENT_PEER").ok().and_then(|p| p.parse().ok()) {
+                    listing.peers.push(p);
+                }
+                torrents::sort_files(&mut listing);
+                let on = torrents::default_choice(&listing);
+                self.torrents.pick = Some(torrents::Pick { listing, on, folder: None });
+                // Tests: VRV_TEST_TORRENT_PICK=1 stops at the file choice (for a picture).
+                if std::env::var_os("VRV_TEST_TORRENT").is_some() && std::env::var_os("VRV_TEST_TORRENT_PICK").is_none() {
+                    self.dl_pick_confirm(std::env::var_os("VRV_TEST_TORRENT_PLAY").is_some());
+                    return;
+                }
+            }
+            Err(_) if cancelled => self.torrents.status = None,
+            Err(e) => self.torrents.status = Some((format!("Couldn’t get the torrent: {e}"), true)),
+        }
+        self.render_downloads();
+    }
+
+    fn dl_cancel(&mut self) {
+        if let Some(c) = &self.torrents.resolving {
+            c.store(true, Ordering::Relaxed);
+            self.torrents.status = Some(("Cancelling…".into(), false));
+        }
+        self.render_downloads();
+    }
+
+    fn dl_pick_toggle(&mut self, index: i32) {
+        if let Some(p) = &mut self.torrents.pick {
+            if let Some(k) = p.listing.files.iter().position(|f| f.index as i32 == index) {
+                p.on[k] = !p.on[k];
+            }
+        }
+        self.render_downloads();
+    }
+
+    fn dl_pick_all(&mut self, on: bool) {
+        if let Some(p) = &mut self.torrents.pick {
+            for (f, o) in p.listing.files.iter().zip(p.on.iter_mut()) {
+                *o = on && torrents::is_video(&f.path);
+            }
+        }
+        self.render_downloads();
+    }
+
+    /// Downloads the chosen files, with the subtitle files that go with them.
+    fn dl_pick_confirm(&mut self, play: bool) {
+        let (Some(pick), Some(engine)) = (self.torrents.pick.take(), self.torrents.engine.clone()) else { return };
+        let files = torrents::with_subtitles(&pick.listing, &pick.on);
+        if files.is_empty() {
+            self.torrents.pick = Some(pick);
+            return;
+        }
+        // Its own folder in the download folder (or the one you chose): named
+        // after the show for one episode, after the torrent for several.
+        let base = pick.folder.clone().unwrap_or_else(|| torrents::download_dir(&self.store.torrents));
+        let target = torrents::target_folder(&base, &pick.listing);
+        let first_video = pick.listing.files.iter().zip(&pick.on).find(|(f, on)| **on && torrents::is_video(&f.path)).map(|(f, _)| f.index);
+        let _ = std::fs::create_dir_all(&base);
+        // In the library, so its episodes appear there.
+        if !self.store.contains(&base) {
+            self.store.add_folder(&base);
+        }
+        self.torrents.status = Some(("Starting the download…".into(), false));
+        self.render_downloads();
+        std::thread::spawn(move || {
+            let r = engine.add(&pick.listing, &files, Some(&target)).map_err(|e| format!("{e:#}"));
+            let path = r.as_ref().ok().and_then(|id| engine.status(*id)).zip(first_video).and_then(|(s, i)| s.file_path(i));
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.dl_added(r, path, play)));
+        });
+    }
+
+    fn dl_added(&mut self, r: Result<torrent::Id, String>, path: Option<PathBuf>, play: bool) {
+        match r {
+            Ok(id) => {
+                self.torrents.status = None;
+                self.torrents.open.insert(id.0);
+                self.torrent_poll();
+                self.refresh_library();
+                if let (true, Some(p)) = (play, path) {
+                    self.play(&p.to_string_lossy());
+                }
+            }
+            Err(e) => self.torrents.status = Some((format!("Couldn’t start the download: {e}"), true)),
+        }
+        self.render_downloads();
+    }
+
+    fn dl_pause(&mut self, id: i32, pause: bool) {
+        let Some(engine) = self.torrents.engine.clone() else { return };
+        std::thread::spawn(move || {
+            let id = torrent::Id(id as usize);
+            let r = if pause { engine.pause(id) } else { engine.resume(id) };
+            let msg = r.err().map(|e| format!("{e:#}"));
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if let Some(m) = msg {
+                        a.toast(&m);
+                    }
+                    a.torrent_poll();
+                })
+            });
+        });
+    }
+
+    /// Adds one more file of a torrent to the download.
+    fn dl_want(&mut self, id: i32, index: i32) {
+        let Some(engine) = self.torrents.engine.clone() else { return };
+        let id = torrent::Id(id as usize);
+        let Some(st) = self.torrents.statuses.iter().find(|t| t.id == id) else { return };
+        let mut files: Vec<usize> = st.files.iter().filter(|f| f.wanted).map(|f| f.index).collect();
+        files.push(index as usize);
+        std::thread::spawn(move || {
+            let msg = engine.set_files(id, &files).err().map(|e| format!("{e:#}"));
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if let Some(m) = msg {
+                        a.toast(&m);
+                    }
+                    a.torrent_poll();
+                })
+            });
+        });
+    }
+
+    /// Removes a torrent. Without `delete` its finished files stay (they're in
+    /// the library) and the unfinished ones are deleted: they can't be played.
+    fn dl_remove(&mut self, id: i32, delete: bool) {
+        let Some(engine) = self.torrents.engine.clone() else { return };
+        let id = torrent::Id(id as usize);
+        let Some(st) = self.torrents.statuses.iter().find(|t| t.id == id).cloned() else { return };
+        // The playing episode goes with it, unless it's finished and kept.
+        if let Some(f) = self.file.clone() {
+            if self.torrents.file(&f).is_some_and(|r| r.id == id && (delete || !r.complete)) {
+                self.close_player();
+            }
+        }
+        std::thread::spawn(move || {
+            let r = engine.remove(id, delete);
+            if r.is_ok() && !delete {
+                for f in &st.files {
+                    if f.len == 0 || f.done < f.len {
+                        let _ = std::fs::remove_file(st.folder.join(&f.path));
+                    }
+                }
+                // The torrent's folder, if that left it empty (remove_dir only
+                // removes an empty folder).
+                let _ = std::fs::remove_dir(&st.folder);
+            }
+            let msg = match r {
+                Ok(()) => format!("Removed {}", st.name),
+                Err(e) => format!("Couldn’t remove it: {e:#}"),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    a.toast(&msg);
+                    a.torrents.open.remove(&id.0);
+                    a.torrent_poll();
+                    a.refresh_library();
+                })
+            });
+        });
+    }
+
+    /// The network dropdown: torrents restart on the new choice.
+    fn dl_net(&mut self, index: i32) {
+        let Some(value) = self.torrents.net_values.get(index as usize).cloned() else { return };
+        if value.is_empty() || value.eq_ignore_ascii_case(&self.store.torrents.interface) {
+            return;
+        }
+        self.store.torrents.interface = value;
+        self.store.save();
+        if matches!(self.torrents.net, Net::Off) {
+            self.render_downloads();
+        } else {
+            self.torrent_stop(Net::Off);
+            self.torrent_start();
+        }
+    }
+
+    /// New torrents download there; ones already added stay where they are.
+    fn dl_set_folder(&mut self, folder: PathBuf) {
+        self.store.torrents.folder = folder.to_string_lossy().into_owned();
+        self.store.save();
+        if matches!(self.torrents.net, Net::Running(_)) {
+            self.torrent_stop(Net::Off);
+            self.torrent_start();
+        }
+        self.render_downloads();
+    }
+
+    fn dl_set_limit(&mut self, upload: bool, index: i32) {
+        let Some((kib, _)) = torrents::LIMITS.get(index as usize).copied() else { return };
+        if upload {
+            self.store.torrents.upload_limit_kib = kib;
+        } else {
+            self.store.torrents.download_limit_kib = kib;
+        }
+        self.store.save();
+        let p = &self.store.torrents;
+        if let Some(e) = &self.torrents.engine {
+            e.set_limits((p.upload_limit_kib > 0).then_some(p.upload_limit_kib), (p.download_limit_kib > 0).then_some(p.download_limit_kib));
+        }
+        self.render_downloads();
+    }
+
+    fn dl_set_seed(&mut self, on: bool) {
+        self.store.torrents.seed = on;
+        self.store.save();
+        if let Some(e) = &self.torrents.engine {
+            e.set_seeding(on);
+        }
+        self.render_downloads();
+    }
+
+    fn dl_open_folder(&mut self) {
+        let dir = torrents::download_dir(&self.store.torrents);
+        let _ = std::fs::create_dir_all(&dir);
+        crate::display::open_url(&dir.to_string_lossy());
+    }
+
+    /// Opens an episode a torrent is still downloading: waits for its start
+    /// and end (the player reads both when it opens a file), then plays the
+    /// engine's local stream.
+    fn open_torrent(&mut self, file: &str, f: torrents::FileRef, te: Arc<torrent::Engine>) {
+        if let Some(ui) = self.ui() {
+            ui.set_video_hint(ss("Getting the start of the episode from the torrent…"));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.torrent_prepare = Some(cancel.clone());
+        let path = file.to_string();
+        std::thread::spawn(move || {
+            let r = te
+                .prepare(f.id, f.index, Duration::from_secs(300), &cancel)
+                .and_then(|()| te.stream_url(f.id, f.index))
+                .map_err(|e| format!("{e:#}"));
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if a.file.as_deref() != Some(path.as_str()) || cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    a.torrent_prepare = None;
+                    match r {
+                        Ok(url) => {
+                            a.load_chapters(&path, &url);
+                            a.open_source(&path, &url);
+                        }
+                        Err(e) => {
+                            a.file = None;
+                            a.place_video();
+                            if let Some(ui) = a.ui() {
+                                ui.set_video_hint(ss(""));
+                            }
+                            a.toast(&format!("Couldn’t stream this episode: {e}"));
+                        }
+                    }
+                })
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod vrr_tests {
+    use super::vrr_screen_line;
+
+    #[test]
+    fn says_off_in_driver_instead_of_waiting() {
+        let (text, tone) = vrr_screen_line(3, true, true, true, " · 160 Hz", &[]);
+        assert!(text.starts_with("This screen supports G-SYNC, but the NVIDIA driver has it switched off for this screen. In the NVIDIA"), "{text}");
+        assert!(text.contains("Set up G-SYNC, select this screen") && text.ends_with(" · 160 Hz"), "{text}");
+        assert_eq!(tone, 3);
+        // The driver allows it but hasn't confirmed yet: still "waiting".
+        assert_eq!(vrr_screen_line(3, false, true, true, "", &[]).0, "G-SYNC requested, waiting for the driver to confirm");
+        assert_eq!(vrr_screen_line(3, false, false, false, "", &[]).0, "G-SYNC available");
+        assert_eq!(vrr_screen_line(4, false, true, true, "", &[]).1, 1);
+        assert_eq!(vrr_screen_line(4, true, false, false, "", &[]).0, "G-SYNC is on in the driver; switch it on above to pace frames with it");
+    }
+
+    #[test]
+    fn names_the_screen_that_has_it() {
+        use crate::nvdisplays::NvScreen;
+        // The case seen on 2026-11-29: G-SYNC on in the driver for another screen.
+        let screens = [
+            NvScreen { name: "Main Monitor".into(), possible: false, here: true },
+            NvScreen { name: "Side Monitor".into(), possible: true, here: false },
+            NvScreen { name: "Third Monitor".into(), possible: false, here: false },
+        ];
+        let (text, _) = vrr_screen_line(3, true, true, true, "", &screens);
+        assert!(text.starts_with("Main Monitor supports G-SYNC, but the NVIDIA driver has it switched off for this screen. It’s on for Side Monitor instead."), "{text}");
+        assert!(text.contains("select Main Monitor, tick"), "{text}");
     }
 }

@@ -4,7 +4,7 @@ VRV (REBORN MP) builds [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
 
 - **Upstream:** https://github.com/Likely7/Veyra-NRVideo
 - **Commit:** `52481824` ("Add verified fallback routes for live translation models")
-- **Patch:** [`vrv-veyra.patch`](vrv-veyra.patch) (7 files)
+- **Patch:** [`vrv-veyra.patch`](vrv-veyra.patch) (13 files)
 
 ## Apply it
 
@@ -24,3 +24,8 @@ git -C C:\anime-build\veyra apply <path to this repo>\veyra-patch\vrv-veyra.patc
 | `src/pipeline/EnhanceGraph.cpp` | Passes those three values to the shader (5 → 8 constants; the pass already reserved 8). |
 | `include/veyra/sink/AudioLeveler.h` (new) | **Loudness levelling / night mode.** A channel-linked feed-forward compressor with makeup gain and a soft ceiling below full scale. Makeup fades out below −50 dB so hiss isn't lifted. |
 | `include/veyra/sink/WasapiAudioSink.h`, `src/sink/WasapiAudioSink.cpp` | Run the leveller in the WASAPI renderer, before the user's volume, plus a process-wide on/off switch (`setAudioLeveling`). Switching applies on the next render period, with no rebuild or glitch. |
+| `include/veyra/gfx/NvidiaVrr.h` | **G-SYNC detail.** `vrrFlags()` packs what the NVIDIA driver reports for the screen (G-SYNC possible, requested, active) and what the monitor reports (VRR in its current mode) into bits. VRV uses them to tell "the driver has G-SYNC off for this screen" apart from "requested, not confirmed yet". |
+| `include/veyra/engine/EngineController.h`, `src/engine/EngineController.cpp` | Puts those bits in the engine snapshot (`displayVrrFlags`), next to the existing G-SYNC level. |
+| `include/veyra/media/NetworkInput.h` | **Streams from this PC.** `localStreamInput()` recognises an HTTP stream served by this PC (VRV's torrent stream), whose bytes can still be arriving. |
+| `src/engine/Subtitles.cpp` | The subtitle scan of such a stream waits for its bytes (no 5-second read timeout and no 75-second limit) and probes its format, so subtitles keep coming while a torrent downloads. Web sources keep the old limits. |
+| `src/media/DemuxSession.cpp` | Playback of such a stream keeps trying to reconnect for 10 minutes instead of 1, as a torrent can wait that long for a piece from its peers. |

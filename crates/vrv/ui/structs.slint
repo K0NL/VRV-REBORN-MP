@@ -89,3 +89,19 @@ export struct EpisodesHead { in-library: bool, title: string, help: string, img:
 // Settings → NVIDIA features: one row per NVIDIA component (progress -1 = none).
 export struct NvPart { name: string, unlocks: string, source: string, state: string, installed: bool, busy: bool, progress: float, failed: bool }
 export struct NvView { gpu: string, note: string, parts: [NvPart], busy: bool, all: bool, watching: bool, restart: bool, message: string, warn: bool }
+
+// Downloads page (torrents). tone: 0 plain, 1 good, 2 faint, 3 warning.
+// One file of a torrent: pct 0..100; path: where it is on disk (Play takes it).
+export struct DlFile { index: int, name: string, size: string, pct: float, done: bool, wanted: bool, video: bool, path: string }
+export struct DlRow { id: int, name: string, state: string, tone: int, pct: float, detail: string, paused: bool, open: bool, files: [DlFile], has-video: bool, first-video: string, done: bool }
+// Search plugins (Lua files you add): one result, and the search box's state.
+export struct DlHit { name: string, info: string, link: string, page: string }
+export struct DlSearch { has-plugins: bool, folder: string, plugins: [Opt], plugin-index: int, cats: [Opt], cat-index: int,
+    busy: bool, status: string, warn: bool, hits: [DlHit] }
+// Choosing files after a torrent's details arrive.
+export struct DlPickFile { index: int, name: string, size: string, video: bool, on: bool }
+export struct DlPick { open: bool, name: string, files: [DlPickFile], total: string, count: int, single: bool, folder: string }
+// The page's header: download folder, network (nets: interfaces to choose
+// from), the add flow's status line.
+export struct DlView { folder: string, net: string, net-tone: int, nets: [Opt], net-index: int, can-retry: bool, busy: bool, status: string, warn: bool,
+    limit-opts: [Opt], up-index: int, down-index: int, seed: bool, forward: bool }

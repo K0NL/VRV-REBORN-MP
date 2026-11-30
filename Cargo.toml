@@ -1,10 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["crates/veyra-sys", "crates/player", "crates/testplayer", "crates/vrv", "crates/xtask", "crates/nvsetup"]
+members = ["crates/veyra-sys", "crates/player", "crates/testplayer", "crates/vrv", "crates/xtask", "crates/nvsetup", "crates/torrent", "crates/search"]
 # spikes/* are standalone throwaway projects with their own Cargo.toml.
-exclude = ["spikes"]
+# third_party/* are patched copies of crates.io crates (see [patch] below).
+exclude = ["spikes", "third_party"]
 
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-only" # links Veyra (GPL-3.0); personal use
 
+
+# rqbit (the torrent engine) with Windows support for binding to a network
+# interface, e.g. a VPN's. See third_party/README.md for what changed.
+[patch.crates-io]
+librqbit = { path = "third_party/librqbit" }
+librqbit-dualstack-sockets = { path = "third_party/librqbit-dualstack-sockets" }
