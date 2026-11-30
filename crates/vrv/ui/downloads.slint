@@ -542,6 +542,16 @@ export component DownloadsPage inherits Rectangle {
                         root.find(root.query);
                     }
                 }
+                // Where the plugins are, to add or remove one (with none
+                // installed, the box above has the same button).
+                Btn {
+                    text: "Plugins folder";
+                    kind: "ghost";
+                    icon: Icons.folder;
+                    clicked => {
+                        root.plugins-folder();
+                    }
+                }
             }
             if search.status != "": T {
                 max-width: 1000px;

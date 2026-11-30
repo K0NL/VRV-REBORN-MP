@@ -104,7 +104,7 @@ A torrent client built in, in Rust ([rqbit](https://github.com/ikatson/rqbit)):
 - **VPN only:** choose the network torrents may use, e.g. your Proton VPN adapter. Every connection (peers, trackers, DHT, searches) is then held to it. If the VPN disconnects, torrents pause, and they carry on when it's back. Windows support for this is a patch to rqbit ([`third_party/`](third_party/)).
 - **Proton port forwarding:** on Proton's P2P servers VRV asks for a forwarded port (NAT-PMP), so other peers can connect to you.
 - Speed limits, and sharing finished torrents while VRV is open (on by default, can be turned off).
-- **Search plugins:** you can add search plugins written in Lua (qBittorrent-style search engines ported to Lua). VRV runs them sandboxed: no file or program access, web pages only through VRV over the torrents' network. **VRV comes with no search plugins.** Put your own `.lua` files in `%APPDATA%\VRV-REBORN\plugins`. The plugin format is described at the top of [`crates/search/src/lib.rs`](crates/search/src/lib.rs).
+- **Search plugins:** you can add search plugins written in Lua (qBittorrent-style search engines ported to Lua). VRV runs them sandboxed: no file or program access, web pages only through VRV over the torrents' network. **VRV comes with no search plugins.** Put your own `.lua` files in `%APPDATA%\VRV-REBORN\plugins` (a button under **Downloads → Search** opens that folder). The plugin format is described at the top of [`crates/search/src/lib.rs`](crates/search/src/lib.rs).
 
 Only download what you have the right to. VRV doesn't come with, recommend or search any site by itself.
 

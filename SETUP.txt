@@ -139,7 +139,8 @@ folders, speed limits, sharing finished torrents, and port forwarding
 (Proton VPN's P2P servers).
 
 Search plugins: VRV comes with none. To add one, put its .lua file in
-%APPDATA%\VRV-REBORN\plugins (Downloads > Search > Open the plugins folder).
+%APPDATA%\VRV-REBORN\plugins (Downloads > Search > "Open the plugins
+folder", or "Plugins folder" next to Search once you have one).
 Plugins can't read files or start programs, and their web requests use the
 torrents' network.
 
