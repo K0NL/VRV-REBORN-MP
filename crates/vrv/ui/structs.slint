@@ -90,6 +90,10 @@ export struct EpisodesHead { in-library: bool, title: string, help: string, img:
 
 // Settings → NVIDIA features: one row per NVIDIA component (progress -1 = none).
 export struct NvPart { name: string, unlocks: string, source: string, state: string, installed: bool, busy: bool, progress: float, failed: bool }
+// Settings > Updates. progress: 0..1 while downloading, else -1.
+export struct UpdateView { current: string, status: string, warn: bool, busy: bool, available: bool, latest: string,
+    can-check: bool, progress: float, check-at-start: bool }
+
 export struct NvView { gpu: string, note: string, parts: [NvPart], busy: bool, all: bool, watching: bool, restart: bool, message: string, warn: bool,
     nr-state: string, nr-installed: bool, nr-busy: bool, nr-failed: bool, nr-can-copy: bool, nr-gpu-ok: bool }
 
@@ -102,7 +106,16 @@ export struct DlHit { name: string, info: string, link: string, page: string }
 
 // ---- Discover (AniList) and finding a show's episodes with search plugins ----
 export struct DiscoverRow { title: string, shows: [ShowCard] }
-export struct DiscoverView { loading: bool, status: string, warn: bool, search: string, searching: bool, results: [ShowCard], rows: [DiscoverRow] }
+export struct DiscoverGenre { label: string, on: bool }
+// The Discover tab: its rows, or a search's results (results-mode), and the
+// filter bar. The *-index fields pick from the matching option lists.
+export struct DiscoverView {
+    loading: bool, status: string, warn: bool, rows: [DiscoverRow],
+    results-mode: bool, searching: bool, heading: string, results: [ShowCard], stale: bool, more: bool, more-error: string,
+    genres: [DiscoverGenre], genres-text: string, year-bad: bool,
+    seasons: [Opt], season-index: int, formats: [Opt], format-index: int,
+    statuses: [Opt], status-index: int, sorts: [Opt], sort-index: int, filtered: bool,
+}
 export struct DiscoverDetail {
     found: bool, loading: bool, error: string, id: string, title: string, romaji: string, facts: string, genres: [string], desc: string,
     banner: image, has-banner: bool, img: image, has-img: bool, c1: color, c2: color, initials: string,

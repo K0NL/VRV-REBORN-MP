@@ -32,11 +32,208 @@ pub const ROWS: [(&str, &str); 5] = [
     ("top", "Top rated"),
 ];
 
+/// AniList's genres (its GenreCollection on 2026-11-30, without the adult
+/// one). Picking several finds shows with all of them: on 2026-11-30 every
+/// one of the 50 first results for Romance + Sci-Fi had both.
+pub const GENRES: [&str; 18] = [
+    "Action", "Adventure", "Comedy", "Drama", "Ecchi", "Fantasy", "Horror", "Mahou Shoujo", "Mecha", "Music", "Mystery",
+    "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller",
+];
+/// Each filter's choices: AniList's value ("" leaves the filter out of the
+/// query) and the label.
+pub const SEASONS: [(&str, &str); 5] = [("", "Any season"), ("WINTER", "Winter"), ("SPRING", "Spring"), ("SUMMER", "Summer"), ("FALL", "Fall")];
+pub const FORMATS: [(&str, &str); 8] = [
+    ("", "Any format"),
+    ("TV", "TV"),
+    ("MOVIE", "Movie"),
+    ("OVA", "OVA"),
+    ("ONA", "ONA"),
+    ("SPECIAL", "Special"),
+    ("TV_SHORT", "TV short"),
+    ("MUSIC", "Music video"),
+];
+pub const STATUSES: [(&str, &str); 6] = [
+    ("", "Any status"),
+    ("RELEASING", "Airing"),
+    ("FINISHED", "Finished"),
+    ("NOT_YET_RELEASED", "Not out yet"),
+    ("CANCELLED", "Cancelled"),
+    ("HIATUS", "On hiatus"),
+];
+/// "": best match for a search text, most popular without one.
+pub const SORTS: [(&str, &str); 6] = [
+    ("", "Best match"),
+    ("POPULARITY_DESC", "Most popular"),
+    ("TRENDING_DESC", "Trending"),
+    ("SCORE_DESC", "Highest rated"),
+    ("START_DATE_DESC", "Newest"),
+    ("TITLE_ROMAJI", "Title A–Z"),
+];
+/// Shows per page of search results.
+const PER_PAGE: u32 = 30;
+
+/// A Discover search: the text and the filters. A filter left at "any" stays
+/// out of the query, because AniList answered some filters sent as null with
+/// an error or no shows at all (2026-11-30).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filters {
+    pub text: String,
+    /// In GENRES order; a show must have every one.
+    pub genres: Vec<&'static str>,
+    /// The year of the season a show started in (movies have one too).
+    pub year: Option<i32>,
+    /// Indexes into SEASONS, FORMATS, STATUSES and SORTS (0: any).
+    pub season: usize,
+    pub format: usize,
+    pub status: usize,
+    pub sort: usize,
+}
+
+/// A choice's AniList value; None for "any" (or an index out of range).
+fn choice(list: &[(&'static str, &'static str)], i: usize) -> Option<&'static str> {
+    list.get(i).map(|c| c.0).filter(|v| !v.is_empty())
+}
+
+/// A choice's label, None for "any".
+fn choice_label(list: &[(&'static str, &'static str)], i: usize) -> Option<&'static str> {
+    choice(list, i).and(list.get(i)).map(|c| c.1)
+}
+
+impl Filters {
+    /// No text and nothing picked: the rows instead of results.
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && !self.filtered()
+    }
+
+    /// Something other than the text is picked (the sort counts).
+    pub fn filtered(&self) -> bool {
+        !self.genres.is_empty()
+            || self.year.is_some()
+            || choice(&SEASONS, self.season).is_some()
+            || choice(&FORMATS, self.format).is_some()
+            || choice(&STATUSES, self.status).is_some()
+            || choice(&SORTS, self.sort).is_some()
+    }
+
+    /// The filters back to "any"; the text stays.
+    pub fn clear(&mut self) {
+        *self = Filters { text: std::mem::take(&mut self.text), ..Filters::default() };
+    }
+
+    /// Adds or removes GENRES[i], keeping GENRES order.
+    pub fn toggle_genre(&mut self, i: usize) {
+        let Some(&g) = GENRES.get(i) else { return };
+        if let Some(at) = self.genres.iter().position(|&x| x == g) {
+            self.genres.remove(at);
+        } else {
+            self.genres.push(g);
+            self.genres.sort_by_key(|x| GENRES.iter().position(|g| g == x));
+        }
+    }
+
+    /// The sort sent: the one picked, else best match for a text and most
+    /// popular without one.
+    pub fn sort_value(&self) -> &'static str {
+        match choice(&SORTS, self.sort) {
+            Some(v) => v,
+            None if self.text.trim().is_empty() => "POPULARITY_DESC",
+            None => "SEARCH_MATCH",
+        }
+    }
+
+    /// What is set, as query variables: name, GraphQL type, the media
+    /// argument it goes to, value.
+    fn arguments(&self) -> Vec<(&'static str, &'static str, &'static str, Value)> {
+        let mut args = Vec::new();
+        let text = self.text.trim();
+        if !text.is_empty() {
+            args.push(("q", "String", "search", json!(text)));
+        }
+        if !self.genres.is_empty() {
+            args.push(("g", "[String]", "genre_in", json!(self.genres)));
+        }
+        if let Some(y) = self.year {
+            args.push(("y", "Int", "seasonYear", json!(y)));
+        }
+        if let Some(v) = choice(&SEASONS, self.season) {
+            args.push(("s", "MediaSeason", "season", json!(v)));
+        }
+        if let Some(v) = choice(&FORMATS, self.format) {
+            args.push(("f", "[MediaFormat]", "format_in", json!([v])));
+        }
+        if let Some(v) = choice(&STATUSES, self.status) {
+            args.push(("st", "MediaStatus", "status", json!(v)));
+        }
+        args.push(("sort", "[MediaSort]", "sort", json!([self.sort_value()])));
+        args
+    }
+
+    /// The genre picker's button: "Action", "Action, Comedy", "Action + 2
+    /// more"; "" for none (the button says "Any genre").
+    pub fn genres_label(&self) -> String {
+        match self.genres.as_slice() {
+            [] => String::new(),
+            [a] => a.to_string(),
+            [a, b] => format!("{a}, {b}"),
+            [a, rest @ ..] => format!("{a} + {} more", rest.len()),
+        }
+    }
+
+    /// The results' heading: "“frieren” · Fantasy · Fall 2023 · TV".
+    pub fn summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let text = self.text.trim();
+        if !text.is_empty() {
+            parts.push(format!("“{text}”"));
+        }
+        parts.extend(self.genres.iter().map(|g| g.to_string()));
+        match (choice_label(&SEASONS, self.season), self.year) {
+            (Some(s), Some(y)) => parts.push(format!("{s} {y}")),
+            (Some(s), None) => parts.push(s.into()),
+            (None, Some(y)) => parts.push(y.to_string()),
+            (None, None) => {}
+        }
+        parts.extend(choice_label(&FORMATS, self.format).map(String::from));
+        parts.extend(choice_label(&STATUSES, self.status).map(String::from));
+        if parts.is_empty() { "All anime".into() } else { parts.join(" · ") }
+    }
+}
+
+/// What the year box holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YearText {
+    /// Empty: any year.
+    Any,
+    Year(i32),
+    /// Fewer than four digits: the rest is still being typed.
+    Typing,
+    /// Not a year from 1900 to 2100.
+    Bad,
+}
+
+pub fn year_text(text: &str) -> YearText {
+    let t = text.trim();
+    if t.is_empty() {
+        return YearText::Any;
+    }
+    if !t.bytes().all(|b| b.is_ascii_digit()) {
+        return YearText::Bad;
+    }
+    if t.len() < 4 {
+        return YearText::Typing;
+    }
+    match t.parse::<i32>() {
+        Ok(y) if (1900..=2100).contains(&y) => YearText::Year(y),
+        _ => YearText::Bad,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// The five rows, in one request.
     Rows,
-    Search(String),
+    /// A search and the page of its results (from 1).
+    Search(Filters, u32),
     /// One show's page.
     Show(i64),
 }
@@ -71,10 +268,22 @@ pub fn query(request: &Request, now: i64) -> (String, Value) {
             );
             (q, json!({ "s": s, "y": sy, "ns": ns, "ny": ny }))
         }
-        Request::Search(text) => (
-            format!("query($q:String){{Page(perPage:30){{media(search:$q,type:ANIME,sort:SEARCH_MATCH,isAdult:false){{{LIGHT}}}}}}}"),
-            json!({ "q": text }),
-        ),
+        // Only what is set is declared and passed (see Filters).
+        Request::Search(f, page) => {
+            let mut decl = vec!["$p:Int".to_string()];
+            let mut args = String::new();
+            let mut vars = json!({ "p": (*page).max(1) });
+            for (name, ty, arg, value) in f.arguments() {
+                decl.push(format!("${name}:{ty}"));
+                args.push_str(&format!("{arg}:${name},"));
+                vars[name] = value;
+            }
+            let q = format!(
+                "query({}){{Page(page:$p,perPage:{PER_PAGE}){{pageInfo{{hasNextPage}} media(type:ANIME,{args}isAdult:false){{{LIGHT}}}}}}}",
+                decl.join(",")
+            );
+            (q, vars)
+        }
         Request::Show(id) => (format!("query($id:Int){{Media(id:$id,type:ANIME){{{LIGHT} {FULL}}}}}"), json!({ "id": id })),
     }
 }
@@ -672,11 +881,19 @@ pub struct Discover {
     pub loaded: Option<Instant>,
     pub loading: bool,
     pub error: Option<String>,
+    /// The filter bar as set (its text is the search box's).
+    pub filters: Filters,
     /// The search on screen (None: the rows).
-    pub search: Option<String>,
+    pub search: Option<Filters>,
+    /// A page of results is on its way.
     pub searching: bool,
     pub results: Vec<i64>,
+    /// Pages of results shown, and whether AniList has another.
+    pub page: u32,
+    pub more: bool,
     pub search_error: Option<String>,
+    /// The year box holds something that isn't a year.
+    pub year_bad: bool,
     /// Show pages asked for and not answered yet.
     pub pending: HashSet<i64>,
     pub page_error: Option<(i64, String)>,
@@ -706,6 +923,39 @@ impl Discover {
         ids
     }
 
+    /// Shows the results for these filters, or the rows when nothing is set;
+    /// the request to send.
+    pub fn search_for(&mut self, f: Filters) -> Option<Request> {
+        self.search_error = None;
+        self.page = 0;
+        self.more = false;
+        self.searching = !f.is_empty();
+        self.search = (!f.is_empty()).then_some(f);
+        // Results already shown stay (dimmed) until the new ones come.
+        if self.search.is_none() {
+            self.results.clear();
+        }
+        self.search.clone().map(|f| Request::Search(f, 1))
+    }
+
+    /// The results on screen are an earlier search's: the new one's first
+    /// page is on its way.
+    pub fn stale(&self) -> bool {
+        self.searching && self.page == 0 && !self.results.is_empty()
+    }
+
+    /// The next page of results, or the page that failed once more. None
+    /// while one is on its way or when AniList has no more.
+    pub fn next_page(&mut self) -> Option<Request> {
+        let f = self.search.clone()?;
+        if self.searching || !(self.more || self.search_error.is_some()) {
+            return None;
+        }
+        self.searching = true;
+        self.search_error = None;
+        Some(Request::Search(f, self.page + 1))
+    }
+
     /// An answer from AniList. False for a search nobody waits for anymore.
     pub fn accept(&mut self, request: &Request, result: Result<Value, String>) -> bool {
         match request {
@@ -726,18 +976,32 @@ impl Discover {
                 }
                 true
             }
-            Request::Search(q) => {
-                if self.search.as_deref() != Some(q.as_str()) {
+            Request::Search(f, page) => {
+                // Another search, or a page already shown.
+                if self.search.as_ref() != Some(f) || *page != self.page + 1 {
                     return false;
                 }
                 self.searching = false;
                 match result {
                     Ok(v) => {
-                        self.results = self.take(v.pointer("/data/Page/media"));
+                        if *page == 1 {
+                            self.results.clear();
+                        }
+                        for id in self.take(v.pointer("/data/Page/media")) {
+                            if !self.results.contains(&id) {
+                                self.results.push(id);
+                            }
+                        }
+                        self.page = *page;
+                        self.more = v.pointer("/data/Page/pageInfo/hasNextPage").and_then(Value::as_bool).unwrap_or(false);
                         self.search_error = None;
                     }
+                    // Page 1: the earlier search's results go. A later page:
+                    // what's shown stays. Try again asks for the page again.
                     Err(e) => {
-                        self.results.clear();
+                        if *page == 1 {
+                            self.results.clear();
+                        }
                         self.search_error = Some(e);
                     }
                 }
@@ -856,7 +1120,8 @@ mod tests {
         // 2026-11-29: fall 2026 now, winter 2027 next.
         let (q, vars) = query(&Request::Rows, 1_796_000_000);
         assert_eq!((vars["s"].as_str(), vars["y"].as_i64(), vars["ns"].as_str(), vars["ny"].as_i64()), (Some("FALL"), Some(2026), Some("WINTER"), Some(2027)));
-        for (q, _) in [(q, ()), (query(&Request::Search("frieren".into()), 0).0, ()), (query(&Request::Show(1), 0).0, ())] {
+        let search = Request::Search(Filters { text: "frieren".into(), ..Filters::default() }, 1);
+        for (q, _) in [(q, ()), (query(&search, 0).0, ()), (query(&Request::Show(1), 0).0, ())] {
             assert_eq!(q.matches('{').count(), q.matches('}').count(), "{q}");
             assert!(q.starts_with("query("), "{q}");
         }
@@ -918,10 +1183,147 @@ mod tests {
         assert_eq!(d.rows[0], ("Trending now", vec![154587]));
         assert!(!d.needs_rows());
         // An older search's answer is dropped.
-        d.search = Some("new".into());
-        assert!(!d.accept(&Request::Search("old".into()), Ok(json!({}))));
-        assert!(d.accept(&Request::Search("new".into()), Err("Couldn't reach AniList".into())));
+        let text = |t: &str| Filters { text: t.into(), ..Filters::default() };
+        assert!(d.search_for(text("old")).is_some());
+        assert_eq!(d.search_for(text("new")), Some(Request::Search(text("new"), 1)));
+        assert!(!d.accept(&Request::Search(text("old"), 1), Ok(json!({}))));
+        assert!(d.searching);
+        assert!(d.accept(&Request::Search(text("new"), 1), Err("Couldn't reach AniList".into())));
         assert_eq!(d.search_error.as_deref(), Some("Couldn't reach AniList"));
+        // Try again asks for the same page.
+        assert_eq!(d.next_page(), Some(Request::Search(text("new"), 1)));
+        // Nothing set: back to the rows.
+        assert_eq!(d.search_for(text("  ")), None);
+        assert!(d.search.is_none() && !d.searching);
+    }
+
+    /// Every variable sent is declared and used, and only those.
+    fn variables_match(q: &str, vars: &Value) {
+        let names: Vec<&String> = vars.as_object().unwrap().keys().collect();
+        for n in &names {
+            assert!(q.contains(&format!("${n}:")), "{n} not declared: {q}");
+            assert!(q.contains(&format!(":${n},")) || q.contains(&format!(":${n})")), "{n} not used: {q}");
+        }
+        assert_eq!(q.matches(":$").count(), names.len(), "{q}");
+        assert_eq!(q.matches('{').count(), q.matches('}').count(), "{q}");
+    }
+
+    #[test]
+    fn search_queries() {
+        // Text only: best match, nothing else declared.
+        let f = Filters { text: " frieren ".into(), ..Filters::default() };
+        let (q, vars) = query(&Request::Search(f, 1), 0);
+        variables_match(&q, &vars);
+        assert_eq!(vars, json!({ "p": 1, "q": "frieren", "sort": ["SEARCH_MATCH"] }));
+        assert!(q.starts_with("query($p:Int,$q:String,$sort:[MediaSort]){Page(page:$p,perPage:30){pageInfo{hasNextPage} media(type:ANIME,search:$q,sort:$sort,isAdult:false){"), "{q}");
+        // Filters without text, page 3: most popular.
+        let mut f = Filters { year: Some(2025), format: 1, status: 1, ..Filters::default() };
+        f.toggle_genre(5);
+        f.toggle_genre(0);
+        let (q, vars) = query(&Request::Search(f, 3), 0);
+        variables_match(&q, &vars);
+        assert_eq!(
+            vars,
+            json!({ "p": 3, "g": ["Action", "Fantasy"], "y": 2025, "f": ["TV"], "st": "RELEASING", "sort": ["POPULARITY_DESC"] })
+        );
+        assert!(q.contains("media(type:ANIME,genre_in:$g,seasonYear:$y,format_in:$f,status:$st,sort:$sort,isAdult:false)"), "{q}");
+        assert!(!q.contains("$q") && !q.contains("$s:"), "{q}");
+        // A season alone, and a sort picked with text.
+        let f = Filters { text: "x".into(), season: 4, sort: 3, ..Filters::default() };
+        let (q, vars) = query(&Request::Search(f, 0), 0);
+        variables_match(&q, &vars);
+        assert_eq!(vars, json!({ "p": 1, "q": "x", "s": "FALL", "sort": ["SCORE_DESC"] }));
+        // Out-of-range indexes count as "any".
+        let f = Filters { season: 9, format: 99, status: 6, sort: 6, ..Filters::default() };
+        assert!(f.is_empty());
+        assert_eq!(query(&Request::Search(f, 1), 0).1, json!({ "p": 1, "sort": ["POPULARITY_DESC"] }));
+    }
+
+    #[test]
+    fn filter_labels() {
+        let mut f = Filters::default();
+        assert!(f.is_empty() && !f.filtered());
+        assert_eq!((f.genres_label(), f.summary()), (String::new(), "All anime".to_string()));
+        f.toggle_genre(13);
+        assert_eq!(f.genres_label(), "Sci-Fi");
+        f.toggle_genre(12);
+        assert_eq!(f.genres, ["Romance", "Sci-Fi"]);
+        assert_eq!(f.genres_label(), "Romance, Sci-Fi");
+        f.toggle_genre(0);
+        assert_eq!(f.genres_label(), "Action + 2 more");
+        f.toggle_genre(12);
+        f.toggle_genre(99);
+        assert_eq!(f.genres, ["Action", "Sci-Fi"]);
+        f.text = "gundam".into();
+        f.season = 2;
+        f.year = Some(2025);
+        f.format = 2;
+        f.status = 2;
+        assert_eq!(f.summary(), "“gundam” · Action · Sci-Fi · Spring 2025 · Movie · Finished");
+        assert!(f.filtered());
+        f.clear();
+        assert_eq!(f, Filters { text: "gundam".into(), ..Filters::default() });
+        assert!(!f.filtered() && !f.is_empty());
+        // A sort alone lists all anime that way.
+        let f = Filters { sort: 3, ..Filters::default() };
+        assert!(!f.is_empty() && f.filtered());
+        assert_eq!((f.summary(), f.sort_value()), ("All anime".to_string(), "SCORE_DESC"));
+        let f = Filters { year: Some(1999), ..Filters::default() };
+        assert_eq!(f.summary(), "1999");
+        assert_eq!(year_text(""), YearText::Any);
+        assert_eq!(year_text(" 2024 "), YearText::Year(2024));
+        assert_eq!(year_text("202"), YearText::Typing);
+        assert_eq!(year_text("1899"), YearText::Bad);
+        assert_eq!(year_text("20245"), YearText::Bad);
+        assert_eq!(year_text("2024a"), YearText::Bad);
+        assert_eq!(GENRES.len(), 18);
+        assert!(!GENRES.contains(&"Hentai"));
+    }
+
+    #[test]
+    fn search_pages() {
+        let show = |id: i64| {
+            let mut m = frieren();
+            m["id"] = json!(id);
+            m
+        };
+        let answer = |ids: &[i64], more: bool| json!({ "data": { "Page": { "pageInfo": { "hasNextPage": more }, "media": ids.iter().map(|&i| show(i)).collect::<Vec<_>>() } } });
+        let mut d = Discover::default();
+        let f = Filters { genres: vec!["Fantasy"], ..Filters::default() };
+        assert_eq!(d.search_for(f.clone()), Some(Request::Search(f.clone(), 1)));
+        // Nothing more to ask for while page 1 is on its way.
+        assert_eq!(d.next_page(), None);
+        assert!(d.accept(&Request::Search(f.clone(), 1), Ok(answer(&[1, 2], true))));
+        assert_eq!((d.results.clone(), d.page, d.more, d.searching), (vec![1, 2], 1, true, false));
+        assert_eq!(d.next_page(), Some(Request::Search(f.clone(), 2)));
+        assert_eq!(d.next_page(), None);
+        // Page 2 adds to the list; a show already there isn't repeated.
+        assert!(d.accept(&Request::Search(f.clone(), 2), Ok(answer(&[2, 3], true))));
+        assert_eq!((d.results.clone(), d.page), (vec![1, 2, 3], 2));
+        // The same page again (sent twice) is dropped.
+        assert!(!d.accept(&Request::Search(f.clone(), 2), Ok(answer(&[9], true))));
+        // A failed page keeps what's shown; Try again asks for it again.
+        assert_eq!(d.next_page(), Some(Request::Search(f.clone(), 3)));
+        assert!(d.accept(&Request::Search(f.clone(), 3), Err("Couldn't reach AniList".into())));
+        assert_eq!((d.results.len(), d.page, d.search_error.is_some()), (3, 2, true));
+        assert_eq!(d.next_page(), Some(Request::Search(f.clone(), 3)));
+        assert!(d.accept(&Request::Search(f.clone(), 3), Ok(answer(&[4], false))));
+        assert_eq!((d.results.len(), d.page, d.more), (4, 3, false));
+        // The last page: no more to ask for.
+        assert_eq!(d.next_page(), None);
+        // A new search starts over at page 1; the old results stay, dimmed,
+        // until its answer replaces them.
+        let g = Filters { genres: vec!["Comedy"], ..Filters::default() };
+        assert_eq!(d.search_for(g.clone()), Some(Request::Search(g.clone(), 1)));
+        assert_eq!((d.results.len(), d.page, d.stale()), (4, 0, true));
+        assert!(!d.accept(&Request::Search(f, 4), Ok(answer(&[5], false))));
+        assert!(d.accept(&Request::Search(g.clone(), 1), Ok(answer(&[7, 8], false))));
+        assert_eq!((d.results.clone(), d.stale()), (vec![7, 8], false));
+        // A failed first page doesn't leave another search's results up.
+        let h = Filters { genres: vec!["Drama"], ..Filters::default() };
+        assert!(d.search_for(h.clone()).is_some());
+        assert!(d.accept(&Request::Search(h, 1), Err("Couldn't reach AniList".into())));
+        assert!(d.results.is_empty() && !d.stale());
     }
 
     #[test]

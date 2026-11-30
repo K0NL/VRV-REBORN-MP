@@ -1,7 +1,7 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView } from "structs.slint";
+import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView } from "structs.slint";
 import { T, Icon, Btn } from "widgets.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
 import { DownloadsPage } from "downloads.slint";
@@ -116,6 +116,7 @@ export component MainWindow inherits Window {
     // ---- NVIDIA components (Settings) and the drawer's hint about them ----
     in property <NvView> nv;
     in property <string> nv-hint;
+    in property <UpdateView> upd;
     // ---- drawer ----
     in property <bool> drawer-open;
     in property <string> drawer-tab: "picture";
@@ -169,6 +170,7 @@ export component MainWindow inherits Window {
     // ---- Discover (AniList) and Find (your search plugins) ----
     in property <DiscoverView> discover;
     in-out property <string> discover-query;
+    in-out property <string> discover-year;
     in-out property <length> discover-scroll;
     in property <DiscoverDetail> dshow;
     in property <[DiscoverEp]> dshow-eps;
@@ -223,6 +225,10 @@ export component MainWindow inherits Window {
     callback auto-subs-changed(bool);
     callback watch-folders-changed(bool);
     callback rescan();
+    callback update-check();
+    callback update-install();
+    callback update-page();
+    callback update-auto(bool);
     // drawer
     callback drawer-tab-clicked(string);
     callback set-bool(string, bool);
@@ -273,6 +279,9 @@ export component MainWindow inherits Window {
     callback discover-clear();
     callback discover-open(string);
     callback discover-retry();
+    callback discover-filter(string, int);
+    callback discover-year-edited(string);
+    callback discover-more();
     callback discover-find(int);
     callback discover-library(string);
     callback find-search(string);
@@ -486,6 +495,7 @@ export component MainWindow inherits Window {
                     if page == "discover": DiscoverPage {
                         view: discover;
                         query <=> root.discover-query;
+                        year <=> root.discover-year;
                         scroll <=> root.discover-scroll;
                         search(q) => {
                             root.discover-search(q);
@@ -498,6 +508,15 @@ export component MainWindow inherits Window {
                         }
                         retry => {
                             root.discover-retry();
+                        }
+                        filter(kind, i) => {
+                            root.discover-filter(kind, i);
+                        }
+                        year-edited(t) => {
+                            root.discover-year-edited(t);
+                        }
+                        more => {
+                            root.discover-more();
                         }
                     }
                     if page == "discover-show": DiscoverShowPage {
@@ -651,6 +670,19 @@ export component MainWindow inherits Window {
                         }
                         rescan => {
                             root.rescan();
+                        }
+                        upd: upd;
+                        update-check => {
+                            root.update-check();
+                        }
+                        update-install => {
+                            root.update-install();
+                        }
+                        update-page => {
+                            root.update-page();
+                        }
+                        update-auto(on) => {
+                            root.update-auto(on);
                         }
                         meta-enabled(on) => {
                             root.meta-enabled(on);

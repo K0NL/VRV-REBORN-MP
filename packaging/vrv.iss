@@ -61,6 +61,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
+; An update from inside VRV (/LAUNCH=1): start it again (see update.iss).
+Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Flags: nowait; Check: LaunchAfterUpdate
 
 [UninstallDelete]
 ; Folders the app may create next to itself. Your library/settings in
@@ -72,3 +74,5 @@ Type: filesandordirs; Name: "{app}\runtime_local"
 ; compiled in, so remove those on upgrade.
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\ui"
+
+#include "update.iss"

@@ -44,6 +44,9 @@ pub struct Store {
     /// Watching the library folders while VRV is open.
     #[serde(default)]
     pub library: LibraryPrefs,
+    /// Settings > Updates.
+    #[serde(default)]
+    pub updates: UpdatePrefs,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -80,6 +83,20 @@ pub struct PlaybackPrefs {
     /// Loudness levelling before the volume: 0 off, 1 level, 2 night.
     #[serde(default)]
     pub audio_leveling: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatePrefs {
+    /// Ask GitHub for a newer release when VRV starts (it only tells you;
+    /// installing is your click).
+    #[serde(default = "yes")]
+    pub check_at_start: bool,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        Self { check_at_start: true }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

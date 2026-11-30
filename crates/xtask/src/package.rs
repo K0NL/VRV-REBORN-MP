@@ -41,7 +41,15 @@ pub fn run(args: &Args) -> Result {
 
     // 1. Fresh release build of the app (the bridge DLL comes from `cargo xtask engine`).
     move_aside_if_locked(&rel.join("vrv-reborn.exe"));
-    run_cmd(Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())).current_dir(&app).args(["build", "-p", "vrv", "--release"]), "cargo build")?;
+    // --version also goes into the exe (VRV_VERSION): Settings > Updates
+    // compares it with GitHub's latest release.
+    let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    build.current_dir(&app).args(["build", "-p", "vrv", "--release"]);
+    match args.value("version") {
+        Some(v) => build.env("VRV_VERSION", v),
+        None => build.env_remove("VRV_VERSION"),
+    };
+    run_cmd(&mut build, "cargo build")?;
 
     if stage.exists() {
         std::fs::remove_dir_all(&stage).map_err(|e| format!("clear {}: {e}", stage.display()))?;

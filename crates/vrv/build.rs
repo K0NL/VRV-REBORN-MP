@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 fn main() {
     // 0. The Slint UI (ui/*.slint), compiled into the exe.
     slint_build::compile("ui/app.slint").expect("compile ui/app.slint");
+    // The release version (cargo xtask package --version) for Settings > Updates.
+    println!("cargo:rerun-if-env-changed=VRV_VERSION");
 
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = crate_dir.join("vrv.manifest");

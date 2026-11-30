@@ -32,6 +32,13 @@ What works on which card
    SmartScreen may warn you: click "More info", then "Run anyway".
 3. Start "VRV (REBORN MP)" from the Start menu or the desktop shortcut.
 
+Updating: Settings > Updates checks GitHub for a newer release (also when
+VRV starts, unless you turn that off; it only tells you). "Update to ..."
+downloads the installer, checks it against the SHA-256 GitHub lists for it,
+installs it over your copy and starts VRV again. Your library, settings and
+NVIDIA components stay. A copy from before this button existed updates by
+running the new installer once, as in step 2.
+
 
 2. Set up NVIDIA's components (one time)
 ----------------------------------------
@@ -134,6 +141,9 @@ Discover
 --------
 1. Discover (top bar) shows what's trending, popular this season, coming next
    season, all-time popular and top rated on AniList. Search finds any show.
+   The filters under the search box narrow a search down, or browse without
+   one: genres (shows with every genre you tick), year, season, format,
+   status and the order. "Load more" at the bottom brings the next 30.
 2. Open a show: its page lists every episode. "Find" on an episode (or "Find
    torrents" for the whole show) searches it with your search plugins, over
    the torrents' network. The best match is marked; results for another

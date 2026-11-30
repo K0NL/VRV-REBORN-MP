@@ -2,7 +2,7 @@
 // searches your plugins for a show's episodes. Layout only: the Rust side
 // (src/discover.rs, src/app.rs) fills everything in and does every action.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ShowCard, DiscoverRow, DiscoverView, DiscoverDetail, DiscoverEp, FindHit, FindView } from "structs.slint";
+import { Opt, ShowCard, DiscoverRow, DiscoverGenre, DiscoverView, DiscoverDetail, DiscoverEp, FindHit, FindView } from "structs.slint";
 import { T, Icon, Btn, IconBtn, Select, ScrollThumb } from "widgets.slint";
 import { Art, H1, H2, Lede, PosterCard, PosterGrid, EmptyBox } from "cards.slint";
 
@@ -52,6 +52,165 @@ component SearchBox inherits Rectangle {
                 color: Theme.faint;
             }
         }
+    }
+}
+
+// The genre filter: a button like Select's that opens a grid of genres to
+// tick. The grid stays open while you pick (a click outside closes it).
+// text: the genres picked ("" for none).
+component GenrePicker inherits Rectangle {
+    in property <[DiscoverGenre]> genres;
+    in property <string> text;
+    callback toggle(int);
+    callback clear();
+    property <int> cols: 3;
+    property <length> cw: 148px;
+    property <length> chip-h: 32px;
+    height: 34px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.line-hover : Theme.line;
+    background: Theme.well;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        T {
+            horizontal-stretch: 1;
+            text: root.text == "" ? "Any genre" : root.text;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                d: Icons.chevron-down;
+                width: 14px;
+                height: 14px;
+                color: Theme.muted;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            popup.show();
+        }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.cols * root.cw + (root.cols - 1) * 6px + 24px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.bg-2;
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: Theme.line-hover;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000099;
+            drop-shadow-offset-y: 8px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                Rectangle {
+                    height: Math.ceil(root.genres.length / root.cols) * (root.chip-h + 6px) - 6px;
+                    for g[i] in root.genres: Rectangle {
+                        x: Math.mod(i, root.cols) * (root.cw + 6px);
+                        y: Math.floor(i / root.cols) * (root.chip-h + 6px);
+                        width: root.cw;
+                        height: root.chip-h;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: g.on ? #4cb8ff80 : Theme.line;
+                        background: g.on ? Theme.blue-soft : chip-ta.has-hover ? Theme.panel-2 : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            T {
+                                horizontal-stretch: 1;
+                                text: g.label;
+                                font-size: 13px;
+                                color: g.on ? Theme.blue : Theme.text;
+                                overflow: elide;
+                            }
+                            if g.on: VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    d: Icons.check;
+                                    width: 14px;
+                                    height: 14px;
+                                    color: Theme.blue;
+                                }
+                            }
+                        }
+                        chip-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.toggle(i);
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    T {
+                        horizontal-stretch: 1;
+                        text: "Shows with every genre you pick.";
+                        font-size: 12px;
+                        color: Theme.faint;
+                    }
+                    Btn {
+                        text: "Clear";
+                        kind: "ghost";
+                        enabled: root.text != "";
+                        clicked => {
+                            root.clear();
+                        }
+                    }
+                    Btn {
+                        text: "Done";
+                        kind: "primary";
+                        clicked => {
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The year filter: digits only; the edge turns red when it isn't a year.
+component YearBox inherits Rectangle {
+    in property <bool> bad;
+    in-out property <string> text;
+    callback edited(string);
+    height: 34px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.bad ? Theme.bad : input.has-focus ? Theme.blue : Theme.line;
+    background: Theme.well;
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 14px;
+        selection-background-color: #2f8bff80;
+        single-line: true;
+        input-type: number;
+        edited => {
+            root.edited(self.text);
+        }
+    }
+    if root.text == "": T {
+        x: 10px;
+        height: parent.height;
+        text: "Any year";
+        color: Theme.faint;
     }
 }
 
@@ -128,11 +287,20 @@ component PosterRow inherits Rectangle {
 export component DiscoverPage inherits Rectangle {
     in property <DiscoverView> view;
     in-out property <string> query;
+    in-out property <string> year;
     in-out property <length> scroll <=> fl.content-y;
     callback search(string);
     callback clear-search();
     callback open(string);
     callback retry();
+    // A filter changed: "genre" (toggle that genre), "genres" (none),
+    // "season", "format", "status", "sort" (that index), "clear" (all).
+    callback filter(string, int);
+    callback year-edited(string);
+    callback more();
+    // The filter bar fits a 960 px window when its boxes are narrower.
+    property <bool> narrow: root.width < 1120px;
+    property <length> select-w: narrow ? 118px : 136px;
     fl := Flickable {
         content-width: self.width;
         content-height: lay.preferred-height;
@@ -167,11 +335,75 @@ export component DiscoverPage inherits Rectangle {
                         root.search(root.query);
                     }
                 }
-                if view.search != "": Btn {
+                if view.results-mode: Btn {
                     text: "Back to the lists";
                     kind: "ghost";
                     clicked => {
                         root.clear-search();
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 10px;
+                spacing: 8px;
+                alignment: start;
+                GenrePicker {
+                    width: narrow ? 168px : 196px;
+                    genres: view.genres;
+                    text: view.genres-text;
+                    toggle(i) => {
+                        root.filter("genre", i);
+                    }
+                    clear => {
+                        root.filter("genres", 0);
+                    }
+                }
+                YearBox {
+                    width: narrow ? 92px : 104px;
+                    text <=> root.year;
+                    bad: view.year-bad;
+                    edited(t) => {
+                        root.year-edited(t);
+                    }
+                }
+                Select {
+                    width: select-w;
+                    options: view.seasons;
+                    index: view.season-index;
+                    selected(i) => {
+                        root.filter("season", i);
+                    }
+                }
+                Select {
+                    width: select-w;
+                    options: view.formats;
+                    index: view.format-index;
+                    selected(i) => {
+                        root.filter("format", i);
+                    }
+                }
+                Select {
+                    width: select-w + 4px;
+                    options: view.statuses;
+                    index: view.status-index;
+                    selected(i) => {
+                        root.filter("status", i);
+                    }
+                }
+                Select {
+                    width: select-w + 18px;
+                    options: view.sorts;
+                    index: view.sort-index;
+                    selected(i) => {
+                        root.filter("sort", i);
+                    }
+                }
+                if view.filtered: Btn {
+                    height: 34px;
+                    text: narrow ? "Clear" : "Clear filters";
+                    kind: "ghost";
+                    clicked => {
+                        root.filter("clear", 0);
                     }
                 }
             }
@@ -193,17 +425,48 @@ export component DiscoverPage inherits Rectangle {
                     }
                 }
             }
-            if view.search != "" && view.results.length > 0: H2 {
-                text: "Results for “" + view.search + "”";
-                count: view.results.length;
+            if view.results-mode && view.results.length > 0: H2 {
+                text: view.heading;
+                // The count once every page is in.
+                count: view.more || view.stale ? -1 : view.results.length;
             }
-            if view.search != "": PosterGrid {
+            // An earlier search's results, dimmed while the new ones come.
+            if view.results-mode: PosterGrid {
                 shows: view.results;
+                opacity: view.stale ? 0.35 : 1;
+                animate opacity { duration: 150ms; }
                 open(k) => {
                     root.open(k);
                 }
             }
-            if view.search == "": VerticalLayout {
+            if view.results-mode && view.more-error != "": HorizontalLayout {
+                padding-top: 28px;
+                spacing: 12px;
+                alignment: center;
+                T {
+                    text: view.more-error;
+                    color: Theme.warn;
+                }
+                Btn {
+                    text: "Try again";
+                    kind: "ghost";
+                    clicked => {
+                        root.retry();
+                    }
+                }
+            }
+            if view.results-mode && view.more && view.more-error == "": HorizontalLayout {
+                padding-top: 28px;
+                alignment: center;
+                Btn {
+                    text: view.searching ? "Loading…" : "Load more";
+                    enabled: !view.searching;
+                    clicked => {
+                        root.more();
+                    }
+                }
+            }
+            if !view.results-mode: VerticalLayout {
                 for r in view.rows: VerticalLayout {
                     H2 {
                         text: r.title;

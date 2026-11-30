@@ -19,6 +19,7 @@ mod preview;
 mod status;
 mod subs;
 mod torrents;
+mod update;
 mod video;
 mod watch;
 

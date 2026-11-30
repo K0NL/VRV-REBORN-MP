@@ -429,8 +429,9 @@ fn place(root: &Path, pin: &Pin, src: &Path) -> Result {
     })
 }
 
-/// Streams `url` into `to` through a .part file, checking the SHA-256 at the end.
-fn download(url: &str, to: &Path, sha: &str, progress: Progress, cancel: &AtomicBool) -> Result {
+/// Streams `url` into `to` through a .part file, checking the SHA-256 at the end
+/// (`sha` in upper-case hex). VRV's updater uses it for release installers too.
+pub fn download(url: &str, to: &Path, sha: &str, progress: Progress, cancel: &AtomicBool) -> Result {
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(30)).timeout_read(Duration::from_secs(60)).build();
     let resp = agent.get(url).call().map_err(|e| format!("download {url}: {e}"))?;
     let total = resp.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);

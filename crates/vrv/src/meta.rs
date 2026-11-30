@@ -7,10 +7,10 @@
 //!
 //! Stored in %APPDATA%\VRV-REBORN\metadata.json; images are cached once in
 //! %APPDATA%\VRV-REBORN\meta\<anilist id>\ (ShowMeta holds "<id>/<file>").
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,24 @@ pub struct MetaStore {
 
 fn yes() -> bool {
     true
+}
+
+impl Job {
+    /// You asked for it: it goes ahead of background lookups, at once.
+    fn urgent(&self) -> bool {
+        matches!(self, Job::Search { .. } | Job::Fetch { manual: true, .. } | Job::Discover { .. })
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Job::Lookup { .. } => "lookup",
+            Job::Fetch { .. } => "fetch",
+            Job::Search { .. } => "match search",
+            Job::Discover { request: crate::discover::Request::Rows } => "discover rows",
+            Job::Discover { request: crate::discover::Request::Search(..) } => "discover search",
+            Job::Discover { request: crate::discover::Request::Show(_) } => "discover show",
+        }
+    }
 }
 
 pub enum Job {
@@ -199,22 +217,64 @@ impl MetaStore {
     }
 }
 
-/// The background worker: one request at a time, paced for AniList's limit.
-pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'static) -> Sender<Job> {
+/// A matched show to finish: its images and Kitsu's episode list.
+struct Build {
+    key: String,
+    media: Value,
+    query: String,
+    manual: bool,
+}
+
+/// The background worker: one AniList request at a time, paced for its
+/// limit. A matched show's images and Kitsu's episode list (seconds for a
+/// long show) are fetched on a second thread, so a search you ask for never
+/// waits behind them; picks from Fix match go first there too.
+pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + Sync + 'static) -> Sender<Job> {
     let (tx, rx): (Sender<Job>, Receiver<Job>) = channel();
+    let (build_tx, build_rx): (Sender<Build>, Receiver<Build>) = channel();
+    let notify = std::sync::Arc::new(notify);
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(20))
+        .user_agent("VRV-REBORN-MP (personal media player)")
+        .build();
+    {
+        let (notify, agent) = (notify.clone(), agent.clone());
+        std::thread::Builder::new()
+            .name("vrv-metadata-build".into())
+            .spawn(move || {
+                let mut queue: VecDeque<Build> = VecDeque::new();
+                loop {
+                    while let Ok(b) = build_rx.try_recv() {
+                        queue.push_back(b);
+                    }
+                    if queue.is_empty() {
+                        match build_rx.recv() {
+                            Ok(b) => queue.push_back(b),
+                            Err(_) => break,
+                        }
+                    }
+                    let first = queue.iter().position(|b| b.manual).unwrap_or(0);
+                    let Some(b) = queue.remove(first) else { continue };
+                    let started = Instant::now();
+                    let meta = build(&agent, &cache_dir, &b.media, &b.query, b.manual);
+                    crate::app::tlog(&format!("meta: images and episodes took {} ms, {} waiting", started.elapsed().as_millis(), queue.len()));
+                    notify(MetaEvent::Updated { meta, key: b.key });
+                }
+            })
+            .expect("metadata build worker");
+    }
     std::thread::Builder::new()
         .name("vrv-metadata".into())
         .spawn(move || {
-            let agent = ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(20))
-                .user_agent("VRV-REBORN-MP (personal media player)")
-                .build();
-            let mut last = Instant::now() - MIN_GAP;
+            let mut pace = Pace::default();
             let send = |e: MetaEvent| notify(e);
-            let mut queue: std::collections::VecDeque<Job> = std::collections::VecDeque::new();
+            let finish = |key: String, media: Value, query: String, manual: bool| {
+                let _ = build_tx.send(Build { key, media, query, manual });
+            };
+            let mut queue: VecDeque<Job> = VecDeque::new();
             loop {
                 // Take everything waiting, then run what you asked for first
-                // (Fix match searches and picks) ahead of background lookups.
+                // (Discover, Fix match) ahead of background lookups.
                 while let Ok(j) = rx.try_recv() {
                     queue.push_back(j);
                 }
@@ -224,10 +284,26 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'sta
                         Err(_) => break,
                     }
                 }
-                let urgent = queue.iter().position(|j| matches!(j, Job::Search { .. } | Job::Fetch { manual: true, .. } | Job::Discover { .. }));
+                drop_stale_searches(&mut queue);
+                let urgent = queue.iter().position(Job::urgent);
+                // AniList's limit: wait, but take what you ask for meanwhile.
+                let wait = pace.wait(urgent.is_some(), Instant::now());
+                if !wait.is_zero() {
+                    match rx.recv_timeout(wait) {
+                        Ok(j) => queue.push_back(j),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                    continue;
+                }
                 let Some(job) = urgent.and_then(|i| queue.remove(i)).or_else(|| queue.pop_front()) else { continue };
+                // Every job makes one AniList request.
+                pace.sent_at(Instant::now());
+                // Test runs (VRV_TEST_PAGE) log what each job took.
+                let (kind, started) = (job.kind(), Instant::now());
+                crate::app::tlog(&format!("meta: {kind} starts, {} waiting", queue.len()));
                 match job {
-                    Job::Search { query } => match graphql(&agent, &mut last, search_query(), json!({ "q": query, "n": 8 })) {
+                    Job::Search { query } => match graphql(&agent, search_query(), json!({ "q": query, "n": 8 })) {
                         Ok(v) => {
                             let results = media_list(&v).into_iter().map(|m| summary(&m)).collect();
                             send(MetaEvent::SearchResults { query, results });
@@ -235,9 +311,9 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'sta
                         Err(e) => send(MetaEvent::Failed { key: None, error: e }),
                     },
                     Job::Lookup { key, query } => {
-                        let r = graphql(&agent, &mut last, search_query(), json!({ "q": query, "n": 1 }));
+                        let r = graphql(&agent, search_query(), json!({ "q": query, "n": 1 }));
                         match r.map(|v| media_list(&v).into_iter().next()) {
-                            Ok(Some(m)) => send(MetaEvent::Updated { meta: build(&agent, &cache_dir, &m, &query, false), key }),
+                            Ok(Some(m)) => finish(key, m, query, false),
                             Ok(None) => send(MetaEvent::Updated {
                                 meta: ShowMeta { query, not_found: true, fetched: crate::library::now(), ..Default::default() },
                                 key,
@@ -248,24 +324,39 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'sta
                     // Same client and pacing as the lookups: AniList allows 30 a minute.
                     Job::Discover { request } => {
                         let (q, vars) = crate::discover::query(&request, crate::library::now() as i64);
-                        let result = graphql(&agent, &mut last, &q, vars);
+                        let result = graphql(&agent, &q, vars);
                         send(MetaEvent::Discover { request, result });
                     }
                     Job::Fetch { key, id, manual, query } => {
                         let q = format!("query($id:Int){{Media(id:$id,type:ANIME){{{MEDIA_FIELDS}}}}}");
-                        match graphql(&agent, &mut last, &q, json!({ "id": id })) {
+                        match graphql(&agent, &q, json!({ "id": id })) {
                             Ok(v) => match v.pointer("/data/Media").cloned() {
-                                Some(m) if !m.is_null() => send(MetaEvent::Updated { meta: build(&agent, &cache_dir, &m, &query, manual), key }),
+                                Some(m) if !m.is_null() => finish(key, m, query, manual),
                                 _ => send(MetaEvent::Failed { key: Some(key), error: format!("AniList id {id} not found") }),
                             },
                             Err(e) => send(MetaEvent::Failed { key: Some(key), error: e }),
                         }
                     }
                 }
+                crate::app::tlog(&format!("meta: {kind} took {} ms", started.elapsed().as_millis()));
             }
         })
         .expect("metadata worker");
     tx
+}
+
+/// Keeps only the newest Discover search waiting: the filters can change
+/// several times while AniList's rate limit holds a request back, and only
+/// the last one is still on screen.
+fn drop_stale_searches(queue: &mut VecDeque<Job>) {
+    let is_search = |j: &Job| matches!(j, Job::Discover { request: crate::discover::Request::Search(..) });
+    let Some(newest) = queue.iter().rposition(is_search) else { return };
+    let mut i = 0;
+    queue.retain(|j| {
+        let keep = i == newest || !is_search(j);
+        i += 1;
+        keep
+    });
 }
 
 fn search_query() -> &'static str {
@@ -274,12 +365,49 @@ fn search_query() -> &'static str {
     Q.get_or_init(|| format!("query($q:String,$n:Int){{Page(perPage:$n){{media(search:$q,type:ANIME,sort:SEARCH_MATCH){{{MEDIA_FIELDS}}}}}}}"))
 }
 
-fn graphql(agent: &ureq::Agent, last: &mut Instant, query: &str, vars: Value) -> Result<Value, String> {
+/// AniList's rate limit: 30 requests a minute while it's "degraded" (its
+/// X-RateLimit-Remaining counted down from 29 on 2026-11-30), taken in
+/// bursts. What you ask for (Discover, Fix match) goes at once, up to LIMIT
+/// in any minute; lookups in the background keep MIN_GAP apart and use at
+/// most BACKGROUND of the minute, so they never hold a search back.
+#[derive(Default)]
+struct Pace {
+    /// When the requests of the last minute went out, oldest first.
+    sent: VecDeque<Instant>,
+}
+
+const WINDOW: Duration = Duration::from_secs(60);
+const LIMIT: usize = 27;
+const BACKGROUND: usize = 18;
+
+impl Pace {
+    /// How long a request has to wait at `now` (zero: send it).
+    fn wait(&mut self, urgent: bool, now: Instant) -> Duration {
+        while self.sent.front().is_some_and(|&t| now.saturating_duration_since(t) >= WINDOW) {
+            self.sent.pop_front();
+        }
+        let cap = if urgent { LIMIT } else { BACKGROUND };
+        let mut wait = Duration::ZERO;
+        // Until enough of the minute's requests are a minute old.
+        if self.sent.len() >= cap {
+            let t = self.sent[self.sent.len() - cap];
+            wait = WINDOW.saturating_sub(now.saturating_duration_since(t));
+        }
+        if let (false, Some(&last)) = (urgent, self.sent.back()) {
+            wait = wait.max(MIN_GAP.saturating_sub(now.saturating_duration_since(last)));
+        }
+        wait
+    }
+
+    fn sent_at(&mut self, t: Instant) {
+        self.sent.push_back(t);
+    }
+}
+
+/// One AniList request; the worker paces them (see Pace).
+fn graphql(agent: &ureq::Agent, query: &str, vars: Value) -> Result<Value, String> {
     let body = json!({ "query": query, "variables": vars }).to_string();
     for attempt in 0..3 {
-        let wait = MIN_GAP.saturating_sub(last.elapsed());
-        std::thread::sleep(wait);
-        *last = Instant::now();
         match agent.post(API).set("Content-Type", "application/json").set("Accept", "application/json").send_string(&body) {
             Ok(r) => {
                 let text = r.into_string().map_err(|e| e.to_string())?;
@@ -583,6 +711,107 @@ pub fn search_name(folder_title: &str, episode_titles: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Discover's filter queries as AniList answers them (network).
+    #[test]
+    #[ignore]
+    fn live_discover_filters() {
+        use crate::discover::{Discover, Filters, query};
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
+        let mut d = Discover::default();
+        let run = |d: &mut Discover, r: crate::discover::Request| {
+            let (q, vars) = query(&r, 0);
+            let v = graphql(&agent, &q, vars).expect("AniList answers");
+            assert!(d.accept(&r, Ok(v)));
+        };
+        // Action + Fantasy, TV, finished, 2023: every show has all of it.
+        let mut f = Filters { year: Some(2023), format: 1, status: 2, ..Filters::default() };
+        f.toggle_genre(0);
+        f.toggle_genre(5);
+        let r = d.search_for(f).unwrap();
+        run(&mut d, r);
+        assert!(!d.results.is_empty());
+        for id in &d.results {
+            let s = &d.shows[id];
+            assert!(s.genres.iter().any(|g| g == "Action") && s.genres.iter().any(|g| g == "Fantasy"), "{} {:?}", s.title(), s.genres);
+            assert_eq!((s.format.as_str(), s.status.as_str(), s.year), ("TV", "FINISHED", Some(2023)), "{}", s.title());
+        }
+        println!("Action+Fantasy TV finished 2023: {} shows, first {}", d.results.len(), d.shows[&d.results[0]].title());
+        // Text and a season.
+        let r = d.search_for(Filters { text: "frieren".into(), season: 4, ..Filters::default() }).unwrap();
+        run(&mut d, r);
+        let s = &d.shows[&d.results[0]];
+        assert_eq!(s.season, "FALL");
+        println!("frieren in fall: {} shows, first {} ({} {:?})", d.results.len(), s.title(), s.season, s.year);
+        // A sort alone, and Load more: page 2 adds 30 other shows.
+        let r = d.search_for(Filters { sort: 3, ..Filters::default() }).unwrap();
+        run(&mut d, r);
+        assert_eq!((d.results.len(), d.more), (30, true));
+        let r = d.next_page().unwrap();
+        run(&mut d, r);
+        assert_eq!((d.results.len(), d.page), (60, 2));
+        let scores: Vec<Option<u32>> = d.results.iter().map(|i| d.shows[i].score).collect();
+        assert!(scores.windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
+        println!("highest rated, 2 pages: {} shows, scores {:?} .. {:?}", d.results.len(), scores[0], scores[59]);
+    }
+
+    #[test]
+    fn pace_keeps_room_for_what_you_ask_for() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut p = Pace::default();
+        assert_eq!(p.wait(false, at(0)), Duration::ZERO);
+        p.sent_at(at(0));
+        // Lookups keep MIN_GAP apart; what you ask for goes at once.
+        assert_eq!(p.wait(false, at(1000)), Duration::from_millis(1200));
+        assert_eq!(p.wait(true, at(1000)), Duration::ZERO);
+        // 18 lookups in a minute: the next waits until the first is a minute
+        // old, while a search still goes at once.
+        for i in 1..18 {
+            p.sent_at(at(2200 * i));
+        }
+        assert_eq!(p.wait(false, at(39_600)), Duration::from_millis(20_400));
+        assert_eq!(p.wait(true, at(39_600)), Duration::ZERO);
+        // 27 in the minute: searches wait too.
+        for i in 0..9 {
+            p.sent_at(at(40_000 + 100 * i));
+        }
+        assert_eq!(p.wait(true, at(41_000)), Duration::from_millis(19_000));
+        assert_eq!(p.wait(false, at(41_000)), Duration::from_millis(38_800));
+        // A minute after the last one, nothing is left to wait for.
+        assert_eq!(p.wait(false, at(101_000)), Duration::ZERO);
+        assert!(p.sent.is_empty());
+    }
+
+    #[test]
+    fn only_the_newest_discover_search_waits() {
+        use crate::discover::{Filters, Request};
+        let search = |t: &str| Job::Discover { request: Request::Search(Filters { text: t.into(), ..Filters::default() }, 1) };
+        let mut queue: std::collections::VecDeque<Job> = [
+            search("a"),
+            Job::Lookup { key: "k".into(), query: "show".into() },
+            Job::Discover { request: Request::Rows },
+            search("ab"),
+            Job::Discover { request: Request::Show(5) },
+            search("abc"),
+        ]
+        .into();
+        drop_stale_searches(&mut queue);
+        let left: Vec<String> = queue
+            .iter()
+            .map(|j| match j {
+                Job::Discover { request: Request::Search(f, _) } => format!("search {}", f.text),
+                Job::Discover { request } => format!("{request:?}"),
+                Job::Lookup { query, .. } => format!("lookup {query}"),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(left, ["lookup show", "Rows", "Show(5)", "search abc"]);
+        let mut empty = std::collections::VecDeque::new();
+        drop_stale_searches(&mut empty);
+        assert!(empty.is_empty());
+    }
+
     #[test]
     fn episode_titles_from_anilist() {
         assert_eq!(parse_episode_title("Episode 1 - The Journey's End"), Some((1, "The Journey's End".into())));
@@ -598,8 +827,7 @@ mod tests {
     #[ignore]
     fn live_anilist_lookup_and_images() {
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
-        let mut last = Instant::now() - MIN_GAP;
-        let v = graphql(&agent, &mut last, search_query(), json!({ "q": "Frieren", "n": 1 })).expect("AniList answers");
+        let v = graphql(&agent, search_query(), json!({ "q": "Frieren", "n": 1 })).expect("AniList answers");
         let m = media_list(&v).into_iter().next().expect("a match");
         let dir = std::env::temp_dir().join(format!("vrv-meta-test-{}", std::process::id()));
         let meta = build(&agent, &dir, &m, "Frieren", false);

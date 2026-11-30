@@ -101,7 +101,9 @@ A torrent client built in, in Rust ([rqbit](https://github.com/ikatson/rqbit)):
 Only download what you have the right to. VRV doesn't come with, recommend or search any site by itself.
 
 ### Discover new shows
-- **Discover tab:** what's trending, popular this season, coming next season, all-time popular and top rated on [AniList](https://anilist.co), and a search. A show's page has its banner, description and genres, and every episode with its title and thumbnail where AniList has them. Shows you already have are marked "In your library".
+- **Discover tab:** what's trending, popular this season, coming next season, all-time popular and top rated on [AniList](https://anilist.co), and a search.
+- **Filters**, with or without a search: genres (a show has every genre you tick), year, season, format (TV, movie, OVA…), status (airing, finished…) and the order (best match, most popular, trending, highest rated, newest, title). Results come 30 at a time, with **Load more** for the next.
+- **A show's page** has its banner, description and genres, and every episode with its title and thumbnail where AniList has them. Shows you already have are marked "In your library".
 - **Find an episode:** **Find** on an episode (or **Find torrents** for the whole show) searches it with your search plugins, over the torrents' network. Results are ranked: the right episode and season first (releases of another episode or season are faded), then 1080p, then seeders, with the **Best match** marked. The show's other names (English, romaji, a sequel's "S2") are one click away.
 - **Play** streams the episode with the built-in torrent client; from a batch torrent VRV takes only that episode's file. **Download** adds it to Downloads with that episode ticked.
 
@@ -124,8 +126,10 @@ NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in
 | **Home**: continue watching and your shows | **Library**: folders and every show |
 | ![Show page for Call of the Night with banner, cover, synopsis and episode list](docs/screenshots/05-show-page.jpg) | ![The Enhance drawer, Picture tab, during playback](docs/screenshots/02-enhance-drawer.jpg) |
 | **Show page**: info from AniList, episodes | **Enhance → Picture**: upscaling, double SR, denoise… |
-| ![Settings page with every engine feature green and all NVIDIA components installed](docs/screenshots/08-settings.jpg) | ![NVIDIA features panel while setting up](docs/screenshots/06-nvidia-setup.jpg) |
-| **Settings**: everything detected after the NVIDIA setup | **NVIDIA features**: setting up (browser open for the SDK) |
+| ![Discover page with AniList's trending now and popular this season rows](docs/screenshots/06-discover.jpg) | ![Discover's genre picker open over Action and Fantasy TV shows sorted by rating](docs/screenshots/09-discover-filters.jpg) |
+| **Discover**: what's trending and new on AniList | **Discover filters**: genres, year, season, format, status, sort |
+| ![Discover page for Frieren with its banner, synopsis and episodes, each with a Find button](docs/screenshots/10-discover-show.jpg) | ![Settings page with every engine feature green and all NVIDIA components installed, DLSS NR included](docs/screenshots/08-settings.jpg) |
+| **A show on Discover**: every episode, with Find | **Settings**: everything detected after the NVIDIA setup |
 
 **Seek-bar preview:** hover the bar and see the frame at that point.
 
@@ -184,6 +188,8 @@ Anything can be changed in the **Enhance** panel (`E`). A preset is a starting p
 
 The RTX Video SDK is optional: without it you still get DLSS, NVIDIA VFG and RTX Video SR High bitrate/Streaming. It adds RTX Video HDR, the Standard SR tiers and Smart SR.
 
+**Updates:** **Settings → Updates** checks this repository's releases (also when VRV starts, unless you turn that off; it only tells you). **Update to …** downloads the installer, checks it against the SHA-256 GitHub lists for it, installs it over your copy and starts VRV again: your library, settings and NVIDIA components stay. A copy from before this button existed updates by running the new installer once.
+
 The full step-by-step guide, keyboard shortcuts and troubleshooting are in **[SETUP.txt](SETUP.txt)**, which is also installed next to the app.
 
 ---
@@ -223,6 +229,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | **Torrents: play while downloading** | ✅ On the test PC only | A local seeder on the loopback adapter, no internet: a 158 MB episode played while about a third of it had arrived, and its subtitles kept coming to the end (scan done at 116 s). Engine tests: download, reading any part of a file early, saving to a chosen folder, removing while keeping finished files |
 | **Torrents held to one network (VPN)** | ✅ On the test PC only | Tests: held to the loopback adapter, connections and datagrams to outside addresses are refused at once; held to an adapter, every socket uses its address (the ProtonVPN adapter: 10.2.0.2) |
 | Search plugins (Lua) | ✅ Sandbox and format | Tests: no file, program or module access; runaway plugins stopped; a qBittorrent-style plugin ported to Lua read a sample results page |
+| **Updates** | ✅ Works | A test copy that called itself 2026.11.29.4 found 2026.11.30 on GitHub, downloaded its installer (SHA-256 matched GitHub's), started a stand-in installer silently and closed itself; the installer waited for it to close, then ran its start step. The installer's wait and start hooks were also tested on their own |
 | **AI noise reduction (DLSS NR)** | ✅ Works on RTX 50 | NVIDIA's signed 310.8.0.0 copied from a Veyra install through VRV's checks; the engine loaded it from `nr-original` and created DLSS NR (NGX feature 18). At 1080p it took about 8–17 ms a frame (p95) on the RTX 5070. With RTX Video SR to 4K and VFG 4X the total was 43.6 ms against 41.7 ms for 24 fps, measured while another video played on the same GPU: use it with SR, or with frame generation below 4X |
 | **Discover** | ✅ Works | Live from AniList: the five rows in one request (20 shows each), search, and a show's page with its 28 episode titles and thumbnails |
 | **Find: search, rank, play** | ✅ On the test PC | A real search with a user's plugin over the ProtonVPN adapter: 48 results for one episode. A sequel's releases with more seeders came first, so the ranking now reads seasons (a test is built from that search). Play on a three-episode batch from a local seeder downloaded only episode 2 and streamed it |
@@ -311,7 +318,8 @@ cargo xtask package --public --installer
 ```
 crates/
   vrv/        The app: Rust + Slint (ui/*.slint). Library, metadata, Discover and Find
-              (src/discover.rs), library folder watching (src/watch.rs), player, drawer,
+              (src/discover.rs), library folder watching (src/watch.rs), updates
+              (src/update.rs), player, drawer,
               seek previews (src/preview.rs), NVIDIA setup page (src/nvidia.rs)
   player/     Safe Rust wrapper over the engine bridge (settings, tracks, chapters, thumbnails)
   veyra-sys/  Raw FFI to veyra_capi.dll; build.rs stages the engine DLLs

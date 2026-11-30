@@ -1,7 +1,7 @@
 // Home, Library, Show and Settings pages (web UI: homePage/libraryPage/
 // showPage/settingsPage in app.js).
 import { Theme, Icons } from "theme.slint";
-import { ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView } from "structs.slint";
+import { ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView } from "structs.slint";
 import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb } from "widgets.slint";
 import { Art, H1, H2, Lede, WideCard, PosterGrid, EmptyBox, ListItem } from "cards.slint";
 
@@ -580,11 +580,16 @@ export component SettingsPage inherits Rectangle {
     in property <bool> auto-subs: true;
     in property <bool> watch-folders: true;
     in property <NvView> nv;
+    in property <UpdateView> upd;
     in-out property <length> scroll <=> fl.content-y;
     callback autoplay-changed(bool);
     callback auto-subs-changed(bool);
     callback watch-folders-changed(bool);
     callback rescan();
+    callback update-check();
+    callback update-install();
+    callback update-page();
+    callback update-auto(bool);
     callback meta-enabled(bool);
     callback meta-refresh();
     callback add-folder();
@@ -945,6 +950,98 @@ export component SettingsPage inherits Rectangle {
                             root.rescan();
                         }
                     }
+                }
+            }
+            H2 {
+                text: "Updates";
+            }
+            VerticalLayout {
+                spacing: 8px;
+                max-width: 900px;
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        T {
+                            text: upd.current;
+                        }
+                        if upd.status != "": T {
+                            text: upd.status;
+                            color: upd.warn ? Theme.warn : upd.available ? Theme.blue : Theme.muted;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                        if upd.progress >= 0: Rectangle {
+                            height: 4px;
+                            border-radius: 2px;
+                            background: Theme.line;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * Math.clamp(upd.progress, 0, 1);
+                                height: parent.height;
+                                border-radius: 2px;
+                                background: Theme.blue;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if upd.available: Btn {
+                                text: "Update to " + upd.latest;
+                                kind: "primary";
+                                enabled: !upd.busy;
+                                clicked => {
+                                    root.update-install();
+                                }
+                            }
+                            if upd.available: Btn {
+                                text: "What’s new";
+                                kind: "ghost";
+                                clicked => {
+                                    root.update-page();
+                                }
+                            }
+                            if !upd.available: Btn {
+                                text: upd.busy ? "Checking…" : "Check for updates";
+                                enabled: upd.can-check && !upd.busy;
+                                clicked => {
+                                    root.update-check();
+                                }
+                            }
+                        }
+                    }
+                }
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "Check for updates when VRV starts";
+                        }
+                        T {
+                            text: "It only tells you; installing is your click.";
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            checked: upd.check-at-start;
+                            toggled(on) => {
+                                root.update-auto(on);
+                            }
+                        }
+                    }
+                }
+                T {
+                    text: "Updates come from the project’s GitHub releases. VRV checks the download against the SHA-256 GitHub lists for it, then installs it over this copy and starts again: your library, settings and NVIDIA components stay.";
+                    color: Theme.faint;
+                    font-size: 12px;
+                    wrap: word-wrap;
                 }
             }
             H2 {

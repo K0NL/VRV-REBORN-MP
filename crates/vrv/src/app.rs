@@ -23,8 +23,8 @@ use crate::presets::{self, PRESETS};
 use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
-    AudioOut, ChainNode, ChainRow, ChipItem, ContinueCard, DiscoverDetail, DiscoverEp, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
-    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, ShowCard, ShowDetail, SubView, TrackItem, VrrView,
+    AudioOut, ChainNode, ChainRow, ChipItem, ContinueCard, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
+    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, ShowCard, ShowDetail, SubView, TrackItem, UpdateView, VrrView,
 };
 
 thread_local! {
@@ -353,11 +353,16 @@ pub struct App {
     watcher: Option<crate::watch::Watcher>,
     /// The Discover tab (AniList rows, searches, show pages).
     discover: crate::discover::Discover,
+    /// Counts filter changes: a search waits 400 ms and goes only if this is
+    /// still its number (several genres ticked in a row make one request).
+    discover_wait: u64,
     /// Find: the torrent search window for a Discover show.
     find: Option<crate::discover::Find>,
     /// What to do with the torrent Find added once its details come: the
     /// link it is for, the episode, play or not.
     torrent_intent: Option<(String, crate::discover::Intent)>,
+    /// Settings > Updates.
+    updater: crate::update::Updater,
     /// Bumped by every folder change; a re-read waits until they stop.
     library_changes: u64,
 }
@@ -486,8 +491,10 @@ pub fn run() {
             watcher: None,
             library_changes: 0,
             discover: Default::default(),
+            discover_wait: 0,
             find: None,
             torrent_intent: None,
+            updater: Default::default(),
         });
     });
     ui.show().expect("show window");
@@ -670,6 +677,9 @@ fn wire(ui: &MainWindow) {
         }
     });
     ui.on_discover_retry(|| with_app(|a| a.discover_retry()));
+    ui.on_discover_filter(|kind, i| with_app(move |a| a.discover_filter(kind.as_str(), i)));
+    ui.on_discover_year_edited(|t| with_app(move |a| a.discover_year(t.as_str())));
+    ui.on_discover_more(|| with_app(|a| a.discover_more()));
     // 0: the whole show.
     ui.on_discover_find(|n| with_app(move |a| a.find_open(u32::try_from(n).ok().filter(|n| *n > 0))));
     ui.on_discover_library(|k| with_app(move |a| a.navigate(Page::Show(k.to_string()))));
@@ -699,6 +709,21 @@ fn wire(ui: &MainWindow) {
             if let Some(ui) = a.ui() {
                 ui.set_watch_folders(on);
             }
+        })
+    });
+    ui.on_update_check(|| with_app(|a| a.update_check(false)));
+    ui.on_update_install(|| with_app(|a| a.update_install()));
+    ui.on_update_page(|| {
+        with_app(|a| {
+            let page = a.updater.latest.as_ref().map(|r| r.page.clone()).filter(|p| p.starts_with("https://github.com/"));
+            crate::display::open_url(&page.unwrap_or_else(|| crate::update::RELEASES.to_string()));
+        })
+    });
+    ui.on_update_auto(|on| {
+        with_app(move |a| {
+            a.store.updates.check_at_start = on;
+            a.store.save();
+            a.render_update();
         })
     });
     ui.on_rescan(|| {
@@ -914,11 +939,15 @@ fn open_or_log(url: &str) {
     }
 }
 
-fn tlog(msg: &str) {
+pub(crate) fn tlog(msg: &str) {
     if std::env::var_os("VRV_TEST_PAGE").is_some() {
         use std::io::Write;
+        // The metadata worker logs too: one writer at a time, a line a write.
+        static ONE: Mutex<()> = Mutex::new(());
+        let line = format!("{:?} {msg}\n", std::time::SystemTime::now());
+        let _held = ONE.lock();
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(library::data_dir().join("test.log")) {
-            let _ = writeln!(f, "{:?} {msg}", std::time::SystemTime::now());
+            let _ = f.write_all(line.as_bytes());
         }
     }
 }
@@ -952,6 +981,7 @@ impl App {
         ui.set_autoplay(self.store.playback.autoplay_next);
         ui.set_auto_subs(self.store.playback.auto_subs);
         ui.set_watch_folders(self.store.library.watch);
+        self.render_update();
         self.tick_timer.start(TimerMode::Repeated, Duration::from_millis(500), || with_app(|a| a.tick()));
         self.boot(1);
     }
@@ -1019,6 +1049,12 @@ impl App {
                             a.torrent_start();
                         }
                         a.test_hook();
+                        // Settings > Updates: installers from earlier updates go;
+                        // GitHub is asked once VRV has settled.
+                        std::thread::spawn(crate::update::clean_downloads);
+                        if a.store.updates.check_at_start && crate::update::current().is_some() && std::env::var_os("VRV_TEST_PAGE").is_none() {
+                            Timer::single_shot(Duration::from_secs(8), || with_app(|a| a.update_check(true)));
+                        }
                     });
                     Timer::single_shot(Duration::from_millis(700), || with_app(|a| {
                         if let Some(ui) = a.ui() {
@@ -1062,6 +1098,18 @@ impl App {
         if std::env::var("VRV_TEST_NVIDIA").as_deref() == Ok("setup") {
             Timer::single_shot(Duration::from_secs(3), || with_app(|a| a.nv_setup()));
         }
+        // VRV_TEST_UPDATE=check | install: Settings → Updates, 3 s in (install
+        // also presses "Update to" once the check found a newer release).
+        if let Ok(how) = std::env::var("VRV_TEST_UPDATE") {
+            Timer::single_shot(Duration::from_secs(3), move || {
+                with_app(move |a| {
+                    a.update_check(false);
+                    if how == "install" {
+                        Timer::single_shot(Duration::from_secs(4), || with_app(|a| a.update_install()));
+                    }
+                })
+            });
+        }
         // VRV_TEST_NVIDIA=nr: Settings → NVIDIA features → DLSS NR → Copy from Veyra, 3 s in.
         if std::env::var("VRV_TEST_NVIDIA").as_deref() == Ok("nr") {
             Timer::single_shot(Duration::from_secs(3), || {
@@ -1070,6 +1118,17 @@ impl App {
                     a.render_nvidia();
                 })
             });
+        }
+        // VRV_TEST_DISCOVER=<steps>: Discover's search, one step every 3 s
+        // from 4 s in, split by ";": text:<words> (typed, then Enter),
+        // genre:<name> (ticks or unticks it), year:<as typed>,
+        // season|format|status|sort:<index>, more (Load more), clear (Clear
+        // filters), back (Back to the lists). test.log gets each answer.
+        if let Ok(steps) = std::env::var("VRV_TEST_DISCOVER") {
+            let steps: Vec<String> = steps.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            for (i, step) in steps.into_iter().enumerate() {
+                Timer::single_shot(Duration::from_secs(4 + 3 * i as u64), move || with_app(move |a| a.test_discover_step(&step)));
+            }
         }
         let first = self.view.shows.first().map(|s| s.key.clone()).unwrap_or_default();
         match v.as_str() {
@@ -1738,6 +1797,138 @@ impl App {
         }
     }
 
+    // ---------------------------------------------------------------- Updates
+
+    /// Asks GitHub for the latest release. `quiet` (the check at start): no
+    /// status on failure, and a toast only when there is a newer release.
+    fn update_check(&mut self, quiet: bool) {
+        if self.updater.busy() {
+            return;
+        }
+        if crate::update::current().is_none() {
+            self.updater.state = crate::update::State::Failed("This is a development build: updates are for installed releases.".into());
+            return self.render_update();
+        }
+        if !quiet {
+            self.updater.state = crate::update::State::Checking;
+            self.render_update();
+        }
+        std::thread::spawn(move || {
+            let r = crate::update::check();
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.update_checked(r, quiet)));
+        });
+    }
+
+    fn update_checked(&mut self, r: Result<crate::update::Release, String>, quiet: bool) {
+        use crate::update::State;
+        let current = crate::update::current().unwrap_or_default();
+        match r {
+            Ok(rel) if crate::update::newer(&rel.version, current) => {
+                if quiet {
+                    self.toast(&format!("VRV {} is available: Settings → Updates", rel.version));
+                }
+                tlog(&format!("update available {} (this {current})", rel.version));
+                self.updater.latest = Some(rel);
+                self.updater.state = State::Available;
+            }
+            Ok(rel) => {
+                self.updater.latest = Some(rel);
+                if !quiet {
+                    self.updater.state = State::UpToDate;
+                }
+            }
+            Err(e) if !quiet => self.updater.state = State::Failed(e),
+            Err(e) => tlog(&format!("update check failed: {e}")),
+        }
+        self.render_update();
+    }
+
+    /// Downloads the newer release's installer, checks its SHA-256, then
+    /// closes VRV and lets the installer update it and start it again.
+    fn update_install(&mut self) {
+        use crate::update::State;
+        let Some(rel) = self.updater.latest.clone() else { return };
+        if self.updater.busy() || !crate::update::newer(&rel.version, crate::update::current().unwrap_or_default()) {
+            return;
+        }
+        // Installed for all users: a silent per-user update would install a second copy.
+        let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_default();
+        if !nvsetup::writable(&exe_dir) {
+            self.updater.state = State::Failed(format!("VRV can't write to {}: it was installed for all users. Run the installer from the release page instead.", exe_dir.display()));
+            return self.render_update();
+        }
+        self.updater.state = State::Downloading(0, rel.size);
+        self.render_update();
+        std::thread::spawn(move || {
+            let cancel = AtomicBool::new(false);
+            let mut last = Instant::now() - Duration::from_secs(1);
+            let mut progress = |done: u64, total: u64| {
+                if done >= total || last.elapsed() >= Duration::from_millis(200) {
+                    last = Instant::now();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_app(move |a| {
+                            if matches!(a.updater.state, crate::update::State::Downloading(..)) {
+                                a.updater.state = crate::update::State::Downloading(done, total);
+                                a.render_update();
+                            }
+                        })
+                    });
+                }
+            };
+            let r = crate::update::download(&rel, &crate::update::download_dir(), &mut progress, &cancel);
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.update_downloaded(r)));
+        });
+    }
+
+    fn update_downloaded(&mut self, r: Result<PathBuf, String>) {
+        use crate::update::State;
+        let setup = match r {
+            Ok(p) => p,
+            Err(e) => {
+                self.updater.state = State::Failed(format!("The download didn't work: {e}"));
+                return self.render_update();
+            }
+        };
+        // Tests: VRV_TEST_UPDATE_SETUP=<installer> runs that one instead
+        // (after the real download and its check).
+        let setup = std::env::var_os("VRV_TEST_UPDATE_SETUP").map(PathBuf::from).unwrap_or(setup);
+        tlog(&format!("update: running {}", setup.display()));
+        self.updater.state = State::Installing;
+        self.render_update();
+        match crate::update::run_installer(&setup) {
+            Ok(()) => {
+                // The installer waits for this VRV to close, then starts the new one.
+                self.shutdown();
+                let _ = slint::quit_event_loop();
+            }
+            Err(e) => {
+                self.updater.state = State::Failed(e);
+                self.render_update();
+            }
+        }
+    }
+
+    fn render_update(&self) {
+        let Some(ui) = self.ui() else { return };
+        let (status, warn) = self.updater.status();
+        let current = crate::update::current();
+        ui.set_upd(UpdateView {
+            current: ss(match current {
+                Some(v) => format!("VRV (REBORN MP) {v}"),
+                None => "VRV (REBORN MP), development build".to_string(),
+            }),
+            status: ss(status),
+            warn,
+            busy: self.updater.busy(),
+            available: self.updater.state == crate::update::State::Available
+                || matches!(self.updater.state, crate::update::State::Downloading(..) | crate::update::State::Installing),
+            latest: ss(self.updater.latest.as_ref().map(|r| r.version.clone()).unwrap_or_default()),
+            can_check: current.is_some(),
+            progress: self.updater.progress(),
+            check_at_start: self.store.updates.check_at_start,
+        });
+    }
+
     // ---------------------------------------------------------------- Discover
 
     /// The tab opened: its rows, fetched again after a quarter of an hour.
@@ -1750,33 +1941,114 @@ impl App {
     }
 
     fn discover_retry(&mut self) {
-        if let (Some(q), true) = (self.discover.search.clone(), self.discover.search_error.is_some()) {
-            return self.discover_search(q);
+        // A failed page of results: that page again.
+        if self.discover.search.is_some() && self.discover.search_error.is_some() {
+            return self.discover_more();
         }
         self.discover.loaded = None;
         self.discover_open();
     }
 
+    /// Enter in the search box, or Search: now, with the filters as set.
     fn discover_search(&mut self, q: String) {
-        let q = q.trim().to_string();
-        if q.is_empty() {
-            return self.discover_clear();
+        self.discover.filters.text = q.trim().to_string();
+        self.discover_apply();
+    }
+
+    /// Searches with the text and filters as set (the rows when nothing is).
+    fn discover_apply(&mut self) {
+        // A search still waiting for its 400 ms is this one.
+        self.discover_wait += 1;
+        if let Some(request) = self.discover.search_for(self.discover.filters.clone()) {
+            tlog(&format!("discover: asks for {request:?}"));
+            let _ = self.meta_jobs.send(meta::Job::Discover { request });
         }
-        self.discover.search = Some(q.clone());
-        self.discover.searching = true;
-        self.discover.results.clear();
-        self.discover.search_error = None;
-        let _ = self.meta_jobs.send(meta::Job::Discover { request: discover::Request::Search(q) });
         self.render_discover();
     }
 
+    /// A filter changed: drawn now, searched once nothing has changed for
+    /// 400 ms. The text is what the search box holds, even before Enter.
+    fn discover_soon(&mut self) {
+        if let Some(ui) = self.ui() {
+            self.discover.filters.text = ui.get_discover_query().trim().to_string();
+        }
+        self.discover_wait += 1;
+        let n = self.discover_wait;
+        self.render_discover();
+        Timer::single_shot(Duration::from_millis(400), move || {
+            with_app(move |a| {
+                if a.discover_wait == n {
+                    a.discover_apply();
+                }
+            })
+        });
+    }
+
+    /// The filter bar: "genre" (tick or untick that one), "genres" (none),
+    /// "season", "format", "status", "sort" (that choice), "clear" (all).
+    fn discover_filter(&mut self, kind: &str, i: i32) {
+        let i = usize::try_from(i).unwrap_or(0);
+        let f = &mut self.discover.filters;
+        match kind {
+            "genre" => f.toggle_genre(i),
+            "genres" => f.genres.clear(),
+            "season" => f.season = i,
+            "format" => f.format = i,
+            "status" => f.status = i,
+            "sort" => f.sort = i,
+            "clear" => {
+                f.clear();
+                self.discover.year_bad = false;
+                if let Some(ui) = self.ui() {
+                    ui.set_discover_year(ss(""));
+                }
+            }
+            _ => return,
+        }
+        self.discover_soon();
+    }
+
+    /// The year box changed: a year (or empty) searches; a year still being
+    /// typed waits; anything else only marks the box.
+    fn discover_year(&mut self, text: &str) {
+        let year = match discover::year_text(text) {
+            discover::YearText::Any => None,
+            discover::YearText::Year(y) => Some(y),
+            discover::YearText::Typing => {
+                self.discover.year_bad = false;
+                return self.render_discover();
+            }
+            discover::YearText::Bad => {
+                self.discover.year_bad = true;
+                return self.render_discover();
+            }
+        };
+        self.discover.year_bad = false;
+        if self.discover.filters.year == year {
+            return self.render_discover();
+        }
+        self.discover.filters.year = year;
+        self.discover_soon();
+    }
+
+    /// Load more: the next page of results.
+    fn discover_more(&mut self) {
+        if let Some(request) = self.discover.next_page() {
+            tlog(&format!("discover: asks for {request:?}"));
+            let _ = self.meta_jobs.send(meta::Job::Discover { request });
+        }
+        self.render_discover();
+    }
+
+    /// Back to the lists: no text, no filters.
     fn discover_clear(&mut self) {
-        self.discover.search = None;
-        self.discover.searching = false;
-        self.discover.results.clear();
-        self.discover.search_error = None;
+        self.discover_wait += 1;
+        self.discover.filters = discover::Filters::default();
+        self.discover.year_bad = false;
+        self.discover.search_for(discover::Filters::default());
         if let Some(ui) = self.ui() {
             ui.set_discover_query(ss(""));
+            ui.set_discover_year(ss(""));
         }
         self.render_discover();
     }
@@ -1792,13 +2064,47 @@ impl App {
     }
 
     fn on_discover(&mut self, request: discover::Request, result: Result<Value, String>) {
+        let error = result.as_ref().err().cloned();
         if !self.discover.accept(&request, result) {
+            tlog(&format!("discover: dropped {request:?}"));
             return;
+        }
+        if let discover::Request::Search(f, page) = &request {
+            let d = &self.discover;
+            tlog(&format!("discover: page {page} of {}: {} shows in all, more {}, error {error:?}", f.summary(), d.results.len(), d.more));
         }
         match (&self.page, &request) {
             (Page::Discover, _) => self.render_discover(),
             (Page::DiscoverShow(id), discover::Request::Show(r)) if id == r => self.render_dshow(),
             _ => {}
+        }
+    }
+
+    /// One VRV_TEST_DISCOVER step (see test_hook).
+    fn test_discover_step(&mut self, step: &str) {
+        let (what, arg) = step.split_once(':').unwrap_or((step, ""));
+        tlog(&format!("discover step: {step}"));
+        match what {
+            "text" => {
+                if let Some(ui) = self.ui() {
+                    ui.set_discover_query(ss(arg));
+                }
+                self.discover_search(arg.to_string());
+            }
+            "genre" => match discover::GENRES.iter().position(|g| g.eq_ignore_ascii_case(arg)) {
+                Some(i) => self.discover_filter("genre", i as i32),
+                None => tlog(&format!("discover step: no genre {arg:?}")),
+            },
+            "year" => {
+                if let Some(ui) = self.ui() {
+                    ui.set_discover_year(ss(arg));
+                }
+                self.discover_year(arg);
+            }
+            "more" => self.discover_more(),
+            "clear" => self.discover_filter("clear", 0),
+            "back" => self.discover_clear(),
+            kind => self.discover_filter(kind, arg.parse().unwrap_or(0)),
         }
     }
 
@@ -1833,11 +2139,15 @@ impl App {
         let rows: Vec<(&str, Vec<discover::Show>)> = self.discover.rows.iter().map(|(t, ids)| (*t, pick(ids, &self.discover))).collect();
         let results = pick(&self.discover.results, &self.discover);
         let d = &self.discover;
-        let (status, warn) = if d.search.is_some() {
+        // The first page's state shows under the search box; a later page's
+        // error shows where Load more was.
+        let first = d.page == 0;
+        let (status, warn) = if let Some(f) = &d.search {
             match (&d.search_error, d.searching, results.is_empty()) {
-                (_, true, _) => ("Searching AniList…".to_string(), false),
-                (Some(e), _, _) => (e.clone(), true),
-                (None, _, true) => ("Nothing found on AniList. Try the English or Japanese title.".into(), false),
+                (Some(e), _, _) if first => (e.clone(), true),
+                (_, true, _) if first => ("Searching AniList…".to_string(), false),
+                (None, false, true) if f.filtered() => ("No anime on AniList has all of these. Try fewer filters.".into(), false),
+                (None, false, true) => ("Nothing found on AniList. Try the English or Japanese title.".into(), false),
                 _ => (String::new(), false),
             }
         } else if let Some(e) = &d.error {
@@ -1847,7 +2157,31 @@ impl App {
         } else {
             (String::new(), false)
         };
-        let (loading, search, searching) = (d.loading, d.search.clone().unwrap_or_default(), d.searching);
+        let more_error = if first { String::new() } else { d.search_error.clone().unwrap_or_default() };
+        let heading = match &d.search {
+            Some(f) if !f.text.trim().is_empty() => format!("Results for {}", f.summary()),
+            Some(f) => f.summary(),
+            None => String::new(),
+        };
+        let f = &d.filters;
+        let genres: Vec<DiscoverGenre> = discover::GENRES.iter().map(|g| DiscoverGenre { label: ss(g), on: f.genres.contains(g) }).collect();
+        let index = |i: usize, len: usize| if i < len { i as i32 } else { 0 };
+        let bar = DiscoverView {
+            genres: model(genres),
+            genres_text: ss(f.genres_label()),
+            year_bad: d.year_bad,
+            seasons: opts(discover::SEASONS),
+            season_index: index(f.season, discover::SEASONS.len()),
+            formats: opts(discover::FORMATS),
+            format_index: index(f.format, discover::FORMATS.len()),
+            statuses: opts(discover::STATUSES),
+            status_index: index(f.status, discover::STATUSES.len()),
+            sorts: opts(discover::SORTS),
+            sort_index: index(f.sort, discover::SORTS.len()),
+            filtered: f.filtered(),
+            ..Default::default()
+        };
+        let (loading, results_mode, searching, more, stale) = (d.loading, d.search.is_some(), d.searching, d.more, d.stale());
         let mut row_models = Vec::new();
         for (title, shows) in rows.into_iter().filter(|(_, s)| !s.is_empty()) {
             let cards: Vec<ShowCard> = shows.iter().map(|s| self.discover_card(s)).collect();
@@ -1855,7 +2189,20 @@ impl App {
         }
         let results: Vec<ShowCard> = results.iter().map(|s| self.discover_card(s)).collect();
         let Some(ui) = self.ui() else { return };
-        ui.set_discover(DiscoverView { loading, status: ss(status), warn, search: ss(search), searching, results: model(results), rows: model(row_models) });
+        ui.set_discover(DiscoverView {
+            loading,
+            status: ss(status),
+            warn,
+            rows: model(row_models),
+            results_mode,
+            searching,
+            heading: ss(heading),
+            results: model(results),
+            stale,
+            more,
+            more_error: ss(more_error),
+            ..bar
+        });
     }
 
     fn render_dshow(&mut self) {
