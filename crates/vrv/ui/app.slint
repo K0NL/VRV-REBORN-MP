@@ -1,7 +1,7 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView } from "structs.slint";
+import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView } from "structs.slint";
 import { T, Icon, Btn } from "widgets.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
 import { DownloadsPage } from "downloads.slint";
@@ -9,7 +9,10 @@ import { DiscoverPage, DiscoverShowPage, FindModal } from "discover.slint";
 import { PlayerPage } from "player.slint";
 import { Drawer } from "drawer.slint";
 import { MatchModal } from "modal.slint";
+import { RenameModal } from "rename.slint";
 import { Splash } from "splash.slint";
+// For the Rust side: Theme.custom-bg follows Settings > Appearance.
+export { Theme }
 
 export { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView }
 
@@ -167,6 +170,23 @@ export component MainWindow inherits Window {
     in property <bool> dl-any-done;
     in-out property <string> dl-link;
     in-out property <string> dl-query;
+    // ---- your own picture behind the pages (Settings > Appearance) ----
+    in property <BgView> bg;
+    in property <image> bg-image;
+    callback bg-choose();
+    callback bg-reset();
+    // The dimming slider: the value, and whether it was let go (saved then).
+    callback bg-dim(float, bool);
+    // ---- Rename to AniList names (Settings > Library, Rename… on a show) ----
+    in property <RenameView> renamer;
+    // A show's folder, or "" for the whole library.
+    callback rename-open(string);
+    callback rename-toggle(int, bool);
+    callback rename-expand(int);
+    callback rename-all(bool);
+    callback rename-apply();
+    callback rename-undo();
+    callback rename-close();
     // ---- Discover (AniList) and Find (your search plugins) ----
     in property <DiscoverView> discover;
     in-out property <string> discover-query;
@@ -182,6 +202,7 @@ export component MainWindow inherits Window {
     // navigation and library
     callback navigate(string);
     callback open-show(string);
+    callback show-season(int);
     callback play(string);
     callback add-folder();
     callback remove-folder(string);
@@ -310,8 +331,19 @@ export component MainWindow inherits Window {
         // ---------------- library side ----------------
         Rectangle {
             visible: app-visible;
-            // soft blue light from the top right (radial-gradient at 70% -10%)
-            Rectangle {
+            // Your own picture, dimmed so the pages stay readable...
+            if bg.on: Image {
+                width: parent.width;
+                height: parent.height;
+                source: bg-image;
+                image-fit: cover;
+            }
+            if bg.on: Rectangle {
+                background: Theme.bg;
+                opacity: bg.dim;
+            }
+            // ...else a soft blue light from the top right (radial-gradient at 70% -10%)
+            if !bg.on: Rectangle {
                 property <length> r: 720px;
                 x: parent.width * 0.7 - r;
                 y: -parent.height * 0.1 - r;
@@ -477,6 +509,7 @@ export component MainWindow inherits Window {
                     if page == "show": ShowPage {
                         show: detail;
                         episodes: detail-eps;
+                        custom-bg: bg.on;
                         scroll <=> root.show-scroll;
                         open-ep <=> root.show-open-ep;
                         desc-open <=> root.show-desc-open;
@@ -488,6 +521,12 @@ export component MainWindow inherits Window {
                         }
                         fix-match(k) => {
                             root.fix-match(k);
+                        }
+                        rename(k) => {
+                            root.rename-open(k);
+                        }
+                        season(i) => {
+                            root.show-season(i);
                         }
                         library => {
                             root.navigate("library");
@@ -523,6 +562,7 @@ export component MainWindow inherits Window {
                     if page == "discover-show": DiscoverShowPage {
                         show: dshow;
                         episodes: dshow-eps;
+                        custom-bg: bg.on;
                         scroll <=> root.dshow-scroll;
                         desc-open <=> root.dshow-desc-open;
                         find(n) => {
@@ -639,6 +679,17 @@ export component MainWindow inherits Window {
                         meta: meta;
                         folders: folders;
                         nv: nv;
+                        bg: bg;
+                        bg-image: bg-image;
+                        bg-choose => {
+                            root.bg-choose();
+                        }
+                        bg-reset => {
+                            root.bg-reset();
+                        }
+                        bg-dim(v, done) => {
+                            root.bg-dim(v, done);
+                        }
                         nv-setup => {
                             root.nv-setup();
                         }
@@ -674,6 +725,9 @@ export component MainWindow inherits Window {
                         }
                         rescan => {
                             root.rescan();
+                        }
+                        rename => {
+                            root.rename-open("");
                         }
                         upd: upd;
                         update-check => {
@@ -928,6 +982,28 @@ export component MainWindow inherits Window {
             }
             close => {
                 root.find-close();
+            }
+        }
+        // ---------------- Rename to AniList names ----------------
+        if renamer.open: RenameModal {
+            view: renamer;
+            toggle(i, on) => {
+                root.rename-toggle(i, on);
+            }
+            expand(i) => {
+                root.rename-expand(i);
+            }
+            all(on) => {
+                root.rename-all(on);
+            }
+            apply => {
+                root.rename-apply();
+            }
+            undo => {
+                root.rename-undo();
+            }
+            close => {
+                root.rename-close();
             }
         }
         // ---------------- toasts ----------------

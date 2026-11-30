@@ -83,7 +83,10 @@ of what an RTX 5070 does for 24 fps video.
 -----------------
 1. Click "Add folder" (top right) and pick the folder with your anime or TV
    episodes. Each folder of episodes becomes a show, and seasons are sorted
-   S01, S02, ...
+   S01, S02, ... A show whose seasons, specials or extras are in folders of
+   their own (Show\Season 2, Show\Specials, or Show.S01 and Show.S02 side
+   by side) is one card: the "Season" menu on its page switches between
+   them.
 2. VRV looks up covers and episode details on AniList and Kitsu. Only the
    show names are sent, and you can turn it off in Settings. If a show is
    matched wrongly, open it and click "Fix match".
@@ -155,6 +158,35 @@ Discover
    show by its other titles.
 3. "Play" streams that episode (from a batch, only that episode's file is
    downloaded). "Download" adds it to Downloads with that episode ticked.
+
+
+Rename to AniList names
+-----------------------
+Settings > Library > "Rename..." (or "Rename..." on a show's page) gives
+your shows' folders and episode files the names AniList has for them:
+  a show's folder      Title (Year)
+  its season folders   Season 02
+  its episodes         Title - S02E05 - Episode title.mkv
+Subtitle files named after an episode follow it. Nothing is moved to
+another folder.
+1. The window lists every change first. Tick the shows you want, then click
+   "Rename". A show whose match looks wrong starts unticked and says why
+   (more episodes than AniList lists, another year in the folder's name,
+   episode titles that don't fit): use "Fix match" on it first.
+2. An episode keeps the title its file has when AniList has none. Specials
+   and extras, files named for another show, files a torrent is using and
+   names that are right already are left alone.
+3. Your watch progress, settings and matches stay with the files. "Undo
+   last rename" puts every name back.
+
+
+Your own background
+-------------------
+Settings > Appearance > "Choose picture..." puts a picture of yours (JPEG,
+PNG or WebP) behind VRV's pages. "Dim the picture" keeps text readable on a
+bright one. VRV keeps its own copy, so the picture stays if you move or
+delete yours; "Change..." picks another and "Reset" brings VRV's own
+background back.
 
 
 Keyboard

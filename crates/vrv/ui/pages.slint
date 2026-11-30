@@ -1,8 +1,8 @@
 // Home, Library, Show and Settings pages (web UI: homePage/libraryPage/
 // showPage/settingsPage in app.js).
 import { Theme, Icons } from "theme.slint";
-import { ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView } from "structs.slint";
-import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb } from "widgets.slint";
+import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView } from "structs.slint";
+import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb, Select, Slider } from "widgets.slint";
 import { Art, H1, H2, Lede, WideCard, PosterGrid, EmptyBox, ListItem } from "cards.slint";
 
 export component HomePage inherits Rectangle {
@@ -328,13 +328,18 @@ component EpisodeRow inherits Rectangle {
 export component ShowPage inherits Rectangle {
     in property <ShowDetail> show;
     in property <[EpRow]> episodes;
+    // Your own picture is behind the pages (Settings > Appearance).
+    in property <bool> custom-bg;
     in-out property <length> scroll <=> fl.content-y;
     in-out property <string> open-ep;
     in-out property <bool> desc-open;
     callback play(string);
     callback watched(string, bool);
     callback fix-match(string);
+    callback rename(string);
     callback library();
+    // The season menu picked another of this show's folders.
+    callback season(int);
     fl := Flickable {
         content-width: self.width;
         content-height: content.height;
@@ -358,6 +363,15 @@ export component ShowPage inherits Rectangle {
                 Rectangle {
                     background: @linear-gradient(180deg, #070a1200 30%, #070a12 100%);
                 }
+            }
+            // Over your own background, the banner's dark edge fades out
+            // below it (it ends in the page's own colour).
+            if show.has-banner && root.custom-bg: Rectangle {
+                x: 0;
+                y: 240px;
+                width: parent.width;
+                height: 110px;
+                background: @linear-gradient(180deg, #070a12d9 0%, #070a1200 100%);
             }
             lay := VerticalLayout {
                 x: 0;
@@ -499,6 +513,13 @@ export component ShowPage inherits Rectangle {
                                 }
                             }
                             Btn {
+                                text: "Rename…";
+                                kind: "ghost";
+                                clicked => {
+                                    root.rename(show.key);
+                                }
+                            }
+                            Btn {
                                 text: "All shows";
                                 kind: "ghost";
                                 clicked => {
@@ -508,8 +529,26 @@ export component ShowPage inherits Rectangle {
                         }
                     }
                 }
-                if show.found: VerticalLayout {
+                // A show whose seasons are in folders of their own: pick one.
+                if show.found && show.seasons.length > 1: HorizontalLayout {
                     padding-top: 24px;
+                    spacing: 12px;
+                    alignment: start;
+                    T {
+                        text: "Season";
+                        color: Theme.muted;
+                    }
+                    Select {
+                        width: 420px;
+                        options: show.seasons;
+                        index: show.season-index;
+                        selected(i) => {
+                            root.season(i);
+                        }
+                    }
+                }
+                if show.found: VerticalLayout {
+                    padding-top: show.seasons.length > 1 ? 14px : 24px;
                     spacing: 6px;
                     for e in episodes: EpisodeRow {
                         ep: e;
@@ -581,11 +620,18 @@ export component SettingsPage inherits Rectangle {
     in property <bool> watch-folders: true;
     in property <NvView> nv;
     in property <UpdateView> upd;
+    // Appearance: your own picture behind the pages.
+    in property <BgView> bg;
+    in property <image> bg-image;
+    callback bg-choose();
+    callback bg-reset();
+    callback bg-dim(float, bool);
     in-out property <length> scroll <=> fl.content-y;
     callback autoplay-changed(bool);
     callback auto-subs-changed(bool);
     callback watch-folders-changed(bool);
     callback rescan();
+    callback rename();
     callback update-check();
     callback update-install();
     callback update-page();
@@ -840,6 +886,109 @@ export component SettingsPage inherits Rectangle {
                 }
             }
             H2 {
+                text: "Appearance";
+            }
+            VerticalLayout {
+                max-width: 900px;
+                ListItem {
+                    if bg.on: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 96px;
+                            height: 54px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.line-hover;
+                            clip: true;
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: bg-image;
+                                image-fit: cover;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "Background";
+                        }
+                        T {
+                            text: bg.busy ? "Reading the picture…" : bg.error != "" ? bg.error : bg.on ? "Your picture: " + bg.name : "VRV’s own. Choose a picture of yours (JPEG, PNG or WebP) to put behind the pages.";
+                            color: bg.error != "" && !bg.busy ? Theme.warn : Theme.faint;
+                            font-size: 12.5px;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: bg.on ? "Change…" : "Choose picture…";
+                            enabled: !bg.busy;
+                            clicked => {
+                                root.bg-choose();
+                            }
+                        }
+                    }
+                    if bg.on: VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: "Reset";
+                            kind: "ghost";
+                            enabled: !bg.busy;
+                            clicked => {
+                                root.bg-reset();
+                            }
+                        }
+                    }
+                }
+                if bg.on: ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "Dim the picture";
+                        }
+                        T {
+                            text: "Darker keeps titles and text easy to read on a bright picture.";
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Slider {
+                            width: 220px;
+                            minimum: 0;
+                            maximum: 90;
+                            step: 1;
+                            value: bg.dim * 100;
+                            moved(v) => {
+                                root.bg-dim(v / 100, false);
+                            }
+                            released(v) => {
+                                root.bg-dim(v / 100, true);
+                            }
+                        }
+                    }
+                    T {
+                        width: 44px;
+                        text: Math.round(bg.dim * 100) + "%";
+                        horizontal-alignment: right;
+                        color: Theme.muted;
+                    }
+                }
+            }
+            T {
+                max-width: 900px;
+                text: "VRV keeps its own copy of the picture (2560 pixels on its longer side at most), so it stays if you move or delete yours. Reset brings VRV’s own background back.";
+                color: Theme.faint;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            H2 {
                 text: "Show info from AniList and Kitsu";
             }
             VerticalLayout {
@@ -931,6 +1080,30 @@ export component SettingsPage inherits Rectangle {
                             checked: watch-folders;
                             toggled(on) => {
                                 root.watch-folders-changed(on);
+                            }
+                        }
+                    }
+                }
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "Rename to AniList names";
+                        }
+                        T {
+                            text: "Gives your shows’ folders and episode files the names AniList has for them. You see every change first and choose the shows; nothing is moved to another folder, and it can be undone.";
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: "Rename…";
+                            clicked => {
+                                root.rename();
                             }
                         }
                     }

@@ -43,7 +43,14 @@ DLSS multi-frame generation (3X–6X, the "DLSS FG 4X" preset) needs an RTX 50 c
 
 ### A library that looks like a streaming app, for your own files
 - **Folders become shows.** Add a folder (`E:\Anime`, for example) and each folder of episodes becomes a show. Seasons sort in order (S01, S02…), and loose files are grouped by name.
+- **A show's seasons share one card.** Seasons, specials, OVAs and extras in folders of their own (`Show\Season 2`, `Show\Specials`, or `Show.S01…` and `Show.S02…` side by side) are one show: its card counts the seasons, and the **Season** menu on its page switches between them ("Season 2", "Season 2 · Openings & endings", "OVA").
+- **Rename to AniList's names.** **Settings → Library → Rename…** (or **Rename…** on a show's page) gives your shows' folders and episode files the names AniList has for them:
+  - A show's folder becomes `Title (Year)`, its season folders `Season 02`, its episodes `Title - S02E05 - Episode title.mkv`. Subtitle files named after an episode follow it. Nothing is moved to another folder.
+  - You see every change first and tick the shows you want. A show whose match looks wrong starts unticked and says why: more episodes than AniList lists, another year in the folder's name, or episode titles that don't read like AniList's. Use **Fix match** on it first.
+  - An episode keeps the title its file already has when AniList has none. Specials and extras, files named for another show, files a torrent is using and names that are right already are left alone. A show numbered straight through its seasons (`Bleach - 252`) keeps those numbers.
+  - Your watch progress, per-show settings and matches stay with the renamed files, and **Undo last rename** puts every name back.
 - **New episodes show up by themselves.** VRV reads your folders every time it starts, and while it's open it watches them: episodes you add, download or delete appear about two seconds later. **Settings → Library** has the switch and a **Rescan now** button.
+- **Your own background.** **Settings → Appearance** puts a picture of yours (JPEG, PNG or WebP) behind the pages, with a slider for how much it's dimmed so text stays readable. VRV keeps its own copy, so it stays if you move or delete the original; **Reset** brings VRV's background back.
 - **Show info from AniList and Kitsu:** cover, banner, title (English and Japanese), synopsis, genres, score and year. For each episode: synopsis, Japanese title, air date and length. VRV only sends show names to AniList and AniList ids to Kitsu, and keeps the images on your PC. A wrong match is one click away from **Fix match**.
 - **Continue watching:**
   - VRV remembers where you stopped in every episode.
@@ -234,6 +241,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | **AI noise reduction (DLSS NR)** | ✅ Works on RTX 50 | NVIDIA's signed 310.8.0.0 copied from a Veyra install through VRV's checks; the engine loaded it from `nr-original` and created DLSS NR (NGX feature 18). At 1080p it took about 8–17 ms a frame (p95) on the RTX 5070. With RTX Video SR to 4K and VFG 4X the total was 43.6 ms against 41.7 ms for 24 fps, measured while another video played on the same GPU: use it with SR, or with frame generation below 4X |
 | **Discover** | ✅ Works | Live from AniList: the five rows in one request (20 shows each), search, and a show's page with its 28 episode titles and thumbnails |
 | **Find: search, rank, play** | ✅ On the test PC | A real search with a user's plugin over the ProtonVPN adapter: 48 results for one episode. A sequel's releases with more seeders came first, so the ranking now reads seasons (a test is built from that search). Play on a three-episode batch from a local seeder downloaded only episode 2 and streamed it |
+| **Rename to AniList names** | ✅ On a copy of a library's names | A copy of the test PC's library as empty files with the real folder and file names (21 shows, 1,084 files). The 15 shows without a warning: 561 renames, each checked on disk, and a second look offered nothing more for them. The 6 with a wrong or missing match came unticked and were left alone. Watch progress, show settings and matches followed the files. **Undo** put all 561 names back: the folder tree was identical to before. Also checked: **Rename…** on one show; an episode a torrent (from a seeder on this PC) had saved into a show's folder kept its name, as did the folders it is in; and a rename VRV was closed during (its records moved at the next start) |
 | Proton port forwarding (NAT-PMP) | ⚠️ Protocol only | Tested against a stand-in gateway on the test PC |
 
 ### Not tested yet
@@ -244,6 +252,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 - Night mode by ear, and Windows 10.
 - Installing "for all users" (into Program Files). The in-app NVIDIA setup needs to write next to the app, so it asks you to reinstall per user.
 - Torrents with real peers through Proton VPN (a plugin search through it works), and Proton's real port forwarding.
+- **Rename to AniList names** on real video files: it has run on a copy of a library's folder and file names (empty files), not on a library itself.
 
 Found a problem? Please open an issue with your GPU, what you did, and `%APPDATA%\VRV-REBORN\logs\engine.log`.
 
@@ -319,8 +328,9 @@ cargo xtask package --public --installer
 ```
 crates/
   vrv/        The app: Rust + Slint (ui/*.slint). Library, metadata, Discover and Find
-              (src/discover.rs), library folder watching (src/watch.rs), updates
-              (src/update.rs), player, drawer,
+              (src/discover.rs), library folder watching (src/watch.rs), seasons on
+              one card (src/series.rs), renaming to AniList's names (src/rename.rs),
+              updates (src/update.rs), player, drawer,
               seek previews (src/preview.rs), NVIDIA setup page (src/nvidia.rs)
   player/     Safe Rust wrapper over the engine bridge (settings, tracks, chapters, thumbnails)
   veyra-sys/  Raw FFI to veyra_capi.dll; build.rs stages the engine DLLs

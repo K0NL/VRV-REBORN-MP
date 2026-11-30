@@ -1,0 +1,288 @@
+// "Rename to AniList names" (Settings > Library, or Rename… on a show): what
+// each show's folders and episodes would be called, a tick box for each show,
+// Rename, and Undo. Layout only: src/rename.rs plans and renames.
+import { Theme, Icons } from "theme.slint";
+import { RenameLine, RenameShow, RenameView } from "structs.slint";
+import { T, Icon, Btn, IconBtn, Toggle, ScrollThumb } from "widgets.slint";
+
+// "old name" -> "new name", the new one in the app's blue.
+component Line inherits VerticalLayout {
+    in property <RenameLine> line;
+    spacing: 1px;
+    T {
+        text: line.from;
+        color: Theme.faint;
+        font-size: 12.5px;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        T {
+            horizontal-stretch: 0;
+            text: "→";
+            color: Theme.muted;
+            font-size: 12.5px;
+        }
+        T {
+            horizontal-stretch: 1;
+            text: line.to;
+            color: Theme.blue;
+            font-size: 12.5px;
+            overflow: elide;
+        }
+    }
+}
+
+component ShowCard inherits Rectangle {
+    in property <RenameShow> show;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    callback expand();
+    border-radius: 10px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: show.on ? #4cb8ff59 : transparent;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            T {
+                horizontal-stretch: 1;
+                text: show.title;
+                font-weight: 700;
+                overflow: elide;
+                opacity: show.can ? 1 : 0.6;
+            }
+            if show.can: Toggle {
+                checked: show.on;
+                opacity: root.enabled ? 1 : 0.5;
+                toggled(on) => {
+                    if root.enabled {
+                        root.toggled(on);
+                    }
+                }
+            }
+        }
+        for w in show.warnings: T {
+            text: w;
+            color: Theme.warn;
+            font-size: 12.5px;
+            wrap: word-wrap;
+        }
+        for f in show.folders: Line {
+            line: f;
+        }
+        if show.files != "": T {
+            text: show.files;
+            color: Theme.muted;
+            font-size: 12.5px;
+        }
+        for l in show.lines: Line {
+            line: l;
+        }
+        if show.more > 0 || show.open: HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                height: 24px;
+                more-t := T {
+                    x: 0;
+                    text: show.open ? "Show fewer" : "Show all (" + show.more + " more)";
+                    color: more-ta.has-hover ? Theme.text : Theme.blue;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                }
+                width: more-t.preferred-width;
+                more-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.expand();
+                    }
+                }
+            }
+        }
+        for n in show.notes: T {
+            text: n;
+            color: Theme.faint;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component RenameModal inherits Rectangle {
+    in property <RenameView> view;
+    callback toggle(int, bool);
+    callback expand(int);
+    callback all(bool);
+    callback apply();
+    callback undo();
+    callback close();
+    background: #03050aa8;
+    // a click outside the card closes it (not while it renames)
+    TouchArea {
+        clicked => {
+            if view.busy == "" {
+                root.close();
+            }
+        }
+    }
+    card := Rectangle {
+        width: Math.min(860px, root.width * 0.92);
+        height: Math.min(lay.preferred-height, root.height * 0.86);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.bg-2;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 80px;
+        drop-shadow-offset-y: 30px;
+        drop-shadow-color: #0000008c;
+        TouchArea { }
+        lay := VerticalLayout {
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                padding-top: 14px;
+                padding-bottom: 2px;
+                T {
+                    horizontal-stretch: 1;
+                    text: "Rename to AniList names";
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                IconBtn {
+                    icon: Icons.close;
+                    clicked => {
+                        if view.busy == "" {
+                            root.close();
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-bottom: 10px;
+                spacing: 8px;
+                T {
+                    text: "A show’s folder becomes “Title (Year)”, its season folders “Season 02”, its episodes “Title - S02E05 - Episode title”, and subtitle files named after an episode follow it. Nothing moves to another folder, and nothing changes until you press Rename. Your watch progress, settings and matches stay with the files; Undo puts every name back.";
+                    color: Theme.muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                if view.result != "": T {
+                    text: view.result;
+                    color: view.warn ? Theme.warn : Theme.good;
+                    wrap: word-wrap;
+                }
+                if view.note != "": T {
+                    text: view.note;
+                    color: Theme.muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                if view.shows.length > 1: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Btn {
+                        text: "Tick all";
+                        kind: "ghost";
+                        enabled: view.busy == "";
+                        clicked => {
+                            root.all(true);
+                        }
+                    }
+                    Btn {
+                        text: "Untick all";
+                        kind: "ghost";
+                        enabled: view.busy == "";
+                        clicked => {
+                            root.all(false);
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                preferred-height: rl.preferred-height;
+                min-height: 80px;
+                fl := Flickable {
+                    content-width: self.width;
+                    content-height: rl.preferred-height;
+                    rl := VerticalLayout {
+                        width: fl.width;
+                        padding-left: 12px;
+                        padding-right: 14px;
+                        padding-bottom: 8px;
+                        spacing: 8px;
+                        if view.shows.length == 0: T {
+                            height: 60px;
+                            text: view.busy != "" ? view.busy : "Every name already matches AniList: nothing to rename.";
+                            color: Theme.faint;
+                            horizontal-alignment: center;
+                        }
+                        for s[i] in view.shows: ShowCard {
+                            show: s;
+                            enabled: view.busy == "";
+                            toggled(on) => {
+                                root.toggle(i, on);
+                            }
+                            expand => {
+                                root.expand(i);
+                            }
+                        }
+                    }
+                }
+                ScrollThumb {
+                    x: parent.width - 9px;
+                    content-y: fl.content-y;
+                    content-height: fl.content-height;
+                    view-height: fl.height;
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 14px;
+                spacing: 8px;
+                T {
+                    horizontal-stretch: 1;
+                    text: view.busy != "" ? view.busy : view.summary;
+                    color: Theme.muted;
+                    font-size: 12.5px;
+                    overflow: elide;
+                }
+                if view.can-undo: Btn {
+                    text: view.undo-label;
+                    enabled: view.busy == "";
+                    clicked => {
+                        root.undo();
+                    }
+                }
+                Btn {
+                    text: "Close";
+                    kind: "ghost";
+                    enabled: view.busy == "";
+                    clicked => {
+                        root.close();
+                    }
+                }
+                Btn {
+                    text: view.ticked == 1 ? "Rename 1 show" : "Rename " + view.ticked + " shows";
+                    kind: "primary";
+                    enabled: view.busy == "" && view.ticked > 0;
+                    clicked => {
+                        root.apply();
+                    }
+                }
+            }
+        }
+    }
+}

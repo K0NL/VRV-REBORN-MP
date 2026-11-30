@@ -20,11 +20,14 @@ use crate::discover;
 use crate::library::{self, Store};
 use crate::meta::{self, MetaEvent, MetaStore};
 use crate::presets::{self, PRESETS};
+use crate::rename;
+use crate::series;
 use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
-    AudioOut, ChainNode, ChainRow, ChipItem, ContinueCard, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
-    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, ShowCard, ShowDetail, SubView, TrackItem, UpdateView, VrrView,
+    AudioOut, BgView, ChainNode, ChainRow, ChipItem, ContinueCard, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
+    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, SubView, TrackItem, UpdateView,
+    VrrView,
 };
 
 thread_local! {
@@ -230,6 +233,24 @@ enum Page {
     Settings,
 }
 
+/// The "Rename to AniList names" window.
+#[derive(Default)]
+struct Renamer {
+    /// The show it was opened for (its folder); None: the whole library.
+    scope: Option<String>,
+    plans: Vec<rename::Plan>,
+    /// The shows whose list of files is open.
+    open: Vec<bool>,
+    /// What it is doing, else "".
+    busy: &'static str,
+    /// Names are changing on disk: the library isn't read meanwhile.
+    renaming: bool,
+    /// What the last rename or undo did: (text, something couldn't be done).
+    result: Option<(String, bool)>,
+    /// What Undo would put back (the last rename in the log).
+    undo: Option<String>,
+}
+
 #[derive(Default)]
 struct Tracks {
     audio: Vec<player::Track>,
@@ -363,8 +384,50 @@ pub struct App {
     torrent_intent: Option<(String, crate::discover::Intent)>,
     /// Settings > Updates.
     updater: crate::update::Updater,
+    /// Settings > Appearance: a picture is being read; why the last one
+    /// couldn't be.
+    bg_busy: bool,
+    bg_error: Option<String>,
+    /// The "Rename to AniList names" window, while it is open.
+    renamer: Option<Renamer>,
+    /// Counts its plans: one worked out for an earlier look is dropped.
+    rename_seq: u64,
     /// Bumped by every folder change; a re-read waits until they stop.
     library_changes: u64,
+}
+
+/// The entries of files and folders that were renamed move to the new names.
+fn rekey<V>(map: &mut std::collections::BTreeMap<String, V>, done: &[rename::Item]) {
+    let moves: Vec<(String, String)> = map.keys().filter_map(|k| rename::moved(done, k).map(|to| (k.clone(), to))).collect();
+    let taken: Vec<(String, V)> = moves.into_iter().filter_map(|(from, to)| map.remove(&from).map(|v| (to, v))).collect();
+    map.extend(taken);
+}
+
+/// "2 folders and 62 files", "1 folder", "12 files".
+fn rename_count(folders: usize, files: usize) -> String {
+    let part = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    match (folders, files) {
+        (0, n) => part(n, "file"),
+        (n, 0) => part(n, "folder"),
+        (a, b) => format!("{} and {}", part(a, "folder"), part(b, "file")),
+    }
+}
+
+/// At start: VRV was closed while it renamed or put names back (the log
+/// still says it is doing so). Its records move to the names that did
+/// change, and Undo gets what is renamed from here.
+fn rename_recover(store: &mut Store, meta: &mut MetaStore, data_dir: &Path) {
+    let mut log = rename::load_log(data_dir);
+    let Some(last) = log.last_mut().filter(|b| !b.doing.is_empty()) else { return };
+    let happened = rename::recover(last);
+    if !happened.is_empty() {
+        rekey(&mut store.progress, &happened);
+        rekey(&mut store.show_settings, &happened);
+        rekey(&mut meta.shows, &happened);
+        store.save();
+        meta.save();
+    }
+    rename::save_log(data_dir, &log);
 }
 
 /// Starts the app and runs until the window closes.
@@ -391,15 +454,29 @@ pub fn run() {
             ui.window().set_size(slint::PhysicalSize::new(p.width, p.height));
         }
     }
-    let meta_store = MetaStore::load(&data_dir);
+    let mut store = store;
+    let mut meta_store = MetaStore::load(&data_dir);
+    rename_recover(&mut store, &mut meta_store, &data_dir);
     let meta_jobs = meta::spawn_worker(meta_store.cache_dir.clone(), |e: MetaEvent| {
         let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.on_meta(e)));
     });
     set_static_options(&ui);
     wire(&ui);
     ui.window().on_close_requested(|| {
-        with_app(|a| a.shutdown());
-        slint::CloseRequestResponse::HideWindow
+        // While a rename is under way the window stays: closing VRV would
+        // stop it halfway. (If it does get stopped, the next start sorts it
+        // out: see rename_recover.)
+        let renaming = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = renaming.clone();
+        with_app(move |a| {
+            if a.renamer.as_ref().is_some_and(|r| r.renaming) {
+                seen.set(true);
+                a.toast("VRV closes when the rename is done: close it again then");
+            } else {
+                a.shutdown();
+            }
+        });
+        if renaming.get() { slint::CloseRequestResponse::KeepWindowShown } else { slint::CloseRequestResponse::HideWindow }
     });
     let (volume, muted) = (store.ui.volume, store.ui.muted);
     APP.with(|cell| {
@@ -495,6 +572,10 @@ pub fn run() {
             find: None,
             torrent_intent: None,
             updater: Default::default(),
+            bg_busy: false,
+            bg_error: None,
+            renamer: None,
+            rename_seq: 0,
         });
     });
     ui.show().expect("show window");
@@ -558,6 +639,24 @@ fn wire(ui: &MainWindow) {
         })
     });
     ui.on_open_show(|k| with_app(move |a| a.navigate(Page::Show(k.to_string()))));
+    ui.on_show_season(|i| with_app(move |a| a.show_season(i)));
+    // Rename to AniList names: "" is the whole library, else a show's folder.
+    ui.on_rename_open(|k| with_app(move |a| a.rename_open(Some(k.to_string()).filter(|k| !k.is_empty()))));
+    ui.on_rename_toggle(|i, on| with_app(move |a| a.rename_toggle(i, on)));
+    ui.on_rename_expand(|i| with_app(move |a| a.rename_expand(i)));
+    ui.on_rename_all(|on| with_app(move |a| a.rename_all(on)));
+    ui.on_rename_apply(|| with_app(|a| a.rename_apply()));
+    ui.on_rename_undo(|| with_app(|a| a.rename_undo()));
+    ui.on_rename_close(|| with_app(|a| a.rename_close()));
+    // Settings > Appearance. The file dialog runs its own message loop.
+    ui.on_bg_choose(|| {
+        let picked = rfd::FileDialog::new().set_title("Choose a picture for VRV's background").add_filter("Pictures", &crate::background::EXTENSIONS).pick_file();
+        if let Some(file) = picked {
+            with_app(move |a| a.bg_set(file));
+        }
+    });
+    ui.on_bg_reset(|| with_app(|a| a.bg_reset()));
+    ui.on_bg_dim(|v, done| with_app(move |a| a.bg_dim(v, done)));
     ui.on_play(|f| with_app(move |a| a.play(f.as_str())));
     // File dialogs run their own message loop: open them outside the app.
     ui.on_add_folder(|| {
@@ -988,6 +1087,7 @@ impl App {
         };
         self.hwnd = hwnd;
         self.video = hwnd.and_then(|h| VideoWindow::create(h).ok());
+        self.bg_load();
         if self.placement.is_some_and(|p| p.maximized) {
             ui.window().set_maximized(true);
         }
@@ -1134,6 +1234,29 @@ impl App {
                     a.render_nvidia();
                 })
             });
+        }
+        // VRV_TEST_BG=<picture>: Settings > Appearance > Choose picture with
+        // it; VRV_TEST_BG_DIM=<0..0.9> sets the dimming; VRV_TEST_BG=reset.
+        if let Ok(p) = std::env::var("VRV_TEST_BG") {
+            if p == "reset" {
+                self.bg_reset();
+            } else {
+                self.bg_set(PathBuf::from(p));
+            }
+        }
+        if let Some(v) = std::env::var("VRV_TEST_BG_DIM").ok().and_then(|v| v.parse::<f32>().ok()) {
+            self.bg_dim(v, true);
+        }
+        // VRV_TEST_RENAME=<steps>: the Rename to AniList names window, one
+        // step every 3 s from 4 s in, split by ";": open (the whole library),
+        // open:<part of a show's title or folder>, tick:<n> / untick:<n>
+        // (the nth show listed, from 0), all, none, expand:<n>, apply, undo,
+        // close. test.log gets the plan and what each step did.
+        if let Ok(steps) = std::env::var("VRV_TEST_RENAME") {
+            let steps: Vec<String> = steps.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            for (i, step) in steps.into_iter().enumerate() {
+                Timer::single_shot(Duration::from_secs(4 + 3 * i as u64), move || with_app(move |a| a.test_rename_step(&step)));
+            }
         }
         // VRV_TEST_DISCOVER=<steps>: Discover's search, one step every 3 s
         // from 4 s in, split by ";": text:<words> (typed, then Enter),
@@ -1378,6 +1501,11 @@ impl App {
     /// Re-reads the library folders, queues AniList lookups for new shows
     /// and redraws everything that lists shows or episodes.
     fn refresh_library(&mut self) {
+        // Names are changing on disk, and VRV's records haven't moved to the
+        // new ones yet: read the folders when that is done (rename_finish).
+        if self.renamer.as_ref().is_some_and(|r| r.renaming) {
+            return;
+        }
         let mut view = self.store.view();
         // Files of a torrent you didn't choose exist on disk too, empty.
         for s in &mut view.shows {
@@ -1453,6 +1581,127 @@ impl App {
 
     fn show_title(&self, s: &library::Show) -> String {
         self.matched(&s.key).map(|m| m.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| s.title.clone())
+    }
+
+    /// The library's shows grouped into series: a show's seasons, specials
+    /// and extras in their own folders share one card (series.rs).
+    fn series(&self) -> Vec<series::Series> {
+        let folders: Vec<series::Folder> = self
+            .view
+            .shows
+            .iter()
+            .map(|s| {
+                let m = self.matched(&s.key);
+                series::Folder {
+                    key: s.key.clone(),
+                    files: s.episodes.iter().map(|e| e.file.clone()).collect(),
+                    anilist: m.and_then(|m| m.id),
+                    format: m.map(|m| m.format.clone()).unwrap_or_default(),
+                    title: m.map(|m| m.title.clone()).unwrap_or_default(),
+                    romaji: m.map(|m| m.romaji.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+        series::group(&folders, &self.view.folders)
+    }
+
+    /// AniList matched this folder as a series (TV, TV short, ONA).
+    fn matched_series(&self, key: &str) -> bool {
+        self.matched(key).is_some_and(|m| matches!(m.format.to_uppercase().as_str(), "TV" | "TV SHORT" | "ONA"))
+    }
+
+    /// A card for a series of several folders: its title, poster, and the
+    /// season you watched last (it opens that one).
+    fn series_card(&mut self, g: &series::Series, shows: &[library::Show]) -> ShowCard {
+        let members: Vec<&library::Show> = g.members.iter().map(|&i| &shows[i]).collect();
+        let lead = members[0];
+        let squash = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        // The first season's AniList title, else an AniList title that is
+        // the folders' name, else that name.
+        let title = if self.matched_series(&lead.key) {
+            self.show_title(lead)
+        } else {
+            members
+                .iter()
+                .filter_map(|s| self.matched(&s.key).map(|m| m.title.clone()))
+                .find(|t| !g.name.is_empty() && squash(t) == squash(&g.name))
+                .or_else(|| Some(g.name.clone()).filter(|n| !n.is_empty()))
+                .unwrap_or_else(|| self.show_title(lead))
+        };
+        // The poster of the first folder AniList matched as a series, else of
+        // any matched folder, else one the folders have.
+        let art = members
+            .iter()
+            .copied()
+            .find(|s| self.matched_series(&s.key))
+            .or_else(|| members.iter().copied().find(|s| self.matched(&s.key).is_some()))
+            .or_else(|| members.iter().copied().find(|s| s.poster.is_some()))
+            .unwrap_or(lead)
+            .clone();
+        let last = |s: &library::Show| s.episodes.iter().filter_map(|e| self.store.progress.get(&e.file).map(|p| p.updated)).max().unwrap_or(0);
+        let open = members.iter().copied().filter(|s| last(s) > 0).max_by_key(|s| last(s)).unwrap_or(lead);
+        let episodes: Vec<&library::Episode> = members.iter().zip(&g.extras).filter(|(_, x)| !**x).flat_map(|(s, _)| s.episodes.iter()).collect();
+        let (n, watched) = (episodes.len(), episodes.iter().filter(|e| e.watched).count());
+        let mut sub = format!("{n} episode{}", if n == 1 { "" } else { "s" });
+        if g.seasons >= 2 {
+            sub = format!("{} seasons · {sub}", g.seasons);
+        }
+        if watched > 0 {
+            sub.push_str(&format!(" · {watched} watched"));
+        }
+        if let Some(y) = self.matched(&art.key).and_then(|m| m.year) {
+            sub.push_str(&format!(" · {y}"));
+        }
+        let (key, preset) = (open.key.clone(), open.has_settings);
+        let mut art = art;
+        art.title = title.clone();
+        let (img, has_img, c1, c2) = self.show_art(&art, Kind::Cover);
+        ShowCard { key: ss(key), title: ss(&title), sub: ss(sub), preset, img, has_img, c1, c2, initials: ss(art::initials(&title)) }
+    }
+
+    /// The show page's season menu: the folders of this show's series.
+    fn season_menu(&self, series: &[series::Series], key: &str) -> (Vec<Opt>, i32) {
+        let shows = &self.view.shows;
+        let Some(g) = series.iter().find(|g| g.members.len() > 1 && g.members.iter().any(|&i| shows[i].key == key)) else {
+            return (Vec::new(), -1);
+        };
+        let mut labels: Vec<String> = g
+            .members
+            .iter()
+            .zip(g.labels.iter().zip(&g.extras))
+            .map(|(&i, (l, &extra))| {
+                let n = shows[i].episodes.len();
+                let what = match (extra, n) {
+                    (true, 1) => "file",
+                    (true, _) => "files",
+                    (false, 1) => "episode",
+                    (false, _) => "episodes",
+                };
+                format!("{l} · {n} {what}")
+            })
+            .collect();
+        // Two the same: the folder's name tells them apart.
+        let same: Vec<bool> = labels.iter().map(|l| labels.iter().filter(|x| *x == l).count() > 1).collect();
+        for (p, &i) in g.members.iter().enumerate() {
+            if same[p] {
+                labels[p] = format!("{} · {}", labels[p], shows[i].title);
+            }
+        }
+        let index = g.members.iter().position(|&i| shows[i].key == key).map(|p| p as i32).unwrap_or(-1);
+        let opts = g.members.iter().zip(labels).map(|(&i, l)| Opt { value: ss(&shows[i].key), label: ss(l) }).collect();
+        (opts, index)
+    }
+
+    /// The season menu: that folder's page.
+    fn show_season(&mut self, index: i32) {
+        let Page::Show(key) = self.page.clone() else { return };
+        let series = self.series();
+        let (opts, _) = self.season_menu(&series, &key);
+        if let Some(o) = usize::try_from(index).ok().and_then(|i| opts.get(i)) {
+            if o.value.as_str() != key {
+                self.navigate(Page::Show(o.value.to_string()));
+            }
+        }
     }
 
     /// (image, has image, glow colour, base colour) for a show's poster.
@@ -1549,9 +1798,16 @@ impl App {
             cont.push(ContinueCard { file: ss(&c.file), show: ss(&show_name), ep: ss(ep), pct: pct as f32, img, has_img, c1, c2 });
         }
         ui.set_continue_items(model(cont));
-        // Show posters
+        // Show posters: one a series (a show's seasons in folders of their own
+        // share a card), in the order of the titles they show.
+        let series = self.series();
         let mut cards = Vec::new();
-        for s in &view.shows {
+        for g in &series {
+            if g.members.len() > 1 {
+                cards.push(self.series_card(g, &view.shows));
+                continue;
+            }
+            let s = &view.shows[g.members[0]];
             let title = self.show_title(s);
             let n = s.episodes.len();
             let watched = s.episodes.iter().filter(|e| e.watched).count();
@@ -1565,6 +1821,7 @@ impl App {
             let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
             cards.push(ShowCard { key: ss(&s.key), title: ss(&title), sub: ss(sub), preset: s.has_settings, img, has_img, c1, c2, initials: ss(art::initials(&title)) });
         }
+        cards.sort_by(|a, b| library::natural_cmp(&a.title.to_lowercase(), &b.title.to_lowercase()));
         ui.set_shows(model(cards));
         ui.set_folders(model(view.folders.iter().map(ss).collect()));
         // Show page
@@ -1600,7 +1857,10 @@ impl App {
                     facts.push(format!("{} file{}", s.episodes.len(), if s.episodes.len() == 1 { "" } else { "s" }));
                     let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
                     let banner = m.as_ref().and_then(|m| self.meta_file(&m.banner)).and_then(|p| self.art.file(&p, Kind::Banner));
+                    let (seasons, season_index) = self.season_menu(&series, &s.key);
                     ui.set_detail(ShowDetail {
+                        seasons: model(seasons),
+                        season_index,
                         found: true,
                         key: ss(&s.key),
                         title: ss(&title),
@@ -1943,6 +2203,478 @@ impl App {
             progress: self.updater.progress(),
             check_at_start: self.store.updates.check_at_start,
         });
+    }
+
+    // ---------------------------------------------------------------- background
+
+    /// Settings > Appearance: this picture behind the pages. It is read,
+    /// scaled and copied into VRV's folder on a worker thread (a large
+    /// picture takes a moment).
+    fn bg_set(&mut self, file: PathBuf) {
+        if self.bg_busy {
+            return;
+        }
+        self.bg_busy = true;
+        self.bg_error = None;
+        self.render_bg();
+        let dir = library::data_dir();
+        std::thread::spawn(move || {
+            let r = crate::background::save(&file, &dir);
+            let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.bg_saved(r, name)));
+        });
+    }
+
+    fn bg_saved(&mut self, r: Result<slint::SharedPixelBuffer<slint::Rgba8Pixel>, String>, name: String) {
+        self.bg_busy = false;
+        match r {
+            Ok(px) => {
+                self.store.ui.background = true;
+                self.store.ui.background_name = name;
+                self.store.save();
+                if let Some(ui) = self.ui() {
+                    ui.set_bg_image(Image::from_rgba8(px));
+                }
+            }
+            // The picture before it (or VRV's own background) stays.
+            Err(e) => self.bg_error = Some(e),
+        }
+        self.render_bg();
+    }
+
+    /// Reset: VRV's own background again, and its copy of your picture goes.
+    fn bg_reset(&mut self) {
+        crate::background::remove(&library::data_dir());
+        self.store.ui.background = false;
+        self.store.ui.background_name.clear();
+        self.store.save();
+        self.bg_error = None;
+        if let Some(ui) = self.ui() {
+            ui.set_bg_image(Image::default());
+        }
+        self.render_bg();
+    }
+
+    /// The dimming slider: shown as it moves, saved when it's let go.
+    fn bg_dim(&mut self, value: f32, done: bool) {
+        self.store.ui.background_dim = crate::background::dim(value);
+        if done {
+            self.store.save();
+        }
+        self.render_bg();
+    }
+
+    /// At start: VRV's copy of your picture, read on a worker thread.
+    fn bg_load(&mut self) {
+        self.render_bg();
+        if !self.store.ui.background {
+            return;
+        }
+        let dir = library::data_dir();
+        std::thread::spawn(move || {
+            let px = crate::background::load(&dir);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    match (px, a.ui()) {
+                        (Some(px), Some(ui)) => ui.set_bg_image(Image::from_rgba8(px)),
+                        // The copy is gone or unreadable: VRV's own background.
+                        (None, _) => a.store.ui.background = false,
+                        _ => {}
+                    }
+                    a.render_bg();
+                })
+            });
+        });
+    }
+
+    fn render_bg(&self) {
+        let Some(ui) = self.ui() else { return };
+        let p = &self.store.ui;
+        // The quieter text colours get lighter over a picture.
+        ui.global::<crate::Theme>().set_custom_bg(p.background);
+        ui.set_bg(BgView {
+            on: p.background,
+            name: ss(&p.background_name),
+            dim: p.background_dim,
+            busy: self.bg_busy,
+            error: ss(self.bg_error.clone().unwrap_or_default()),
+        });
+    }
+
+    // ---------------------------------------------------------------- rename
+
+    /// What the rename tool leaves alone (rename::in_use): every torrent's
+    /// files (rqbit keeps a torrent's paths, so neither they nor a folder
+    /// they are in can change name) and the episode playing. Until torrents
+    /// have run, the folders they save into stand in for their files.
+    fn rename_in_use(&self) -> Vec<String> {
+        let mut busy: Vec<String> = self.torrents.paths().iter().map(|p| rename::busy_key(p)).collect();
+        if busy.is_empty() && torrents::has_saved_torrents() {
+            let p = &self.store.torrents;
+            busy.push(rename::busy_key(&torrents::download_dir(p).to_string_lossy()));
+            busy.extend(p.saved_in.iter().map(|d| rename::busy_key(d)));
+        }
+        if let Some(f) = &self.file {
+            busy.push(rename::busy_key(f));
+        }
+        busy
+    }
+
+    /// Settings > Library > Rename…, or Rename… on a show (`scope`: its folder).
+    fn rename_open(&mut self, scope: Option<String>) {
+        let undo = rename::load_log(&library::data_dir()).last().map(|b| b.what.clone());
+        self.renamer = Some(Renamer { scope, undo, ..Default::default() });
+        self.rename_plan();
+    }
+
+    /// Works out what renaming would do, on a worker thread (it looks into
+    /// every season's folder). Nothing is changed.
+    fn rename_plan(&mut self) {
+        if self.renamer.is_none() {
+            return;
+        }
+        self.rename_seq += 1;
+        let seq = self.rename_seq;
+        let series = self.series();
+        let shows: Vec<rename::Show> = self
+            .view
+            .shows
+            .iter()
+            .map(|s| {
+                let m = self.matched(&s.key);
+                rename::Show {
+                    key: s.key.clone(),
+                    files: s.episodes.iter().map(|e| (e.file.clone(), e.number)).collect(),
+                    anilist: m.and_then(|m| m.id),
+                    title: m.map(|m| m.title.clone()).unwrap_or_default(),
+                    romaji: m.map(|m| m.romaji.clone()).unwrap_or_default(),
+                    format: m.map(|m| m.format.clone()).unwrap_or_default(),
+                    year: m.and_then(|m| m.year),
+                    episodes: m.and_then(|m| m.episodes),
+                    episode_titles: m.map(|m| m.episode_titles.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+        let roots = self.view.folders.clone();
+        let busy = self.rename_in_use();
+        let Some(r) = self.renamer.as_mut() else { return };
+        let scope = r.scope.clone();
+        r.busy = "Looking at your library…";
+        r.plans.clear();
+        r.open.clear();
+        self.render_rename();
+        std::thread::spawn(move || {
+            let series: Vec<series::Series> = match &scope {
+                Some(k) => series.into_iter().filter(|s| s.members.iter().any(|&i| shows[i].key == *k)).collect(),
+                None => series,
+            };
+            let mut plans = rename::plan(&series, &shows, &roots, &|p| rename::in_use(&busy, p));
+            // The whole library: the shows there is something to say about,
+            // those with names to change first.
+            let idle = |p: &rename::Plan| p.folders.is_empty() && p.files.is_empty();
+            if scope.is_none() {
+                plans.retain(|p| !(idle(p) && p.warnings.is_empty() && p.notes.is_empty()));
+            }
+            plans.sort_by(|a, b| idle(a).cmp(&idle(b)).then_with(|| library::natural_cmp(&a.title.to_lowercase(), &b.title.to_lowercase())));
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.rename_planned(seq, plans)));
+        });
+    }
+
+    fn rename_planned(&mut self, seq: u64, plans: Vec<rename::Plan>) {
+        if seq != self.rename_seq {
+            return;
+        }
+        let roots = self.view.folders.clone();
+        let Some(r) = self.renamer.as_mut() else { return };
+        tlog(&format!("rename plan: {} show(s)", plans.len()));
+        for (i, p) in plans.iter().enumerate() {
+            tlog(&format!("rename plan #{i} on={} {:?}: {} folder(s), {} episode(s), {} other file(s); warnings {:?}; notes {:?}", p.on, p.title, p.folders.len(), p.episodes, p.files.len() - p.episodes, p.warnings, p.notes));
+            for f in p.folders.iter().chain(p.files.iter()) {
+                tlog(&format!("rename plan #{i}   {:?} -> {:?}", rename::below(&f.from, &roots), rename::name(&f.to)));
+            }
+        }
+        r.open = vec![false; plans.len()];
+        r.plans = plans;
+        r.busy = "";
+        self.render_rename();
+    }
+
+    fn rename_toggle(&mut self, index: i32, on: bool) {
+        let Some(r) = self.renamer.as_mut().filter(|r| r.busy.is_empty()) else { return };
+        if let Some(p) = usize::try_from(index).ok().and_then(|i| r.plans.get_mut(i)) {
+            p.on = on && !(p.folders.is_empty() && p.files.is_empty());
+        }
+        self.render_rename();
+    }
+
+    /// Show all / Show fewer of a show's files.
+    fn rename_expand(&mut self, index: i32) {
+        let Some(r) = self.renamer.as_mut() else { return };
+        if let Some(o) = usize::try_from(index).ok().and_then(|i| r.open.get_mut(i)) {
+            *o = !*o;
+        }
+        self.render_rename();
+    }
+
+    /// Tick all: every show with names to change, but not one with a warning
+    /// (those are ticked one by one, after a look). Untick all: none.
+    fn rename_all(&mut self, on: bool) {
+        let Some(r) = self.renamer.as_mut().filter(|r| r.busy.is_empty()) else { return };
+        for p in &mut r.plans {
+            p.on = on && p.warnings.is_empty() && !(p.folders.is_empty() && p.files.is_empty());
+        }
+        self.render_rename();
+    }
+
+    /// Rename: the ticked shows, on a worker thread. The log gets the renames
+    /// before they start, so VRV closed halfway still knows what it did.
+    fn rename_apply(&mut self) {
+        let busy = self.rename_in_use();
+        let Some(r) = self.renamer.as_mut().filter(|r| r.busy.is_empty()) else { return };
+        let chosen: Vec<&rename::Plan> = r.plans.iter().filter(|p| p.on).collect();
+        if chosen.is_empty() {
+            return;
+        }
+        // The renames in the order to do them. What came into use since the
+        // window opened keeps its name (`late` says so).
+        let (items, late) = rename::order(&chosen, &|p| rename::in_use(&busy, p));
+        let what = match chosen.as_slice() {
+            [one] => one.title.clone(),
+            many => format!("{} shows", many.len()),
+        };
+        if !items.is_empty() {
+            let dir = library::data_dir();
+            let mut log = rename::load_log(&dir);
+            log.push(rename::Batch { what, items: items.clone(), doing: "rename".into() });
+            rename::save_log(&dir, &log);
+        }
+        r.busy = "Renaming…";
+        r.renaming = true;
+        r.result = None;
+        tlog(&format!("rename apply: {} rename(s)", items.len()));
+        self.render_rename();
+        std::thread::spawn(move || {
+            let (done, errors) = rename::apply(&items);
+            let errors: Vec<String> = late.into_iter().chain(errors).collect();
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.rename_done(done, errors)));
+        });
+    }
+
+    fn rename_done(&mut self, done: Vec<rename::Item>, errors: Vec<String>) {
+        self.rename_moved(&done);
+        let dir = library::data_dir();
+        let mut log = rename::load_log(&dir);
+        if let Some(last) = log.last_mut().filter(|b| b.doing == "rename") {
+            last.items = done.clone();
+            last.doing.clear();
+        }
+        rename::save_log(&dir, &log);
+        let (folders, files) = (done.iter().filter(|d| d.folder).count(), done.iter().filter(|d| !d.folder).count());
+        let text = if done.is_empty() { "Nothing was renamed.".to_string() } else { format!("Renamed {}.", rename_count(folders, files)) };
+        self.rename_finish(text, errors);
+    }
+
+    /// Undo the last rename: its names go back, on a worker thread.
+    fn rename_undo(&mut self) {
+        let busy = self.rename_in_use();
+        let Some(r) = self.renamer.as_mut().filter(|r| r.busy.is_empty()) else { return };
+        let dir = library::data_dir();
+        let mut log = rename::load_log(&dir);
+        let Some(last) = log.last_mut() else {
+            r.undo = None;
+            return self.render_rename();
+        };
+        let items = last.items.clone();
+        last.doing = "undo".into();
+        rename::save_log(&dir, &log);
+        r.busy = "Putting the names back…";
+        r.renaming = true;
+        r.result = None;
+        tlog(&format!("rename undo: {} rename(s)", items.len()));
+        self.render_rename();
+        std::thread::spawn(move || {
+            let (back, errors, left) = rename::undo(&items, &|p| rename::in_use(&busy, p));
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.rename_undone(back, errors, left)));
+        });
+    }
+
+    fn rename_undone(&mut self, back: Vec<rename::Item>, errors: Vec<String>, left: Vec<rename::Item>) {
+        self.rename_moved(&back);
+        let dir = library::data_dir();
+        let mut log = rename::load_log(&dir);
+        if let Some(last) = log.last_mut().filter(|b| b.doing == "undo") {
+            // What couldn't go back yet stays for the next Undo.
+            last.items = left;
+            last.doing.clear();
+        }
+        rename::save_log(&dir, &log);
+        let n = back.len();
+        let text = if n == 0 { "No name was put back.".to_string() } else { format!("Put {n} name{} back.", if n == 1 { "" } else { "s" }) };
+        self.rename_finish(text, errors);
+    }
+
+    /// VRV's own records of renamed files and folders move to the new names:
+    /// watch progress, a show's own settings, AniList matches, the show page
+    /// that is open.
+    fn rename_moved(&mut self, done: &[rename::Item]) {
+        if done.is_empty() {
+            return;
+        }
+        rekey(&mut self.store.progress, done);
+        rekey(&mut self.store.show_settings, done);
+        rekey(&mut self.meta.shows, done);
+        self.store.save();
+        self.meta.save();
+        if let Page::Show(key) = &self.page {
+            if let Some(to) = rename::moved(done, key) {
+                self.page = Page::Show(to);
+            }
+        }
+        if let Some(scope) = self.renamer.as_mut().and_then(|r| r.scope.as_mut()) {
+            if let Some(to) = rename::moved(done, scope) {
+                *scope = to;
+            }
+        }
+    }
+
+    /// A rename or an undo is over: says what it did, reads the library
+    /// again, and works out what there is to rename now.
+    fn rename_finish(&mut self, mut text: String, errors: Vec<String>) {
+        tlog(&format!("rename finished: {text} errors {errors:?}"));
+        let undo = rename::load_log(&library::data_dir()).last().map(|b| b.what.clone());
+        if let Some(r) = self.renamer.as_mut() {
+            // The first few reasons; a long list says how many more.
+            for e in errors.iter().take(4) {
+                text.push(' ');
+                text.push_str(e);
+            }
+            if errors.len() > 4 {
+                text.push_str(&format!(" And {} more.", errors.len() - 4));
+            }
+            r.result = Some((text, !errors.is_empty()));
+            r.renaming = false;
+            r.busy = "";
+            r.undo = undo;
+        }
+        self.refresh_library();
+        self.rename_plan();
+    }
+
+    fn rename_close(&mut self) {
+        // Not while names change: it closes when that is done.
+        if self.renamer.as_ref().is_none_or(|r| r.renaming) {
+            return;
+        }
+        self.renamer = None;
+        self.rename_seq += 1;
+        self.render_rename();
+        if let Some(ui) = self.ui() {
+            ui.invoke_focus_keys();
+        }
+    }
+
+    fn render_rename(&self) {
+        let Some(ui) = self.ui() else { return };
+        let Some(r) = &self.renamer else { return ui.set_renamer(RenameView::default()) };
+        let roots = &self.view.folders;
+        // A show's first few files, or all of them once opened.
+        const FEW: usize = 3;
+        let line = |i: &rename::Item, from: String| RenameLine { from: ss(from), to: ss(rename::name(&i.to)) };
+        let able = |p: &rename::Plan| !(p.folders.is_empty() && p.files.is_empty());
+        let shows: Vec<RenameShow> = r
+            .plans
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let open = r.open.get(n).copied().unwrap_or(false);
+                let shown = if open { p.files.len() } else { p.files.len().min(FEW) };
+                let (eps, others) = (p.episodes, p.files.len() - p.episodes);
+                let mut files = match eps {
+                    0 => String::new(),
+                    1 => "1 episode".to_string(),
+                    n => format!("{n} episodes"),
+                };
+                if others > 0 {
+                    files.push_str(&format!(" and {others} file{} that go{} with {}", if others == 1 { "" } else { "s" }, if others == 1 { "es" } else { "" }, if eps == 1 { "it" } else { "them" }));
+                }
+                RenameShow {
+                    title: ss(&p.title),
+                    on: p.on,
+                    can: able(p),
+                    folders: model(p.folders.iter().map(|i| line(i, rename::below(&i.from, roots))).collect()),
+                    files: ss(files),
+                    lines: model(p.files[..shown].iter().map(|i| line(i, rename::name(&i.from).to_string())).collect()),
+                    more: (p.files.len() - shown) as i32,
+                    open,
+                    warnings: model(p.warnings.iter().map(|w| ss(w)).collect()),
+                    notes: model(p.notes.iter().map(|n| ss(n)).collect()),
+                }
+            })
+            .collect();
+        let ticked: Vec<&rename::Plan> = r.plans.iter().filter(|p| p.on).collect();
+        let (folders, files) = (ticked.iter().map(|p| p.folders.len()).sum::<usize>(), ticked.iter().map(|p| p.files.len()).sum::<usize>());
+        let summary = if !ticked.is_empty() {
+            format!("{} show{}: {}", ticked.len(), if ticked.len() == 1 { "" } else { "s" }, rename_count(folders, files))
+        } else if r.plans.iter().any(able) {
+            "Tick the shows to rename.".to_string()
+        } else {
+            String::new()
+        };
+        let looking = self.meta.busy();
+        let note = if !self.meta.enabled {
+            "Show info from AniList is turned off (Settings): VRV has no names to give while it is.".to_string()
+        } else if looking > 0 {
+            format!("VRV is still looking up {looking} show{} on AniList: open this window again when it’s done to see {} here.", if looking == 1 { "" } else { "s" }, if looking == 1 { "it" } else { "them" })
+        } else {
+            String::new()
+        };
+        ui.set_renamer(RenameView {
+            open: true,
+            shows: model(shows),
+            busy: ss(r.busy),
+            note: ss(note),
+            summary: ss(summary),
+            ticked: ticked.len() as i32,
+            result: ss(r.result.as_ref().map(|x| x.0.as_str()).unwrap_or_default()),
+            warn: r.result.as_ref().is_some_and(|x| x.1),
+            can_undo: r.undo.is_some(),
+            undo_label: ss(r.undo.as_ref().map(|w| format!("Undo last rename: {w}")).unwrap_or_default()),
+        });
+    }
+
+    /// One step of VRV_TEST_RENAME (see test_hook).
+    fn test_rename_step(&mut self, step: &str) {
+        tlog(&format!("rename step {step:?}"));
+        let (what, arg) = step.split_once(':').unwrap_or((step, ""));
+        let n = arg.parse::<i32>().unwrap_or(0);
+        match what {
+            "open" if arg.is_empty() => self.rename_open(None),
+            "open" => {
+                let want = arg.to_lowercase();
+                let key = self
+                    .view
+                    .shows
+                    .iter()
+                    .find(|x| self.show_title(x).to_lowercase().contains(&want) || x.key.to_lowercase().contains(&want))
+                    .map(|x| x.key.clone());
+                match key {
+                    Some(k) => {
+                        self.navigate(Page::Show(k.clone()));
+                        self.rename_open(Some(k));
+                    }
+                    None => tlog("rename step: no such show"),
+                }
+            }
+            "tick" => self.rename_toggle(n, true),
+            "untick" => self.rename_toggle(n, false),
+            "all" => self.rename_all(true),
+            "none" => self.rename_all(false),
+            "expand" => self.rename_expand(n),
+            "apply" => self.rename_apply(),
+            "undo" => self.rename_undo(),
+            "close" => self.rename_close(),
+            _ => tlog("rename step: unknown"),
+        }
     }
 
     // ---------------------------------------------------------------- Discover
@@ -3718,6 +4450,13 @@ impl App {
         if self.match_key.is_some() {
             if is_key(text, Key::Escape) {
                 self.close_match();
+                return true;
+            }
+            return false;
+        }
+        if self.renamer.is_some() {
+            if is_key(text, Key::Escape) {
+                self.rename_close();
                 return true;
             }
             return false;

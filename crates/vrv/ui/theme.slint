@@ -6,9 +6,12 @@ export global Theme {
     out property <color> panel-2: #161f34;
     out property <color> line: #222d47;
     out property <color> line-hover: #31406a;
+    // Your own picture is behind the pages (Settings > Appearance): the
+    // quieter text colours get lighter, so they read on it too.
+    in-out property <bool> custom-bg: false;
     out property <color> text: #e8eefb;
-    out property <color> muted: #8a9bbb;
-    out property <color> faint: #5b6a88;
+    out property <color> muted: custom-bg ? #b3c0da : #8a9bbb;
+    out property <color> faint: custom-bg ? #93a3c2 : #5b6a88;
     out property <color> blue: #4cb8ff;
     out property <color> blue-2: #2f8bff;
     out property <color> blue-soft: #4cb8ff24;

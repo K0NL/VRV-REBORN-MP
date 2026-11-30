@@ -194,11 +194,24 @@ pub struct UiPrefs {
     pub muted: bool,
     /// Last normal (not fullscreen) window placement, physical pixels.
     pub window: Option<WindowPlacement>,
+    /// Settings > Appearance: your own picture is behind the pages (VRV's
+    /// copy of it is in the data folder, see background.rs), the name its
+    /// file had, and how much it's dimmed (0 as it is, 0.9 nearly black).
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default)]
+    pub background_name: String,
+    #[serde(default = "background_dim")]
+    pub background_dim: f32,
+}
+
+fn background_dim() -> f32 {
+    0.6
 }
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { volume: 1.0, muted: false, window: None }
+        Self { volume: 1.0, muted: false, window: None, background: false, background_name: String::new(), background_dim: background_dim() }
     }
 }
 
@@ -493,7 +506,7 @@ pub fn safe_folder_name(name: &str) -> String {
 }
 
 /// "[Group] Show Name - 03 [1080p][ABCD1234]" -> "Show Name - 03"
-fn clean_title(s: &str) -> String {
+pub(crate) fn clean_title(s: &str) -> String {
     let mut out = String::new();
     let mut depth = 0i32;
     for c in s.chars() {
@@ -577,7 +590,7 @@ pub(crate) fn explicit_episode(stem: &str) -> Option<u32> {
     None
 }
 
-fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
     loop {
         match (x.peek().copied(), y.peek().copied()) {
@@ -673,7 +686,14 @@ mod tests {
         own.multiplier = 5;
         st.global_settings = Some(global.clone());
         st.show_settings.insert(r"D:\anime".into(), own.clone());
-        st.ui = UiPrefs { volume: 0.6, muted: true, window: Some(WindowPlacement { x: 40, y: 50, width: 1600, height: 900, maximized: true }) };
+        st.ui = UiPrefs {
+            volume: 0.6,
+            muted: true,
+            window: Some(WindowPlacement { x: 40, y: 50, width: 1600, height: 900, maximized: true }),
+            background: true,
+            background_name: "wallpaper.jpg".into(),
+            background_dim: 0.35,
+        };
         st.save();
 
         let back: Store = serde_json::from_slice(&std::fs::read(dir.join("library.json")).unwrap()).unwrap();
@@ -682,6 +702,10 @@ mod tests {
         assert!(back.ui.muted);
         let w = back.ui.window.expect("window placement saved");
         assert_eq!((w.x, w.y, w.width, w.height, w.maximized), (40, 50, 1600, 900, true));
+        assert_eq!((back.ui.background, back.ui.background_name.as_str(), back.ui.background_dim), (true, "wallpaper.jpg", 0.35));
+        // Settings saved before the background existed: VRV's own, dimmed 60% once you set one.
+        let old: UiPrefs = serde_json::from_str(r#"{"volume":1.0,"muted":false,"window":null}"#).unwrap();
+        assert_eq!((old.background, old.background_name.as_str(), old.background_dim), (false, "", 0.6));
         // A show's own settings win over the global ones when its episode opens.
         assert_eq!(back.settings_for(r"D:\anime\ep 01.mkv"), Some(own));
         assert_eq!(back.settings_for(r"D:\other\ep 01.mkv").map(|s| s.multiplier), Some(3));

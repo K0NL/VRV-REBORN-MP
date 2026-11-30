@@ -263,6 +263,12 @@ impl Torrents {
         self.files.get(&key(Path::new(path))).copied()
     }
 
+    /// The paths of every torrent's files, lower case: none of them, and no
+    /// folder they're in, can be renamed (rqbit keeps a torrent's paths).
+    pub fn paths(&self) -> Vec<String> {
+        self.files.keys().cloned().collect()
+    }
+
     /// A chosen file that isn't complete yet: it plays through the stream.
     pub fn streaming(&self, path: &str) -> Option<FileRef> {
         self.file(path).filter(|f| f.wanted && !f.complete)

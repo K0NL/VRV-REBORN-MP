@@ -6,6 +6,7 @@
 
 mod app;
 mod art;
+mod background;
 mod chapters;
 mod discover;
 mod display;
@@ -16,6 +17,8 @@ mod nvdisplays;
 mod nvidia;
 mod presets;
 mod preview;
+mod rename;
+mod series;
 mod status;
 mod subs;
 mod torrents;

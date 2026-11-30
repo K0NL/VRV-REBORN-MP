@@ -18,6 +18,8 @@ export struct ShowDetail {
     banner: image, has-banner: bool,
     img: image, has-img: bool, c1: color, c2: color, initials: string,
     play-label: string, play-file: string, matched: bool,
+    // The season menu: this show's other folders (empty for just one).
+    seasons: [Opt], season-index: int,
 }
 
 export struct EpRow {
@@ -103,6 +105,34 @@ export struct DlFile { index: int, name: string, size: string, pct: float, done:
 export struct DlRow { id: int, name: string, state: string, tone: int, pct: float, detail: string, paused: bool, open: bool, files: [DlFile], has-video: bool, first-video: string, done: bool }
 // Search plugins (Lua files you add): one result, and the search box's state.
 export struct DlHit { name: string, info: string, link: string, page: string }
+
+// "Rename to AniList names": what each show's folders and episodes would
+// become (nothing changes until Rename), and the result afterwards.
+export struct RenameLine { from: string, to: string }
+export struct RenameShow {
+    title: string, on: bool, can: bool,
+    folders: [RenameLine],
+    // "25 episodes and 2 files named after them"; the first few of them, or
+    // all when open; how many more there are.
+    files: string, lines: [RenameLine], more: int, open: bool,
+    warnings: [string], notes: [string],
+}
+export struct RenameView {
+    open: bool, shows: [RenameShow],
+    // What it is doing ("Renaming…"), else "".
+    busy: string,
+    // Above the list: AniList lookups still running, for one.
+    note: string,
+    // What Rename would do now ("3 shows: 4 folders, 62 files"), how many shows are ticked.
+    summary: string, ticked: int,
+    // After a rename or an undo: what happened; warn when something couldn't be.
+    result: string, warn: bool,
+    // Undo is there, and its button: "Undo last rename: Bleach (2004)".
+    can-undo: bool, undo-label: string,
+}
+// Settings > Appearance: your own picture behind the pages. dim: 0 (as it
+// is) to 0.9; busy while a new one is read; error when one couldn't be.
+export struct BgView { on: bool, name: string, dim: float, busy: bool, error: string }
 
 // ---- Discover (AniList) and finding a show's episodes with search plugins ----
 export struct DiscoverRow { title: string, shows: [ShowCard] }

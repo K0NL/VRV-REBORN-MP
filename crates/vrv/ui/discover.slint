@@ -564,6 +564,8 @@ component EpisodeFindRow inherits Rectangle {
 export component DiscoverShowPage inherits Rectangle {
     in property <DiscoverDetail> show;
     in property <[DiscoverEp]> episodes;
+    // Your own picture is behind the pages (Settings > Appearance).
+    in property <bool> custom-bg;
     in-out property <length> scroll <=> fl.content-y;
     in-out property <bool> desc-open;
     callback find(int);
@@ -592,6 +594,15 @@ export component DiscoverShowPage inherits Rectangle {
                 Rectangle {
                     background: @linear-gradient(180deg, #070a1200 30%, #070a12 100%);
                 }
+            }
+            // Over your own background, the banner's dark edge fades out
+            // below it (it ends in the page's own colour).
+            if show.has-banner && root.custom-bg: Rectangle {
+                x: 0;
+                y: 240px;
+                width: parent.width;
+                height: 110px;
+                background: @linear-gradient(180deg, #070a12d9 0%, #070a1200 100%);
             }
             lay := VerticalLayout {
                 x: 0;
