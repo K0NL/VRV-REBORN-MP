@@ -310,6 +310,9 @@ pub struct App {
     /// G-SYNC state and name, for the monitor it was read for.
     vrr_where: Option<(isize, Vec<crate::nvdisplays::NvScreen>)>,
     vrr_where_busy: bool,
+    /// Since when the screen has said its current mode can't do VRR while
+    /// VRV presents for G-SYNC (`player::VrrFlags::no_vrr_in_mode`).
+    vrr_no_mode_since: Option<Instant>,
     // audio outputs, refreshed when the Audio & subs tab is drawn
     audio_devices: Vec<player::AudioDevice>,
     audio_seen: Option<String>,
@@ -342,6 +345,10 @@ pub struct App {
     torrent_files_seen: Vec<(String, bool)>,
     /// Search plugins (Lua files in <data dir>\plugins) and the last search.
     finder: crate::finder::Finder,
+    /// Watches the library folders while VRV is open (Settings → Library).
+    watcher: Option<crate::watch::Watcher>,
+    /// Bumped by every folder change; a re-read waits until they stop.
+    library_changes: u64,
 }
 
 /// Starts the app and runs until the window closes.
@@ -442,6 +449,7 @@ pub fn run() {
             vrr_off_since: None,
             vrr_where: None,
             vrr_where_busy: false,
+            vrr_no_mode_since: None,
             vrr_message: None,
             audio_devices: Vec::new(),
             audio_seen: None,
@@ -464,6 +472,8 @@ pub fn run() {
             torrent_ticks: 0,
             torrent_files_seen: Vec::new(),
             finder: Default::default(),
+            watcher: None,
+            library_changes: 0,
         });
     });
     ui.show().expect("show window");
@@ -642,6 +652,24 @@ fn wire(ui: &MainWindow) {
         let dir = crate::finder::plugins_dir();
         let _ = std::fs::create_dir_all(&dir);
         crate::display::open_url(&dir.to_string_lossy());
+    });
+    ui.on_watch_folders_changed(|on| {
+        with_app(move |a| {
+            a.store.library.watch = on;
+            a.store.save();
+            a.sync_watcher(false);
+            if let Some(ui) = a.ui() {
+                ui.set_watch_folders(on);
+            }
+        })
+    });
+    ui.on_rescan(|| {
+        with_app(|a| {
+            a.refresh_library();
+            a.sync_watcher(true);
+            let (shows, eps) = (a.view.shows.len(), a.view.shows.iter().map(|s| s.episodes.len()).sum::<usize>());
+            a.toast(&format!("Library checked: {shows} shows, {eps} episodes"));
+        })
     });
     ui.on_set_watched(|f, w| {
         with_app(move |a| {
@@ -867,6 +895,7 @@ impl App {
         ui.set_muted(self.muted);
         ui.set_autoplay(self.store.playback.autoplay_next);
         ui.set_auto_subs(self.store.playback.auto_subs);
+        ui.set_watch_folders(self.store.library.watch);
         self.tick_timer.start(TimerMode::Repeated, Duration::from_millis(500), || with_app(|a| a.tick()));
         self.boot(1);
     }
@@ -1189,6 +1218,45 @@ impl App {
                 self.render_drawer();
             }
         }
+        self.sync_watcher(false);
+    }
+
+    /// Watches the library folders (when that's on), restarting the watcher
+    /// when the folders change; `recheck` (Rescan now) also restarts it for
+    /// a folder that was missing before and exists now.
+    fn sync_watcher(&mut self, recheck: bool) {
+        let want: Vec<String> = if self.store.library.watch { self.store.folders.clone() } else { Vec::new() };
+        let same = match &self.watcher {
+            Some(w) if recheck => w.covers(&want),
+            Some(w) => w.folders == want,
+            None => want.is_empty(),
+        };
+        if same {
+            return;
+        }
+        self.watcher = None; // stops the old one
+        if !want.is_empty() {
+            self.watcher = Some(crate::watch::Watcher::start(
+                want,
+                Arc::new(|| {
+                    let _ = slint::invoke_from_event_loop(|| with_app(|a| a.library_changed()));
+                }),
+            ));
+        }
+    }
+
+    /// Something in a library folder changed: read them again once changes
+    /// have stopped for 2 s (a copy of a whole season is one re-read).
+    fn library_changed(&mut self) {
+        self.library_changes += 1;
+        let n = self.library_changes;
+        Timer::single_shot(Duration::from_secs(2), move || {
+            with_app(move |a| {
+                if a.library_changes == n {
+                    a.refresh_library();
+                }
+            })
+        });
     }
 
     /// AniList data of a show when it is matched.
@@ -2076,6 +2144,8 @@ impl App {
             4 if on || s.vrr_sync => kv("G-SYNC", "active".into(), 1),
             4 => kv("G-SYNC", "on in driver".into(), 0),
             3 if self.vrr_off_in_driver() => kv("G-SYNC", "off in NVIDIA driver".into(), 3),
+            3 if self.vrr_no_mode() == Some(NoVrr::Unsupported) => kv("G-SYNC", "screen offers no VRR".into(), 3),
+            3 if self.vrr_no_mode() == Some(NoVrr::NotInThisMode) => kv("G-SYNC", "not in this screen mode".into(), 3),
             3 if on => kv("G-SYNC", "waiting for driver".into(), 0),
             3 => kv("G-SYNC", "available".into(), 0),
             2 => kv("G-SYNC", "off for this screen".into(), 3),
@@ -2169,8 +2239,10 @@ impl App {
         }
         let off = s.running && s.vrr_sync && s.display_vrr == 3 && s.vrr.off_in_driver();
         self.vrr_off_since = if off { self.vrr_off_since.or(Some(Instant::now())) } else { None };
+        let no_mode = s.running && s.vrr_sync && s.display_vrr == 3 && s.vrr.no_vrr_in_mode();
+        self.vrr_no_mode_since = if no_mode { self.vrr_no_mode_since.or(Some(Instant::now())) } else { None };
         // Which screens do have G-SYNC on, to name them (read once per screen).
-        match (off, self.screen.as_ref().map(|sc| sc.monitor)) {
+        match (off || no_mode, self.screen.as_ref().map(|sc| sc.monitor)) {
             (true, Some(mon)) if self.vrr_where.as_ref().is_none_or(|(m, _)| *m != mon) && !self.vrr_where_busy => {
                 self.vrr_where_busy = true;
                 std::thread::spawn(move || {
@@ -2196,6 +2268,14 @@ impl App {
     /// answered yet, hence the wait.
     fn vrr_off_in_driver(&self) -> bool {
         self.vrr_off_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(6))
+    }
+
+    /// The screen has said for several seconds that its current mode can't
+    /// do VRR (no VRR range at all, or not in this mode).
+    fn vrr_no_mode(&self) -> Option<NoVrr> {
+        let s = self.stats.as_ref()?;
+        self.vrr_no_mode_since.filter(|t| t.elapsed() >= Duration::from_secs(6))?;
+        Some(if s.vrr.monitor_supports { NoVrr::NotInThisMode } else { NoVrr::Unsupported })
     }
 
     /// The fps line, its fill and reference lines at 60/120/144 fps.
@@ -2896,11 +2976,30 @@ fn vrr_backup_path() -> PathBuf {
     library::data_dir().join("driver-profiles").join("vrr.json")
 }
 
+/// Why the screen's current mode can't do VRR (`App::vrr_no_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoVrr {
+    /// The monitor reports no VRR support at all right now.
+    Unsupported,
+    /// It supports VRR, but not in the mode it is running.
+    NotInThisMode,
+}
+
 /// The Motion tab's line about G-SYNC on the video's screen; tone 0 plain,
 /// 1 good, 2 faint, 3 warning. `level` is Veyra's (0 unknown .. 4 active);
-/// `off_in_driver`: see `App::vrr_off_in_driver`; `screens`: every screen's
-/// G-SYNC state from the driver (crate::nvdisplays), once read.
-fn vrr_screen_line(level: u32, off_in_driver: bool, on: bool, vrr_sync: bool, hz: &str, screens: &[crate::nvdisplays::NvScreen]) -> (String, i32) {
+/// `off_in_driver`: see `App::vrr_off_in_driver`; `no_mode`: see
+/// `App::vrr_no_mode`; `screens`: every screen's G-SYNC state from the driver
+/// (crate::nvdisplays), once read.
+fn vrr_screen_line(
+    level: u32,
+    off_in_driver: bool,
+    no_mode: Option<NoVrr>,
+    on: bool,
+    vrr_sync: bool,
+    hz: &str,
+    screens: &[crate::nvdisplays::NvScreen],
+) -> (String, i32) {
+    let this = screens.iter().find(|s| s.here).map(|s| s.name.clone());
     match level {
         4 if on || vrr_sync => (format!("G-SYNC active{hz}"), 1),
         4 => (format!("G-SYNC is on in the driver; switch it on above to pace frames with it{hz}"), 0),
@@ -2908,7 +3007,6 @@ fn vrr_screen_line(level: u32, off_in_driver: bool, on: bool, vrr_sync: bool, hz
         // still reports VRR in its mode, but the driver had G-SYNC on for
         // another screen (its per-screen setting).
         3 if off_in_driver => {
-            let this = screens.iter().find(|s| s.here).map(|s| s.name.clone());
             let elsewhere: Vec<&str> = screens.iter().filter(|s| s.possible && !s.here).map(|s| s.name.as_str()).collect();
             let name = this.as_deref().unwrap_or("this screen");
             let instead = match elsewhere.as_slice() {
@@ -2919,6 +3017,16 @@ fn vrr_screen_line(level: u32, off_in_driver: bool, on: bool, vrr_sync: bool, hz
             let subject = this.as_deref().unwrap_or("This screen");
             let steps = format!("In the NVIDIA Control Panel: Display → Set up G-SYNC, select {name}, tick “Enable settings for the selected display model”, Apply, then reopen the video");
             (format!("{subject} supports G-SYNC, but the NVIDIA driver has it switched off for this screen.{instead} {steps}{hz}"), 3)
+        }
+        // Seen on 2026-11-29: a monitor on a custom EDID with no VRR range.
+        // The driver allows G-SYNC, but it can't start on that screen.
+        3 if no_mode == Some(NoVrr::Unsupported) => {
+            let subject = this.as_deref().unwrap_or("This screen");
+            (format!("{subject} isn’t offering variable refresh right now, so G-SYNC can’t start: the monitor reports no VRR range. Turn on Adaptive-Sync / FreeSync in the monitor’s own menu, and check for a custom resolution or EDID (CRU) that leaves it out{hz}"), 3)
+        }
+        3 if no_mode == Some(NoVrr::NotInThisMode) => {
+            let subject = this.as_deref().unwrap_or("This screen");
+            (format!("{subject} supports variable refresh, but not in its current mode, so G-SYNC can’t start. Use its native resolution and refresh rate over DisplayPort (NVIDIA can’t use FreeSync over HDMI){hz}"), 3)
         }
         3 if on => (format!("G-SYNC requested, waiting for the driver to confirm{hz}"), 0),
         3 => (format!("G-SYNC available{hz}"), 0),
@@ -2952,7 +3060,7 @@ impl App {
         };
         let hz = if s.display_refresh_hz > 0.0 { format!(" · {} Hz", s.display_refresh_hz.round()) } else { String::new() };
         let screens = self.vrr_where.as_ref().map(|(_, v)| v.as_slice()).unwrap_or(&[]);
-        vrr_screen_line(s.display_vrr, self.vrr_off_in_driver(), self.store.playback.variable_refresh, s.vrr_sync, &hz, screens)
+        vrr_screen_line(s.display_vrr, self.vrr_off_in_driver(), self.vrr_no_mode(), self.store.playback.variable_refresh, s.vrr_sync, &hz, screens)
     }
 
     fn render_vrr(&mut self, ui: &MainWindow) {
@@ -3980,19 +4088,33 @@ impl App {
 
 #[cfg(test)]
 mod vrr_tests {
-    use super::vrr_screen_line;
+    use super::{NoVrr, vrr_screen_line};
 
     #[test]
     fn says_off_in_driver_instead_of_waiting() {
-        let (text, tone) = vrr_screen_line(3, true, true, true, " · 160 Hz", &[]);
+        let (text, tone) = vrr_screen_line(3, true, None, true, true, " · 160 Hz", &[]);
         assert!(text.starts_with("This screen supports G-SYNC, but the NVIDIA driver has it switched off for this screen. In the NVIDIA"), "{text}");
         assert!(text.contains("Set up G-SYNC, select this screen") && text.ends_with(" · 160 Hz"), "{text}");
         assert_eq!(tone, 3);
         // The driver allows it but hasn't confirmed yet: still "waiting".
-        assert_eq!(vrr_screen_line(3, false, true, true, "", &[]).0, "G-SYNC requested, waiting for the driver to confirm");
-        assert_eq!(vrr_screen_line(3, false, false, false, "", &[]).0, "G-SYNC available");
-        assert_eq!(vrr_screen_line(4, false, true, true, "", &[]).1, 1);
-        assert_eq!(vrr_screen_line(4, true, false, false, "", &[]).0, "G-SYNC is on in the driver; switch it on above to pace frames with it");
+        assert_eq!(vrr_screen_line(3, false, None, true, true, "", &[]).0, "G-SYNC requested, waiting for the driver to confirm");
+        assert_eq!(vrr_screen_line(3, false, None, false, false, "", &[]).0, "G-SYNC available");
+        assert_eq!(vrr_screen_line(4, false, None, true, true, "", &[]).1, 1);
+        assert_eq!(vrr_screen_line(4, true, None, false, false, "", &[]).0, "G-SYNC is on in the driver; switch it on above to pace frames with it");
+        assert_eq!(vrr_screen_line(4, false, Some(NoVrr::Unsupported), true, true, "", &[]).0, "G-SYNC active", "active wins");
+    }
+
+    #[test]
+    fn says_when_the_screen_offers_no_vrr() {
+        use crate::nvdisplays::NvScreen;
+        // 2026-11-29: the Samsung on a custom EDID without a VRR range, 238 Hz.
+        let screens = [NvScreen { name: "Main Monitor".into(), possible: true, here: true }];
+        let (text, tone) = vrr_screen_line(3, false, Some(NoVrr::Unsupported), true, true, " · 238 Hz", &screens);
+        assert!(text.starts_with("Main Monitor isn’t offering variable refresh right now, so G-SYNC can’t start: the monitor reports no VRR range."), "{text}");
+        assert!(text.contains("Adaptive-Sync / FreeSync") && text.ends_with(" · 238 Hz"), "{text}");
+        assert_eq!(tone, 3);
+        let (text, _) = vrr_screen_line(3, false, Some(NoVrr::NotInThisMode), true, true, "", &[]);
+        assert!(text.starts_with("This screen supports variable refresh, but not in its current mode"), "{text}");
     }
 
     #[test]
@@ -4004,7 +4126,7 @@ mod vrr_tests {
             NvScreen { name: "Side Monitor".into(), possible: true, here: false },
             NvScreen { name: "Third Monitor".into(), possible: false, here: false },
         ];
-        let (text, _) = vrr_screen_line(3, true, true, true, "", &screens);
+        let (text, _) = vrr_screen_line(3, true, None, true, true, "", &screens);
         assert!(text.starts_with("Main Monitor supports G-SYNC, but the NVIDIA driver has it switched off for this screen. It’s on for Side Monitor instead."), "{text}");
         assert!(text.contains("select Main Monitor, tick"), "{text}");
     }

@@ -19,6 +19,7 @@ mod status;
 mod subs;
 mod torrents;
 mod video;
+mod watch;
 
 slint::include_modules!();
 

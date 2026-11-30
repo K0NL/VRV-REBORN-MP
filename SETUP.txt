@@ -73,6 +73,11 @@ digital signature and match the exact version VRV was tested with.
    show names are sent, and you can turn it off in Settings. If a show is
    matched wrongly, open it and click "Fix match".
 3. Open a show and press Play.
+4. New episodes appear by themselves: VRV reads your folders every time it
+   starts, and while it is open it watches them, so episodes you add,
+   download or delete show up about two seconds later. Settings -> Library
+   has the switch ("Watch the folders for new episodes") and "Rescan now",
+   which checks the folders right away.
 
 
 4. Pick a look

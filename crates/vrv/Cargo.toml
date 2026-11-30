@@ -35,8 +35,9 @@ nvsetup = { path = "../nvsetup" }
 torrent = { path = "../torrent" }
 search = { path = "../search" }
 anyhow = "1"
-# Read-only NVAPI display list (src/nvdisplays.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
+# Read-only NVAPI display list (src/nvdisplays.rs) and the library folder
+# watcher (src/watch.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

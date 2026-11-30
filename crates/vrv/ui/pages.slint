@@ -578,10 +578,13 @@ export component SettingsPage inherits Rectangle {
     in property <[string]> folders;
     in property <bool> autoplay: true;
     in property <bool> auto-subs: true;
+    in property <bool> watch-folders: true;
     in property <NvView> nv;
     in-out property <length> scroll <=> fl.content-y;
     callback autoplay-changed(bool);
     callback auto-subs-changed(bool);
+    callback watch-folders-changed(bool);
+    callback rescan();
     callback meta-enabled(bool);
     callback meta-refresh();
     callback add-folder();
@@ -851,12 +854,43 @@ export component SettingsPage inherits Rectangle {
                         color: Theme.faint;
                     }
                 }
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "Watch the folders for new episodes";
+                        }
+                        T {
+                            text: "Episodes you add, download or delete show up while VRV is open. The folders are always checked when VRV starts.";
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            checked: watch-folders;
+                            toggled(on) => {
+                                root.watch-folders-changed(on);
+                            }
+                        }
+                    }
+                }
                 HorizontalLayout {
                     alignment: start;
+                    spacing: 8px;
                     Btn {
                         text: "Add folder";
                         clicked => {
                             root.add-folder();
+                        }
+                    }
+                    Btn {
+                        text: "Rescan now";
+                        clicked => {
+                            root.rescan();
                         }
                     }
                 }

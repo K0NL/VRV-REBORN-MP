@@ -43,6 +43,7 @@ DLSS multi-frame generation (3X–6X, the "DLSS FG 4X" preset) needs an RTX 50 c
 
 ### A library that looks like a streaming app, for your own files
 - **Folders become shows.** Add a folder (`E:\Anime`, for example) and each folder of episodes becomes a show. Seasons sort in order (S01, S02…), and loose files are grouped by name.
+- **New episodes show up by themselves.** VRV reads your folders every time it starts, and while it's open it watches them: episodes you add, download or delete appear about two seconds later. **Settings → Library** has the switch and a **Rescan now** button.
 - **Show info from AniList and Kitsu:** cover, banner, title (English and Japanese), synopsis, genres, score and year. For each episode: synopsis, Japanese title, air date and length. VRV only sends show names to AniList and AniList ids to Kitsu, and keeps the images on your PC. A wrong match is one click away from **Fix match**.
 - **Continue watching:**
   - VRV remembers where you stopped in every episode.
@@ -183,7 +184,7 @@ The full step-by-step guide, keyboard shortcuts and troubleshooting are in **[SE
 **Test PC:**
 - NVIDIA GeForce **RTX 5070** (12 GB)
 - Windows 11 Pro
-- a 2560×1440 160 Hz HDR monitor and a 1920×1080 240 Hz monitor
+- a 2560×1440 160 Hz HDR monitor and two 1920×1080 240 Hz monitors
 
 Results come from the engine's own logs, measurements in test runs, and use by hand.
 
@@ -205,10 +206,11 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | Default subtitle pick | ✅ Skips "Signs & Songs" | Picks "Full Subtitles"/"Dialogue" tracks, which most releases list second |
 | **Seek-bar previews** | ✅ Works | Checked by hand. First picture in about 60 ms; the preview decoder (about 80 MB) closes 15 s after the last hover |
 | **In-app NVIDIA setup** | ✅ Works | Twice, end to end, on the public build with no NVIDIA files: DLSS downloaded from NVIDIA's GitHub, Video Effects and the SDK zip installed, then after **Restart** VFG 5X and RTX Video SR ran |
+| **Library: new episodes while open** | ✅ Works | A test copy of VRV: two episodes written into its library folder (one of them a new show) appeared within 5 s with no click. **Rescan now**, the switch and its saved setting checked by hand. Tests: a new file is seen, writing to an existing file isn't, a deleted folder ends its watch, a folder that comes back is picked up by Rescan now. The scan at start takes about 33 ms for 62 shows / 1,298 episodes |
 | Audio output devices | ✅ Works | All outputs listed, Windows default selected |
 | Installer | ✅ Works | Per-user install, no admin rights |
 | App memory | ✅ About 160–185 MB idle | One process (the interface is native, not a web view) |
-| G-SYNC switch | ⚠️ Partly | NVIDIA profile read and backed up. When the driver has G-SYNC off for the video's screen, VRV now says so and names the screen it is on (checked on the test PC, where the driver had it on for the other monitor), so G-SYNC running wasn't seen this time |
+| G-SYNC switch | ✅ Works | The NVIDIA driver confirmed VRR mode on a 240 Hz G-SYNC Compatible monitor while a video played in a window (engine log `level=4 … displayInVrrMode=true`, 239.76 Hz). When G-SYNC can't start, VRV says why: the driver has it off for that screen (and VRV names the screen it is on), or the screen offers no VRR in its current mode (seen with a custom EDID that had no VRR range) |
 | **Torrents: play while downloading** | ✅ On the test PC only | A local seeder on the loopback adapter, no internet: a 158 MB episode played while about a third of it had arrived, and its subtitles kept coming to the end (scan done at 116 s). Engine tests: download, reading any part of a file early, saving to a chosen folder, removing while keeping finished files |
 | **Torrents held to one network (VPN)** | ✅ On the test PC only | Tests: held to the loopback adapter, connections and datagrams to outside addresses are refused at once; held to an adapter, every socket uses its address (the ProtonVPN adapter: 10.2.0.2) |
 | Search plugins (Lua) | ✅ Sandbox and format | Tests: no file, program or module access; runaway plugins stopped; a qBittorrent-style plugin ported to Lua read a sample results page |

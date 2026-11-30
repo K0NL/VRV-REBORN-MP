@@ -102,6 +102,7 @@ export component MainWindow inherits Window {
     in property <UpNextView> upnext;
     in property <bool> autoplay: true;
     in property <bool> auto-subs: true;
+    in property <bool> watch-folders: true;
     out property <length> graph-w: player.graph-w;
     out property <length> graph-h: player.graph-h;
     out property <length> video-x: player.vx;
@@ -207,6 +208,8 @@ export component MainWindow inherits Window {
     callback nv-restart();
     callback autoplay-changed(bool);
     callback auto-subs-changed(bool);
+    callback watch-folders-changed(bool);
+    callback rescan();
     // drawer
     callback drawer-tab-clicked(string);
     callback set-bool(string, bool);
@@ -568,6 +571,13 @@ export component MainWindow inherits Window {
                         auto-subs: auto-subs;
                         auto-subs-changed(on) => {
                             root.auto-subs-changed(on);
+                        }
+                        watch-folders: watch-folders;
+                        watch-folders-changed(on) => {
+                            root.watch-folders-changed(on);
+                        }
+                        rescan => {
+                            root.rescan();
                         }
                         meta-enabled(on) => {
                             root.meta-enabled(on);

@@ -355,6 +355,17 @@ impl VrrFlags {
             && self.monitor_current_mode && !self.driver_possible && !self.driver_requested
             && !self.driver_enabled && !self.driver_in_vrr_mode
     }
+
+    /// The driver would allow G-SYNC, but the monitor's capabilities say its
+    /// current mode can't do VRR, so it never starts. Seen 2026-11-29: a
+    /// monitor on a custom EDID with no VRR range (supportVRR off), and a
+    /// FreeSync screen whose current mode isn't VRR-capable.
+    pub fn no_vrr_in_mode(&self) -> bool {
+        self.known && !self.amd && !self.simulated && self.monitor_known
+            && !(self.monitor_supports && self.monitor_current_mode)
+            && (self.driver_possible || self.driver_requested)
+            && !self.driver_enabled && !self.driver_in_vrr_mode
+    }
 }
 
 impl Snapshot {
@@ -1000,7 +1011,26 @@ mod vrr_flag_tests {
     // Bit patterns from the user's engine.log, 2026-11-29 (Veyra's vrrFlags).
     const LG_AFTER_RECONNECT: u32 = 0x800 | 0x020 | 0x040 | 0x080; // caps say VRR, driver flags clear
     const LG_BEFORE: u32 = LG_AFTER_RECONNECT | 0x002 | 0x010; // + possible, in VRR mode
-    const SAMSUNG_NOW: u32 = 0x800 | 0x020 | 0x002; // driver possible, caps say no VRR
+    const SAMSUNG_NOW: u32 = 0x800 | 0x020 | 0x002; // driver possible, caps say no VRR (a custom EDID without a VRR range)
+    // The same screens later (nvprobe and engine.log, 2026-11-29 22:53-22:55):
+    // the Samsung on its own EDID with G-SYNC working, and a FreeSync screen
+    // whose current mode can't do VRR.
+    const SAMSUNG_WORKING: u32 = LG_BEFORE;
+    const MODE_NOT_CAPABLE: u32 = 0x800 | 0x020 | 0x040 | 0x002; // caps support VRR, not in this mode
+
+    #[test]
+    fn no_vrr_in_mode_only_when_the_monitor_says_so() {
+        assert!(VrrFlags::from_bits(SAMSUNG_NOW).no_vrr_in_mode(), "custom EDID without a VRR range");
+        assert!(VrrFlags::from_bits(MODE_NOT_CAPABLE).no_vrr_in_mode());
+        assert!(!VrrFlags::from_bits(SAMSUNG_WORKING).no_vrr_in_mode());
+        assert!(!VrrFlags::from_bits(LG_AFTER_RECONNECT).no_vrr_in_mode(), "that one is off in the driver");
+        assert!(!VrrFlags::from_bits(SAMSUNG_NOW | 0x010).no_vrr_in_mode(), "the display says it is in VRR mode");
+        assert!(!VrrFlags::from_bits(SAMSUNG_NOW | 0x001).no_vrr_in_mode(), "enabled");
+        assert!(!VrrFlags::from_bits(SAMSUNG_NOW | 0x200).no_vrr_in_mode(), "AMD");
+        assert!(!VrrFlags::from_bits(SAMSUNG_NOW | 0x400).no_vrr_in_mode(), "simulated");
+        assert!(!VrrFlags::from_bits(SAMSUNG_NOW & !0x020).no_vrr_in_mode(), "caps unknown");
+        assert!(!VrrFlags::from_bits(0x800 | 0x020).no_vrr_in_mode(), "driver allows nothing: level 1, not this");
+    }
 
     #[test]
     fn off_in_driver_only_when_the_driver_reports_nothing() {

@@ -41,6 +41,9 @@ pub struct Store {
     /// Downloads page: folder, network interface, speed limits, seeding.
     #[serde(default)]
     pub torrents: TorrentPrefs,
+    /// Watching the library folders while VRV is open.
+    #[serde(default)]
+    pub library: LibraryPrefs,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -77,6 +80,20 @@ pub struct PlaybackPrefs {
     /// Loudness levelling before the volume: 0 off, 1 level, 2 night.
     #[serde(default)]
     pub audio_leveling: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryPrefs {
+    /// Notice episodes added or removed while VRV is open (the folders are
+    /// always read again when VRV starts).
+    #[serde(default = "yes")]
+    pub watch: bool,
+}
+
+impl Default for LibraryPrefs {
+    fn default() -> Self {
+        Self { watch: true }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -561,6 +578,20 @@ mod tests {
         assert_eq!(clean_title("[SubsPlease] Frieren - 03 (1080p) [ABCD]"), "Frieren - 03");
         assert_eq!(clean_title("Show_Name.S01E02"), "Show Name S01E02");
     }
+    /// Read-only: how long scanning your library takes (the start-up scan).
+    /// Run: cargo test -p vrv scan_real_library -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn scan_real_library() {
+        let s = Store::load();
+        for round in 1..=2 {
+            let t = std::time::Instant::now();
+            let v = s.view();
+            let eps: usize = v.shows.iter().map(|s| s.episodes.len()).sum();
+            println!("scan {round}: {} folders, {} shows, {eps} episodes in {:?}", s.folders.len(), v.shows.len(), t.elapsed());
+        }
+    }
+
     #[test]
     fn show_folders_for_single_episodes() {
         assert_eq!(show_folder_name("[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCD1234].mkv"), "Sousou no Frieren");
