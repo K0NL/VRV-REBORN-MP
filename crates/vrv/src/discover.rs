@@ -870,6 +870,8 @@ pub fn choose_episode(files: &[torrent::FileEntry], on: &mut [bool], episode: Op
 pub struct Intent {
     pub episode: Option<u32>,
     pub play: bool,
+    /// The show's AniList id (its episode goes in its folder if you have it).
+    pub anilist: Option<i64>,
 }
 
 /// The Discover tab's state.
@@ -1032,6 +1034,8 @@ impl Discover {
 pub struct Find {
     /// The show's title, for the window's heading.
     pub show: String,
+    /// Its AniList id.
+    pub anilist: i64,
     /// Names to search with (the first is used first).
     pub titles: Vec<String>,
     pub episode: Option<u32>,
@@ -1049,7 +1053,18 @@ impl Find {
     pub fn new(show: &Show, episode: Option<u32>) -> Find {
         let titles = show.search_titles();
         let query = torrent_query(titles.first().map(String::as_str).unwrap_or(show.title()), episode);
-        Find { show: show.title().to_string(), titles, episode, season: show.season(), query, busy: false, status: None, hits: Vec::new(), generation: 0 }
+        Find {
+            show: show.title().to_string(),
+            anilist: show.id,
+            titles,
+            episode,
+            season: show.season(),
+            query,
+            busy: false,
+            status: None,
+            hits: Vec::new(),
+            generation: 0,
+        }
     }
 
     pub fn subtitle(&self) -> String {

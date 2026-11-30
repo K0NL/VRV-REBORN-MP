@@ -102,6 +102,23 @@ pub struct Pick {
     pub on: Vec<bool>,
     /// Where to save it; None: the download folder.
     pub folder: Option<PathBuf>,
+    /// For one episode of a show in your library: that show's folder.
+    pub show_folder: Option<PathBuf>,
+    /// The show's AniList id when it came from Find.
+    pub anilist: Option<i64>,
+}
+
+impl Pick {
+    /// Where its files go: its own folder in the folder you chose for it,
+    /// else the show's folder in your library, else its own folder in the
+    /// download folder.
+    pub fn target(&self, prefs: &TorrentPrefs) -> PathBuf {
+        match (&self.folder, &self.show_folder) {
+            (Some(f), _) => target_folder(f, &self.listing),
+            (None, Some(s)) => s.clone(),
+            (None, None) => target_folder(&download_dir(prefs), &self.listing),
+        }
+    }
 }
 
 /// The folder a torrent's files go in: `base` plus, for one episode, a
@@ -113,6 +130,81 @@ pub fn target_folder(base: &Path, listing: &torrent::Listing) -> PathBuf {
     } else {
         base.join(crate::library::safe_folder_name(&listing.name))
     }
+}
+
+/// `path` is `dir` or inside it, in any case ("E:\Tv2" isn't inside "E:\Tv").
+pub fn is_under(path: &str, dir: &str) -> bool {
+    let p = path.to_lowercase().replace('/', "\\");
+    let d = dir.to_lowercase().replace('/', "\\");
+    let d = d.trim_end_matches('\\');
+    !d.is_empty() && (p == d || p.starts_with(&format!("{d}\\")))
+}
+
+/// The folders outside the download folder that these torrents save into.
+pub fn folders_outside(statuses: &[torrent::Status], download: &str) -> Vec<String> {
+    let mut out: Vec<String> =
+        statuses.iter().map(|t| t.folder.to_string_lossy().into_owned()).filter(|f| !is_under(f, download)).collect();
+    out.sort_by_key(|f| f.to_lowercase());
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    out
+}
+
+/// `dir` exists and none of the torrent's files is in it yet. VRV only puts
+/// a torrent where it can't write over a file of yours: rqbit takes a file
+/// it finds there as its own and rewrites the parts that don't match.
+pub fn free_in(dir: &Path, listing: &torrent::Listing) -> bool {
+    dir.is_dir() && listing.files.iter().all(|f| !dir.join(&f.path).exists())
+}
+
+/// A show in your library, as show_folder_for sees it.
+#[derive(Clone, Debug, Default)]
+pub struct LibraryShow {
+    pub folder: String,
+    /// The AniList id it's matched to.
+    pub anilist: Option<i64>,
+    /// The folder's name (cleaned) and AniList's titles.
+    pub names: Vec<String>,
+    /// The season each of its files is marked with (S02E05 -> 2).
+    pub seasons: Vec<Option<u32>>,
+}
+
+/// Letters and digits only, lower case: "Frieren: Beyond Journey’s End" and
+/// "Frieren - Beyond Journey's End" are the same name.
+fn name_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The folder of the show in your library that a torrent's only file, an
+/// episode, belongs to: the show Find searched for (its AniList id), else
+/// the show whose folder or AniList title is the show name in the file's
+/// name. Only one show may fit, and it has to have the file's season (a
+/// file marked S02 doesn't go in a folder of season 1).
+pub fn show_folder_for(file: &str, anilist: Option<i64>, shows: &[LibraryShow]) -> Option<String> {
+    let season = crate::library::season_of(file);
+    let has_season = |s: &LibraryShow| match season {
+        None => true,
+        Some(1) => s.seasons.iter().all(|x| matches!(x, None | Some(1))) || s.seasons.contains(&Some(1)),
+        Some(n) => s.seasons.contains(&Some(n)),
+    };
+    let only = |found: Vec<&LibraryShow>| -> Option<String> {
+        let mut folders: Vec<&str> = found.iter().map(|s| s.folder.as_str()).collect();
+        folders.dedup();
+        match folders.as_slice() {
+            [one] => Some(one.to_string()),
+            _ => None,
+        }
+    };
+    if let Some(id) = anilist {
+        let by_id: Vec<&LibraryShow> = shows.iter().filter(|s| s.anilist == Some(id)).collect();
+        if !by_id.is_empty() {
+            return only(by_id.into_iter().filter(|s| has_season(s)).collect());
+        }
+    }
+    let key = name_key(&crate::library::release_show_name(file));
+    if key.chars().count() < 2 {
+        return None;
+    }
+    only(shows.iter().filter(|s| s.names.iter().any(|n| name_key(n) == key) && has_season(s)).collect())
 }
 
 #[derive(Default)]
@@ -248,6 +340,7 @@ impl Torrents {
             down_index: limit_index(p.download_limit_kib),
             seed: p.seed,
             forward: p.port_forward,
+            show_folders: p.show_folders,
         }
     }
 
@@ -316,10 +409,10 @@ impl Torrents {
         let chosen: u64 = p.listing.files.iter().zip(&p.on).filter(|(_, on)| **on).map(|(f, _)| f.len).sum();
         let count = p.on.iter().filter(|o| **o).count() as i32;
         let single = p.listing.files.len() == 1;
-        let base = p.folder.clone().unwrap_or_else(|| download_dir(prefs));
         DlPick {
             open: true,
-            folder: target_folder(&base, &p.listing).to_string_lossy().into_owned().into(),
+            folder: p.target(prefs).to_string_lossy().into_owned().into(),
+            show_folder: p.folder.is_none() && p.show_folder.is_some(),
             name: p.listing.name.as_str().into(),
             total: size(chosen).into(),
             count,
@@ -472,6 +565,83 @@ mod tests {
         assert_eq!(order, ["Show - 01.mkv", "Show - 2.mkv", "Show - 10.mkv", "Subs\\Show - 01.ass", "readme.txt"]);
         // The torrent's own indexes go along with each file.
         assert_eq!(l.files[0].index, 4);
+    }
+
+    fn show(folder: &str, anilist: Option<i64>, names: &[&str], files: &[&str]) -> LibraryShow {
+        LibraryShow {
+            folder: folder.into(),
+            anilist,
+            names: names.iter().map(|n| n.to_string()).collect(),
+            seasons: files.iter().map(|f| crate::library::season_of(f)).collect(),
+        }
+    }
+
+    #[test]
+    fn episodes_go_to_the_show_you_have() {
+        let shows = [
+            show(
+                "E:\\Tv\\[Judas] Rurouni Kenshin (2023) (Season 01)",
+                Some(142877),
+                &["Rurouni Kenshin", "Rurouni Kenshin", "Rurouni Kenshin: Meiji Kenkaku Romantan (2023)"],
+                &["Rurouni Kenshin - 01.mkv"],
+            ),
+            show("E:\\Tv\\Frieren", Some(154587), &["Frieren", "Frieren: Beyond Journey’s End", "Sousou no Frieren"], &["Sousou no Frieren - 01.mkv", "Sousou no Frieren - 02.mkv"]),
+            // Two seasons, both matched to the first season on AniList.
+            show("E:\\Tv\\Call.of.the.Night.S01", Some(141391), &["Call of the Night S01", "Call of the Night", "Yofukashi no Uta"], &["Call.of.the.Night.S01E01.mkv"]),
+            show("E:\\Tv\\Call.of.the.Night.S02", Some(141391), &["Call of the Night S02", "Call of the Night", "Yofukashi no Uta"], &["Call.of.the.Night.S02E01.mkv"]),
+            show("E:\\Tv\\Unmatched Show", None, &["Unmatched Show"], &["Unmatched Show - 01.mkv"]),
+        ];
+        let find = |file: &str, id: Option<i64>| show_folder_for(file, id, &shows);
+        // By the show's name in the file: the folder's name, or the English or romaji title.
+        assert_eq!(find("[SubsPlease] Rurouni Kenshin (2023) - 13 (1080p) [ABCD].mkv", None).as_deref(), Some("E:\\Tv\\[Judas] Rurouni Kenshin (2023) (Season 01)"));
+        assert_eq!(find("[SubsPlease] Sousou no Frieren - 05 (1080p).mkv", None).as_deref(), Some("E:\\Tv\\Frieren"));
+        assert_eq!(find("Frieren - Beyond Journey's End - 05.mkv", None).as_deref(), Some("E:\\Tv\\Frieren"));
+        assert_eq!(find("Unmatched.Show.S01E02.1080p.mkv", None).as_deref(), Some("E:\\Tv\\Unmatched Show"));
+        // The show Find searched for comes first, whatever the file's called.
+        assert_eq!(find("[Grp] Totally Different Name - 06.mkv", Some(154587)).as_deref(), Some("E:\\Tv\\Frieren"));
+        // An id you don't have: by the name.
+        assert_eq!(find("[SubsPlease] Sousou no Frieren - 06.mkv", Some(999)).as_deref(), Some("E:\\Tv\\Frieren"));
+        // Two folders for one id or name: the file's season picks one, else neither.
+        assert_eq!(find("Call.of.the.Night.S02E05.mkv", Some(141391)).as_deref(), Some("E:\\Tv\\Call.of.the.Night.S02"));
+        assert_eq!(find("[Grp] Yofukashi no Uta - 05.mkv", None), None);
+        assert_eq!(find("[Grp] Yofukashi no Uta - 05.mkv", Some(141391)), None);
+        // A season the show doesn't have.
+        assert_eq!(find("[Grp] Sousou no Frieren S02E03.mkv", None), None);
+        // A show you don't have, or no name to go by.
+        assert_eq!(find("[SubsPlease] One Piece - 1100 (1080p).mkv", None), None);
+        assert_eq!(find("05.mkv", None), None);
+    }
+
+    #[test]
+    fn folders_inside_folders() {
+        assert!(is_under("E:\\Tv\\Show\\Show - 01.mkv", "E:\\Tv"));
+        assert!(is_under("e:\\tv\\show\\show - 01.mkv", "E:\\Tv\\"));
+        assert!(is_under("E:\\Tv", "E:\\Tv"));
+        assert!(is_under("E:/Tv/Show/a.mkv", "E:\\Tv"));
+        assert!(!is_under("E:\\Tv2\\Show\\a.mkv", "E:\\Tv"));
+        assert!(!is_under("D:\\Tv\\a.mkv", "E:\\Tv"));
+        assert!(!is_under("E:\\Tv\\a.mkv", ""));
+    }
+
+    #[test]
+    fn never_into_a_file_of_yours() {
+        let dir = std::env::temp_dir().join(format!("vrv-show-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Show - 01.mkv"), b"mine").unwrap();
+        assert!(free_in(&dir, &listing(&["Show - 02.mkv"])));
+        assert!(!free_in(&dir, &listing(&["Show - 01.mkv"])));
+        assert!(!free_in(&dir.join("missing"), &listing(&["Show - 02.mkv"])));
+        // Where the files go: the folder you chose for the torrent, else the
+        // show's folder, else its own folder in the download folder.
+        let prefs = TorrentPrefs { folder: "D:\\Downloads".into(), ..TorrentPrefs::default() };
+        let mut p = Pick { listing: listing(&["[Grp] Show - 02 (1080p).mkv"]), on: vec![true], folder: None, show_folder: Some(dir.clone()), anilist: None };
+        assert_eq!(p.target(&prefs), dir);
+        p.folder = Some(PathBuf::from("F:\\Elsewhere"));
+        assert_eq!(p.target(&prefs), PathBuf::from("F:\\Elsewhere\\Show"));
+        p.folder = None;
+        p.show_folder = None;
+        assert_eq!(p.target(&prefs), PathBuf::from("D:\\Downloads\\Show"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

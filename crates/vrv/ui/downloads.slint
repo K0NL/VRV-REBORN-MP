@@ -196,6 +196,7 @@ export component DownloadsPage inherits Rectangle {
     callback up-limit(int);
     callback down-limit(int);
     callback seed(bool);
+    callback show-folders(bool);
     callback forward(bool);
     fl := Flickable {
         content-width: self.width;
@@ -407,6 +408,11 @@ export component DownloadsPage inherits Rectangle {
                                 text: pick.folder;
                                 font-size: 13px;
                                 overflow: elide;
+                            }
+                            if pick.show-folder: T {
+                                text: "The folder this show already has in your library.";
+                                font-size: 12.5px;
+                                color: Theme.good;
                             }
                         }
                         VerticalLayout {
@@ -680,6 +686,30 @@ export component DownloadsPage inherits Rectangle {
                             text: "Change…";
                             clicked => {
                                 root.change-folder();
+                            }
+                        }
+                    }
+                }
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "Episodes of shows you have go in their folders";
+                        }
+                        T {
+                            text: "A torrent with one episode of a show in your library is saved in that show's folder, unless a file with its name is already there. A torrent with several episodes gets a folder of its own in the download folder.";
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            checked: view.show-folders;
+                            toggled(on) => {
+                                root.show-folders(on);
                             }
                         }
                     }

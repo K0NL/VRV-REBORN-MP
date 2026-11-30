@@ -122,14 +122,18 @@ Downloads (torrents)
    "Open .torrent..." for a file on this PC.
 3. Choose the episodes, then "Download and play" or "Download". "Save to"
    shows where they go; "Change..." picks another folder for that torrent.
-   An episode can play while it downloads; finished ones appear in your
-   library.
+   A torrent with one episode of a show you already have goes in that
+   show's folder ("Save to" says so), unless a file with its name is
+   already there. An episode can play while it downloads; finished ones
+   appear in your library.
 4. When a torrent is done, "Remove" takes it off the list and keeps the
    episodes ("Clear finished" does it for all finished ones). On a torrent
    still downloading the button says "Cancel": it stops the download and
    deletes the unfinished files.
-Settings at the bottom of the page: download folder, speed limits, sharing
-finished torrents, and port forwarding (Proton VPN's P2P servers).
+Settings at the bottom of the page: download folder (for example the drive
+your shows are on), whether episodes of shows you have go in their
+folders, speed limits, sharing finished torrents, and port forwarding
+(Proton VPN's P2P servers).
 
 Search plugins: VRV comes with none. To add one, put its .lua file in
 %APPDATA%\VRV-REBORN\plugins (Downloads > Search > Open the plugins folder).

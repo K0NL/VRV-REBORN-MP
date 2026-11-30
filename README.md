@@ -91,6 +91,7 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
 ### Downloads (torrents)
 A torrent client built in, in Rust ([rqbit](https://github.com/ikatson/rqbit)):
 - **Add** a magnet link, a link to a .torrent file, an info hash, or a .torrent file. Choose the episodes you want (the subtitle files that go with them come along) and where to save them.
+- **Episodes join the show you have:** a torrent with one episode of a show already in your library is saved in that show's folder (the show Discover searched for, or the show named in the file), instead of a folder of its own that would list the show twice. VRV never saves it where a file of the same name is already there. The download folder and this switch are under **Downloads → Settings**.
 - **Remove** a torrent from the list once it's done: the episodes stay in your library. **Clear finished** does it for all finished torrents.
 - **Watch while it downloads:** an episode plays as soon as its start and end have arrived. VRV fetches the part you're watching first, and subtitles keep coming as the file downloads. Finished episodes appear in your library like any other file.
 - **VPN only:** choose the network torrents may use, e.g. your Proton VPN adapter. Every connection (peers, trackers, DHT, searches) is then held to it. If the VPN disconnects, torrents pause, and they carry on when it's back. Windows support for this is a patch to rqbit ([`third_party/`](third_party/)).

@@ -267,6 +267,7 @@ export component MainWindow inherits Window {
     callback dl-up-limit(int);
     callback dl-down-limit(int);
     callback dl-seed(bool);
+    callback dl-show-folders(bool);
     callback dl-forward(bool);
     callback dl-find(string);
     callback dl-plugin(int);
@@ -625,6 +626,9 @@ export component MainWindow inherits Window {
                         }
                         seed(on) => {
                             root.dl-seed(on);
+                        }
+                        show-folders(on) => {
+                            root.dl-show-folders(on);
                         }
                         forward(on) => {
                             root.dl-forward(on);

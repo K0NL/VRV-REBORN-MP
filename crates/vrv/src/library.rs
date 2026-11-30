@@ -134,11 +134,29 @@ pub struct TorrentPrefs {
     /// connect in.
     #[serde(default = "yes")]
     pub port_forward: bool,
+    /// A torrent with one episode of a show in your library goes in that
+    /// show's folder (see torrents::show_folder_for).
+    #[serde(default = "yes")]
+    pub show_folders: bool,
+    /// Folders outside the download folder that torrents save into (a show's
+    /// folder, one chosen for a torrent), as the running torrents last had
+    /// them: while torrents start, an episode there waits for them too.
+    #[serde(default)]
+    pub saved_in: Vec<String>,
 }
 
 impl Default for TorrentPrefs {
     fn default() -> Self {
-        Self { folder: String::new(), interface: String::new(), upload_limit_kib: 0, download_limit_kib: 0, seed: true, port_forward: true }
+        Self {
+            folder: String::new(),
+            interface: String::new(),
+            upload_limit_kib: 0,
+            download_limit_kib: 0,
+            seed: true,
+            port_forward: true,
+            show_folders: true,
+            saved_in: Vec::new(),
+        }
     }
 }
 
@@ -428,6 +446,12 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 /// episodes downloaded one by one land together (the library groups episodes
 /// by folder): "[Grp] Show Name - 05 (1080p) [ABCD].mkv" -> "Show Name".
 pub fn show_folder_name(release: &str) -> String {
+    safe_folder_name(&release_show_name(release))
+}
+
+/// The show's name in one episode's release name: "[Grp] Show Name - 05
+/// (1080p) [ABCD].mkv" and "Show.Name.S01E05.1080p.mkv" -> "Show Name".
+pub fn release_show_name(release: &str) -> String {
     let stem = Path::new(release).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| release.to_string());
     let t = clean_title(&stem);
     // "Show - 05", "86 - Eighty Six - 05": before the last " - " that an episode follows.
@@ -452,7 +476,12 @@ pub fn show_folder_name(release: &str) -> String {
             name = words[..k].join(" ");
         }
     }
-    safe_folder_name(&name)
+    name
+}
+
+/// The season a file's name marks ("Show S02E05.mkv" -> 2), None without one.
+pub(crate) fn season_of(file: &str) -> Option<u32> {
+    season_number(&Path::new(file).file_stem()?.to_string_lossy())
 }
 
 /// A name Windows accepts for a folder: no \ / : * ? " < > | or control

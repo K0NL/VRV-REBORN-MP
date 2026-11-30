@@ -640,6 +640,21 @@ fn wire(ui: &MainWindow) {
     ui.on_dl_up_limit(|i| with_app(move |a| a.dl_set_limit(true, i)));
     ui.on_dl_down_limit(|i| with_app(move |a| a.dl_set_limit(false, i)));
     ui.on_dl_seed(|on| with_app(move |a| a.dl_set_seed(on)));
+    ui.on_dl_show_folders(|on| {
+        with_app(move |a| {
+            a.store.torrents.show_folders = on;
+            a.store.save();
+            // A torrent waiting for its files to be chosen follows it too.
+            let folder = match a.torrents.pick.as_ref() {
+                Some(p) if on => a.show_folder_for(&p.listing, p.anilist),
+                _ => None,
+            };
+            if let Some(p) = a.torrents.pick.as_mut() {
+                p.show_folder = folder;
+            }
+            a.render_downloads();
+        })
+    });
     ui.on_dl_forward(|on| {
         with_app(move |a| {
             a.store.torrents.port_forward = on;
@@ -1079,10 +1094,11 @@ impl App {
         }
         // VRV_TEST_FIND_GET=<magnet, link or .torrent file>: Play in Find on it
         // for episode VRV_TEST_FIND (0: the whole show); VRV_TEST_FIND_DOWNLOAD=1
-        // presses Download instead.
+        // presses Download instead; VRV_TEST_FIND_ID=<AniList id> is the show's.
         if let Ok(link) = std::env::var("VRV_TEST_FIND_GET") {
             let episode = std::env::var("VRV_TEST_FIND").ok().and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > 0);
-            self.find = Some(discover::Find::new(&discover::Show { romaji: "Test".into(), ..Default::default() }, episode));
+            let id = std::env::var("VRV_TEST_FIND_ID").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+            self.find = Some(discover::Find::new(&discover::Show { id, romaji: "Test".into(), ..Default::default() }, episode));
             self.find_get(link, std::env::var_os("VRV_TEST_FIND_DOWNLOAD").is_none());
         }
         // VRV_TEST_SEARCH=<text>: searches with the first plugin.
@@ -2364,9 +2380,10 @@ impl App {
             return;
         }
         let episode = self.find.as_ref().and_then(|f| f.episode);
+        let anilist = self.find.as_ref().map(|f| f.anilist);
         let link = link.trim().trim_matches('"').to_string();
         self.find_close();
-        self.torrent_intent = Some((link.clone(), discover::Intent { episode, play }));
+        self.torrent_intent = Some((link.clone(), discover::Intent { episode, play, anilist }));
         self.navigate(Page::Downloads);
         self.dl_add(link);
     }
@@ -2603,7 +2620,7 @@ impl App {
             return;
         }
         // Torrents are starting: which files they hold isn't known yet.
-        if self.torrents.engine.is_none() && matches!(self.torrents.net, Net::Starting(_)) && self.in_download_dir(file) {
+        if self.torrents.engine.is_none() && matches!(self.torrents.net, Net::Starting(_)) && self.in_torrent_folder(file) {
             self.torrent_play_pending = Some(file.to_string());
             if let Some(ui) = self.ui() {
                 ui.set_video_hint(ss("Starting torrents…"));
@@ -4372,10 +4389,11 @@ mod lang_tests {
 // ---------------------------------------------------------------- torrents
 
 impl App {
-    /// `file` is in the torrent download folder.
-    fn in_download_dir(&self, file: &str) -> bool {
-        let dir = torrents::download_dir(&self.store.torrents).to_string_lossy().to_lowercase();
-        file.to_lowercase().starts_with(&dir)
+    /// `file` may be a torrent's: it's in the download folder, or in a folder
+    /// a torrent saves into elsewhere (a show's folder, one chosen for it).
+    fn in_torrent_folder(&self, file: &str) -> bool {
+        let p = &self.store.torrents;
+        torrents::is_under(file, &torrents::download_dir(p).to_string_lossy()) || p.saved_in.iter().any(|d| torrents::is_under(file, d))
     }
 
     /// Starts the torrent engine on a worker thread, held to the chosen network.
@@ -4502,6 +4520,12 @@ impl App {
     fn torrent_poll(&mut self) {
         let Some(e) = self.torrents.engine.clone() else { return };
         self.torrents.update(e.torrents());
+        // Where torrents save outside the download folder, for the next start.
+        let outside = torrents::folders_outside(&self.torrents.statuses, &torrents::download_dir(&self.store.torrents).to_string_lossy());
+        if outside != self.store.torrents.saved_in {
+            self.store.torrents.saved_in = outside;
+            self.store.save();
+        }
         let mut seen: Vec<(String, bool)> = self
             .torrents
             .statuses
@@ -4642,7 +4666,10 @@ impl App {
                 }
                 torrents::sort_files(&mut listing);
                 let on = torrents::default_choice(&listing);
-                self.torrents.pick = Some(torrents::Pick { listing, on, folder: None });
+                let anilist = intent.and_then(|i| i.anilist);
+                let show_folder = self.show_folder_for(&listing, anilist);
+                tlog(&format!("torrent: {} -> show folder {show_folder:?}", listing.name));
+                self.torrents.pick = Some(torrents::Pick { listing, on, folder: None, show_folder, anilist });
                 // From Find: only the episode's file, and Play starts it.
                 if let (Some(i), Some(p)) = (intent, self.torrents.pick.as_mut()) {
                     let one = (i.play || i.episode.is_some()) && discover::choose_episode(&p.listing.files, &mut p.on, i.episode);
@@ -4664,6 +4691,36 @@ impl App {
             Err(e) => self.torrents.status = Some((format!("Couldn’t get the torrent: {e}"), true)),
         }
         self.render_downloads();
+    }
+
+    /// For a torrent with one episode: the folder of its show in your library
+    /// (torrents::show_folder_for), when that's switched on and nothing there
+    /// has the episode's file name.
+    fn show_folder_for(&self, listing: &torrent::Listing, anilist: Option<i64>) -> Option<PathBuf> {
+        let [file] = listing.files.as_slice() else { return None };
+        if !self.store.torrents.show_folders || !torrents::is_video(&file.path) {
+            return None;
+        }
+        let shows: Vec<torrents::LibraryShow> = self
+            .view
+            .shows
+            .iter()
+            .map(|s| {
+                let m = self.meta.shows.get(&s.key).filter(|m| m.id.is_some());
+                let mut names = vec![s.title.clone()];
+                if let Some(m) = m {
+                    names.extend([m.title.clone(), m.romaji.clone()]);
+                }
+                torrents::LibraryShow {
+                    folder: s.key.clone(),
+                    anilist: m.and_then(|m| m.id),
+                    names,
+                    seasons: s.episodes.iter().map(|e| library::season_of(&e.file)).collect(),
+                }
+            })
+            .collect();
+        let dir = PathBuf::from(torrents::show_folder_for(&file.path, anilist, &shows)?);
+        torrents::free_in(&dir, listing).then_some(dir)
     }
 
     fn dl_cancel(&mut self) {
@@ -4701,15 +4758,24 @@ impl App {
             return;
         }
         // Its own folder in the download folder (or the one you chose): named
-        // after the show for one episode, after the torrent for several.
-        let base = pick.folder.clone().unwrap_or_else(|| torrents::download_dir(&self.store.torrents));
-        let target = torrents::target_folder(&base, &pick.listing);
-        let first_video = pick.listing.files.iter().zip(&pick.on).find(|(f, on)| **on && torrents::is_video(&f.path)).map(|(f, _)| f.index);
-        let _ = std::fs::create_dir_all(&base);
-        // In the library, so its episodes appear there.
-        if !self.store.contains(&base) {
-            self.store.add_folder(&base);
+        // after the show for one episode, after the torrent for several. One
+        // episode of a show you have goes in that show's folder instead, if
+        // still nothing there has its file's name (rqbit would write into it).
+        let mut pick = pick;
+        if pick.show_folder.as_deref().is_some_and(|d| !torrents::free_in(d, &pick.listing)) {
+            pick.show_folder = None;
         }
+        let target = pick.target(&self.store.torrents);
+        let first_video = pick.listing.files.iter().zip(&pick.on).find(|(f, on)| **on && torrents::is_video(&f.path)).map(|(f, _)| f.index);
+        if pick.folder.is_some() || pick.show_folder.is_none() {
+            let base = pick.folder.clone().unwrap_or_else(|| torrents::download_dir(&self.store.torrents));
+            let _ = std::fs::create_dir_all(&base);
+            // In the library, so its episodes appear there.
+            if !self.store.contains(&base) {
+                self.store.add_folder(&base);
+            }
+        }
+        tlog(&format!("torrent: saving {} in {}", pick.listing.name, target.display()));
         self.torrents.status = Some(("Starting the download…".into(), false));
         self.render_downloads();
         std::thread::spawn(move || {

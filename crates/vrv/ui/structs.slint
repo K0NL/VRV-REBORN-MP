@@ -131,8 +131,9 @@ export struct DlSearch { has-plugins: bool, folder: string, plugins: [Opt], plug
     busy: bool, status: string, warn: bool, hits: [DlHit] }
 // Choosing files after a torrent's details arrive.
 export struct DlPickFile { index: int, name: string, size: string, video: bool, on: bool }
-export struct DlPick { open: bool, name: string, files: [DlPickFile], total: string, count: int, single: bool, folder: string }
+// show-folder: the folder is the one the show already has in your library.
+export struct DlPick { open: bool, name: string, files: [DlPickFile], total: string, count: int, single: bool, folder: string, show-folder: bool }
 // The page's header: download folder, network (nets: interfaces to choose
 // from), the add flow's status line.
 export struct DlView { folder: string, net: string, net-tone: int, nets: [Opt], net-index: int, can-retry: bool, busy: bool, status: string, warn: bool,
-    limit-opts: [Opt], up-index: int, down-index: int, seed: bool, forward: bool }
+    limit-opts: [Opt], up-index: int, down-index: int, seed: bool, forward: bool, show-folders: bool }
