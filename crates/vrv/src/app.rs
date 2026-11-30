@@ -802,14 +802,24 @@ fn wire(ui: &MainWindow) {
     ui.on_find_plugin(|i| with_app(move |a| a.find_plugin(i)));
     ui.on_find_play(|l| with_app(move |a| a.find_get(l.to_string(), true)));
     ui.on_find_download(|l| with_app(move |a| a.find_get(l.to_string(), false)));
-    ui.on_find_page(|p| crate::display::open_url(&p));
+    // A result's page comes from the site's answer: only a web address is
+    // handed to Windows to open (never a program or a file it might name).
+    ui.on_find_page(|p| {
+        if search::web_address(&p) {
+            crate::display::open_url(&p);
+        }
+    });
     ui.on_find_plugins_folder(|| {
         let dir = crate::finder::plugins_dir();
         let _ = std::fs::create_dir_all(&dir);
         crate::display::open_url(&dir.to_string_lossy());
     });
     ui.on_find_close(|| with_app(|a| a.find_close()));
-    ui.on_dl_page(|p| crate::display::open_url(&p));
+    ui.on_dl_page(|p| {
+        if search::web_address(&p) {
+            crate::display::open_url(&p);
+        }
+    });
     ui.on_dl_plugins_folder(|| {
         let dir = crate::finder::plugins_dir();
         let _ = std::fs::create_dir_all(&dir);
@@ -3500,6 +3510,12 @@ impl App {
         }
         if self.torrent_ticks % 90 == 0 {
             self.torrent_renew_port();
+        }
+        // A plugin you just put in the folder (or fixed) shows up without
+        // leaving the page.
+        if self.torrent_ticks % 2 == 1 && (self.page == Page::Downloads || self.find.is_some()) && self.finder.reload_if_changed() {
+            self.render_downloads();
+            self.render_find();
         }
         let (Some(e), Some(file)) = (&self.engine, self.file.clone()) else { return };
         let Ok(s) = e.snapshot() else { return };

@@ -104,7 +104,10 @@ A torrent client built in, in Rust ([rqbit](https://github.com/ikatson/rqbit)):
 - **VPN only:** choose the network torrents may use, e.g. your Proton VPN adapter. Every connection (peers, trackers, DHT, searches) is then held to it. If the VPN disconnects, torrents pause, and they carry on when it's back. Windows support for this is a patch to rqbit ([`third_party/`](third_party/)).
 - **Proton port forwarding:** on Proton's P2P servers VRV asks for a forwarded port (NAT-PMP), so other peers can connect to you.
 - Speed limits, and sharing finished torrents while VRV is open (on by default, can be turned off).
-- **Search plugins:** you can add search plugins written in Lua (qBittorrent-style search engines ported to Lua). VRV runs them sandboxed: no file or program access, web pages only through VRV over the torrents' network. **VRV comes with no search plugins.** Put your own `.lua` files in `%APPDATA%\VRV-REBORN\plugins` (a button under **Downloads → Search** opens that folder). The plugin format is described at the top of [`crates/search/src/lib.rs`](crates/search/src/lib.rs).
+- **Search plugins:** VRV searches a site only through a plugin you add. **VRV comes with no search plugins.**
+  - **A site description** (`.toml`) has no code. It says where the site's search is and which field or table cell is each result's name, link, size, seeders and date; VRV reads the site's answer itself, JSON or a web page. The format, with an example of each, is at the top of [`crates/search/src/site.rs`](crates/search/src/site.rs).
+  - **A Lua script** (`.lua`) is for a site that needs more: a qBittorrent-style search engine ported to Lua. VRV runs it sandboxed, with no file or program access. Its format is at the top of [`crates/search/src/lib.rs`](crates/search/src/lib.rs).
+  - Either kind gets web pages only through VRV, over the torrents' network. Put your files in `%APPDATA%\VRV-REBORN\plugins` (a button under **Downloads → Search** opens that folder). VRV lists a plugin as soon as its file is there, and says why when it can't use one.
 
 Only download what you have the right to. VRV doesn't come with, recommend or search any site by itself.
 
@@ -236,7 +239,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | G-SYNC switch | ✅ Works | The NVIDIA driver confirmed VRR mode on a 240 Hz G-SYNC Compatible monitor while a video played in a window (engine log `level=4 … displayInVrrMode=true`, 239.76 Hz). When G-SYNC can't start, VRV says why: the driver has it off for that screen (and VRV names the screen it is on), or the screen offers no VRR in its current mode (seen with a custom EDID that had no VRR range) |
 | **Torrents: play while downloading** | ✅ On the test PC only | A local seeder on the loopback adapter, no internet: a 158 MB episode played while about a third of it had arrived, and its subtitles kept coming to the end (scan done at 116 s). Engine tests: download, reading any part of a file early, saving to a chosen folder, removing while keeping finished files |
 | **Torrents held to one network (VPN)** | ✅ On the test PC only | Tests: held to the loopback adapter, connections and datagrams to outside addresses are refused at once; held to an adapter, every socket uses its address (the ProtonVPN adapter: 10.2.0.2) |
-| Search plugins (Lua) | ✅ Sandbox and format | Tests: no file, program or module access; runaway plugins stopped; a qBittorrent-style plugin ported to Lua read a sample results page |
+| **Search plugins** | ✅ Both kinds | Site descriptions: tests read a JSON answer and a results page (paging, categories, links made whole, magnets made from info hashes), and a mistake in a description is reported with its line. Two of the test PC's own descriptions (one site that answers in JSON, one with a results page) each ran a real search over the ProtonVPN adapter: 50 and 150 results. A plugin fixed while VRV was open was listed again by itself. A result's page link that isn't a web address (a file, a program, a network share) is dropped. Scripts: no file, program or module access; runaway scripts stopped |
 | **Updates** | ✅ Works | A test copy that called itself 2026.11.29.4 found 2026.11.30 on GitHub, downloaded its installer (SHA-256 matched GitHub's), started a stand-in installer silently and closed itself; the installer waited for it to close, then ran its start step. The installer's wait and start hooks were also tested on their own |
 | **AI noise reduction (DLSS NR)** | ✅ Works on RTX 50 | NVIDIA's signed 310.8.0.0 copied from a Veyra install through VRV's checks; the engine loaded it from `nr-original` and created DLSS NR (NGX feature 18). At 1080p it took about 8–17 ms a frame (p95) on the RTX 5070. With RTX Video SR to 4K and VFG 4X the total was 43.6 ms against 41.7 ms for 24 fps, measured while another video played on the same GPU: use it with SR, or with frame generation below 4X |
 | **Discover** | ✅ Works | Live from AniList: the five rows in one request (20 shows each), search, and a show's page with its 28 episode titles and thumbnails |
@@ -337,7 +340,8 @@ crates/
   nvsetup/    NVIDIA components: download, Authenticode + SHA-256 checks, install
   torrent/    Torrents: rqbit in the app, the local stream VRV plays from, network
               interfaces, NAT-PMP port forwarding, a web client held to the VPN
-  search/     Search plugins: Lua 5.4 (mlua), sandboxed
+  search/     Search plugins: site descriptions (.toml) read in Rust (src/site.rs),
+              and Lua 5.4 scripts (mlua), sandboxed
   xtask/      Build tasks in Rust: deps, engine, runtimes, icon, package, testplayer
   testplayer/ Minimal player window for engine tests
 engine/capi/  The C bridge (veyra_capi.dll) compiled into Veyra's CMake build
@@ -355,7 +359,7 @@ docs/         Screenshots
 - **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** by Likely7 is the video engine behind everything you see. It is built from source with a small patch ([`veyra-patch/`](veyra-patch/)).
 - **[mpv](https://github.com/mpv-player/mpv)** inspired the player features: chapters and skip, speed, screenshots, subtitle auto-loading, a second subtitle track, debanding, levelling and seek previews. They were written from scratch; no mpv code is used.
 - **[rqbit](https://github.com/ikatson/rqbit)** by Igor Katson is the torrent engine (Apache-2.0), with VRV's patch in [`third_party/`](third_party/).
-- **Search plugins** run on [Lua](https://www.lua.org) 5.4 through [mlua](https://github.com/mlua-rs/mlua) (both MIT).
+- **Search plugins:** scripts run on [Lua](https://www.lua.org) 5.4 through [mlua](https://github.com/mlua-rs/mlua) (both MIT). Site descriptions are read with [toml](https://github.com/toml-rs/toml) and [serde_json](https://github.com/serde-rs/json) (MIT or Apache-2.0), and web pages with [scraper](https://github.com/rust-scraper/scraper) (ISC).
 - **Show information:** [AniList](https://anilist.co) and [Kitsu](https://kitsu.io).
 - **Interface:** [Slint](https://slint.dev).
 - **Libraries:** FFmpeg, libass and the others listed in [CREDITS.md](CREDITS.md), with their licences.

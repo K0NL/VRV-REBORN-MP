@@ -138,9 +138,14 @@ your shows are on), whether episodes of shows you have go in their
 folders, speed limits, sharing finished torrents, and port forwarding
 (Proton VPN's P2P servers).
 
-Search plugins: VRV comes with none. To add one, put its .lua file in
+Search plugins: VRV comes with none. To add one, put its file in
 %APPDATA%\VRV-REBORN\plugins (Downloads > Search > "Open the plugins
-folder", or "Plugins folder" next to Search once you have one).
+folder", or "Plugins folder" next to Search once you have one). VRV lists
+it as soon as the file is there, and says why if it can't use it.
+A plugin is one of two kinds:
+  .toml  a site description, without code: where the site's search is and
+         which part of its answer is the name, link, size and seeders.
+  .lua   a Lua script, for a site that needs more.
 Plugins can't read files or start programs, and their web requests use the
 torrents' network.
 

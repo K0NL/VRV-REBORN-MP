@@ -1,5 +1,6 @@
-//! The Downloads page's search: the search plugins you add (crates/search)
-//! in <data dir>\plugins, run with web requests held to the torrents' network.
+//! The Downloads page's search: the search plugins you add (crates/search:
+//! site descriptions and scripts) in <data dir>\plugins, run with web
+//! requests held to the torrents' network.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,11 +14,31 @@ pub fn plugins_dir() -> PathBuf {
     crate::library::data_dir().join("plugins")
 }
 
+/// What the plugins folder holds: each plugin file's name, size and when it
+/// was written. VRV lists the plugins again when this changes.
+type Folder = Vec<(String, u64, Option<std::time::SystemTime>)>;
+
+fn folder() -> Folder {
+    let Ok(entries) = std::fs::read_dir(plugins_dir()) else { return Vec::new() };
+    let mut files: Folder = entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("toml") || x.eq_ignore_ascii_case("lua")))
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((e.file_name().to_string_lossy().into_owned(), m.len(), m.modified().ok()))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 #[derive(Default)]
 pub struct Finder {
     pub plugins: Vec<search::Plugin>,
     /// Plugins that didn't load, with why.
     pub broken: Vec<String>,
+    /// The plugins folder as it was when they were listed.
+    seen: Folder,
     plugin: usize,
     category: Option<String>,
     pub busy: bool,
@@ -26,13 +47,27 @@ pub struct Finder {
 }
 
 impl Finder {
-    /// Reads the plugins folder again (when the page opens).
+    /// Reads the plugins folder again (when the page opens, and when a file
+    /// in it changes).
     pub fn reload(&mut self) {
+        self.seen = folder();
         let (plugins, broken) = search::plugins(&plugins_dir());
         let keep = self.plugin().map(|p| p.path.clone());
         self.plugins = plugins;
         self.broken = broken;
         self.plugin = keep.and_then(|k| self.plugins.iter().position(|p| p.path == k)).unwrap_or(0);
+    }
+
+    /// A plugin was added, changed or removed since they were listed. Then
+    /// they are listed again, and the line under the search box says how
+    /// that went (not what the last search did).
+    pub fn reload_if_changed(&mut self) -> bool {
+        if self.busy || folder() == self.seen {
+            return false;
+        }
+        self.reload();
+        self.status = None;
+        true
     }
 
     pub fn plugin(&self) -> Option<&search::Plugin> {
