@@ -1,0 +1,38 @@
+# Nyaa.si's search, for VRV (REBORN MP) 2026.11.30.6 or later.
+# To use it, put this file in %APPDATA%\VRV-REBORN\plugins
+# (in VRV: Downloads > Search > Plugins folder).
+#
+# A site description: it has no code. VRV reads the results page itself (in
+# Rust); this only says where the search is and which cell is which.
+# After the qBittorrent plugin nyaasi.py (v1.3, Joost Bremmer).
+
+name = "Nyaa.si"
+
+# For a mirror, change the address before the "?" and keep the rest.
+url = "https://nyaa.si/?f=0&s=seeders&o=desc&c={category}&q={query}&p={page}"
+pages = 2            # at most two pages a search
+per_page = 75        # a page with fewer results is the last
+
+# One row of the results table is one result.
+rows = "tbody tr"
+
+[categories]
+all = "0_0"
+anime = "1_0"
+books = "3_0"
+music = "2_0"
+pictures = "5_0"
+software = "6_0"
+tv = "4_0"
+movies = "4_0"
+
+[result]
+# The name's link is the one in the second cell that isn't the comments link.
+name = "td:nth-child(2) a:not(.comments) @title"
+page = "td:nth-child(2) a:not(.comments) @href"
+# The magnet link, else the .torrent file.
+link = ["a[href^='magnet:'] @href", "a[href$='.torrent'] @href"]
+size = "td:nth-child(4)"
+date = "td:nth-child(5) @data-timestamp"
+seeds = "td:nth-child(6)"
+leech = "td:nth-child(7)"

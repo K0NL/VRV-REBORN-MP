@@ -108,6 +108,7 @@ A torrent client built in, in Rust ([rqbit](https://github.com/ikatson/rqbit)):
   - **A site description** (`.toml`) has no code. It says where the site's search is and which field or table cell is each result's name, link, size, seeders and date; VRV reads the site's answer itself, JSON or a web page. The format, with an example of each, is at the top of [`crates/search/src/site.rs`](crates/search/src/site.rs).
   - **A Lua script** (`.lua`) is for a site that needs more: a qBittorrent-style search engine ported to Lua. VRV runs it sandboxed, with no file or program access. Its format is at the top of [`crates/search/src/lib.rs`](crates/search/src/lib.rs).
   - Either kind gets web pages only through VRV, over the torrents' network. Put your files in `%APPDATA%\VRV-REBORN\plugins` (a button under **Downloads → Search** opens that folder). VRV lists a plugin as soon as its file is there, and says why when it can't use one.
+  - **Unofficial plugins:** site descriptions for a couple of sites are in [`unofficial-search-plugins-for-rqbit/`](unofficial-search-plugins-for-rqbit/). They are not part of VRV or its installer: you add the ones you want yourself.
 
 Only download what you have the right to. VRV doesn't come with, recommend or search any site by itself.
 
@@ -350,6 +351,9 @@ third_party/  rqbit crates with VRV's Windows network-interface patch (Apache-2.
 packaging/    Inno Setup script
 ui/brand/     Icon and logo
 docs/         Screenshots
+unofficial-search-plugins-for-rqbit/
+              Search plugins for a couple of sites (site descriptions). Not part of
+              VRV or its installer
 ```
 
 ---

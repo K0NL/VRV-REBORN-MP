@@ -1,0 +1,25 @@
+# NekoBT's search, for VRV (REBORN MP) 2026.11.30.6 or later.
+# To use it, put this file in %APPDATA%\VRV-REBORN\plugins
+# (in VRV: Downloads > Search > Plugins folder).
+#
+# A site description: it has no code. VRV reads the site's answer itself (in
+# Rust); this only says where the search is and which field is which.
+# After the qBittorrent plugin nekoBT.py (v1.0, tolotp).
+
+name = "NekoBT"
+url = "https://nekobt.to/api/v1/torrents/search?query={query}"
+
+# The answer is JSON: { "error": false, "data": { "results": [ ... ] } }
+results = ["data.results", "data.torrents", "data"]
+failed = "error"
+message = "message"
+
+[result]
+name = ["title", "auto_title"]
+link = "magnet"
+infohash = "infohash"            # without a magnet, VRV makes one from this
+size = "filesize"                # in bytes
+seeds = "seeders"
+leech = "leechers"
+date = ["uploaded_at", "created_at"]   # in milliseconds
+page = "https://nekobt.to/torrents/{id}"
