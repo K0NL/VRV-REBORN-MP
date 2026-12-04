@@ -85,7 +85,8 @@ impl SrTarget {
 pub struct Settings {
     pub sr: bool,
     pub sr_target: SrTarget,
-    /// videoSrQuality: 0 DLSS SR, 1-4 RTX Video SR tiers, 16-19/21/23 Video Effects SR.
+    /// videoSrQuality: 0 DLSS SR, 1-4 RTX Video SR tiers, 5 FSR, 12-15 RTX
+    /// Video 1:1 Deblur tiers, 16-19/21/23 Video Effects SR, 24 NIS.
     pub video_sr_quality: u32,
     pub dlss_sr_model: u32,
     pub dual_sr: Option<(SrTarget, u32)>,
@@ -115,7 +116,38 @@ pub struct Settings {
     /// Debanding at source size: 0 off, 1 low, 2 medium, 3 high.
     #[serde(default)]
     pub deband: u32,
+    // Veyra 2.2.3 (bridge v8). Saved settings from before keep Veyra's
+    // defaults, never zero (a strength of 0 would switch the effect off).
+    /// RTX Video SR model strength 0..=100 (Veyra 100).
+    #[serde(default = "default_vsr_strength")]
+    pub vsr_strength: u32,
+    /// NIS sharpness 0..=100 (video_sr_quality 24; Veyra 25).
+    #[serde(default = "default_nis_sharpness")]
+    pub nis_sharpness: u32,
+    /// VFG Medium model (vfg_quality 1, 3, 5) flow short edge: 540 (default),
+    /// 720, 864 or 1080. Higher = finer motion, more GPU time.
+    #[serde(default = "default_flow_resolution")]
+    pub vfg_flow_resolution: u32,
+    /// VFG High model (vfg_quality 2, 3, 4) flow short edge: 540 (default),
+    /// 480, 448, 416 or 384. Lower = less GPU time.
+    #[serde(default = "default_flow_resolution")]
+    pub vfg_high_flow_resolution: u32,
+    /// Repair motion entering/leaving the picture edge on generated frames.
+    #[serde(default)]
+    pub fg_border_guard: bool,
+    /// Hold back brightness/sharpness pumping of moving detail on generated frames.
+    #[serde(default)]
+    pub fg_anti_flicker: bool,
 }
+
+/// Veyra 2.2.3's defaults for the v8 fields (EnhancementSettings{}); a test
+/// checks them against the DLL.
+pub const DEFAULT_VSR_STRENGTH: u32 = 100;
+pub const DEFAULT_NIS_SHARPNESS: u32 = 25;
+pub const DEFAULT_FLOW_RESOLUTION: u32 = 540;
+fn default_vsr_strength() -> u32 { DEFAULT_VSR_STRENGTH }
+fn default_nis_sharpness() -> u32 { DEFAULT_NIS_SHARPNESS }
+fn default_flow_resolution() -> u32 { DEFAULT_FLOW_RESOLUTION }
 
 /// Veyra AntiAliasMethod.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +219,12 @@ impl Settings {
                 temporal: r.aa_temporal,
             },
             deband: r.deband,
+            vsr_strength: r.vsr_strength,
+            nis_sharpness: r.nis_sharpness,
+            vfg_flow_resolution: r.vfg_flow_resolution,
+            vfg_high_flow_resolution: r.vfg_high_flow_resolution,
+            fg_border_guard: r.fg_border_guard != 0,
+            fg_anti_flicker: r.fg_anti_flicker != 0,
         }
     }
 
@@ -234,6 +272,12 @@ impl Settings {
             aa_mlaa_strength: self.anti_alias.mlaa_strength,
             aa_temporal: self.anti_alias.temporal,
             deband: self.deband,
+            vsr_strength: self.vsr_strength,
+            nis_sharpness: self.nis_sharpness,
+            vfg_flow_resolution: self.vfg_flow_resolution,
+            vfg_high_flow_resolution: self.vfg_high_flow_resolution,
+            fg_border_guard: self.fg_border_guard as u8,
+            fg_anti_flicker: self.fg_anti_flicker as u8,
         }
     }
 
@@ -451,6 +495,9 @@ pub struct RuntimeInfo {
     pub rtx_video_hdr: bool,
     pub vfg: bool,
     pub vfx_video_sr: bool,
+    /// nvngx_vsr.dll (VSR 1.8.3) in the VFG folder: every RTX Video SR family
+    /// runs natively, and the 1:1 Deblur family (12-15) is available.
+    pub rtx_video_sr_183: bool,
 }
 
 pub fn runtime_info() -> Result<RuntimeInfo, Error> {
@@ -468,6 +515,7 @@ pub fn runtime_info() -> Result<RuntimeInfo, Error> {
         rtx_video_hdr: r.rtx_video_hdr != 0,
         vfg: r.vfg != 0,
         vfx_video_sr: r.vfx_video_sr != 0,
+        rtx_video_sr_183: r.rtx_video_sr_183 != 0,
     })
 }
 
@@ -475,6 +523,14 @@ pub fn runtime_info() -> Result<RuntimeInfo, Error> {
 pub fn open_log(path: &str) -> Result<(), Error> {
     let c = CString::new(path).map_err(|_| Error::Arg)?;
     check(unsafe { sys::veyra_log_open(c.as_ptr()) })
+}
+
+/// Writes out what Veyra's log holds in memory. Info lines otherwise reach
+/// the file only every 250 ms, so call this before ending the process
+/// abruptly, or its last lines are lost.
+pub fn flush_log() -> Result<(), Error> {
+    // SAFETY: no arguments.
+    check(unsafe { sys::veyra_log_flush() })
 }
 
 pub fn capi_version() -> u32 {
@@ -650,11 +706,16 @@ pub struct Presentation {
     pub variable_refresh: bool,
     /// 0 tearing, 1 V-Sync, 2 automatic (Veyra's default).
     pub display_sync: u32,
+    /// The video window is fullscreen (bridge v8). The engine restarts its
+    /// scanout and composition measurements when this changes; the automatic
+    /// GPU priority reads them.
+    #[serde(default)]
+    pub fullscreen: bool,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { variable_refresh: false, display_sync: 2 }
+        Self { variable_refresh: false, display_sync: 2, fullscreen: false }
     }
 }
 
@@ -664,13 +725,100 @@ impl Engine {
             struct_size: std::mem::size_of::<sys::veyra_presentation>() as u32,
             variable_refresh: p.variable_refresh as u8,
             display_sync: p.display_sync,
+            fullscreen: p.fullscreen as u8,
         };
         check(unsafe { sys::veyra_set_presentation(self.raw, &raw) })
     }
     pub fn presentation(&self) -> Result<Presentation, Error> {
         let mut raw = sys::veyra_presentation::default();
         check(unsafe { sys::veyra_get_presentation(self.raw, &mut raw) })?;
-        Ok(Presentation { variable_refresh: raw.variable_refresh != 0, display_sync: raw.display_sync })
+        Ok(Presentation { variable_refresh: raw.variable_refresh != 0, display_sync: raw.display_sync, fullscreen: raw.fullscreen != 0 })
+    }
+}
+
+// ---- GPU scheduling priority (bridge v8) ----------------------------------
+
+/// This process's Windows GPU scheduling class (Veyra gfx::GpuPriority).
+/// Veyra's default is High.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GpuPriority { Normal, High, Realtime }
+
+impl GpuPriority {
+    fn id(self) -> u32 {
+        match self { Self::Normal => sys::VEYRA_GPU_NORMAL, Self::High => sys::VEYRA_GPU_HIGH, Self::Realtime => sys::VEYRA_GPU_REALTIME }
+    }
+    fn from_id(v: i64) -> Option<Self> {
+        match v { 2 => Some(Self::Normal), 4 => Some(Self::High), 5 => Some(Self::Realtime), _ => None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum GpuPriorityState {
+    /// No GPU session yet: applied when the next one starts.
+    Pending,
+    Applied,
+    /// Windows offers no scheduling-class call here.
+    Unavailable,
+    /// Windows refused it; `actual` is what runs (a refused Realtime keeps High).
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct GpuPriorityStatus {
+    pub requested: GpuPriority,
+    /// The class in effect; None until known.
+    pub actual: Option<GpuPriority>,
+    pub state: GpuPriorityState,
+    /// The scheduler's last NTSTATUS (0 = success).
+    pub ntstatus: u32,
+    /// Changes with every request or state change.
+    pub revision: u64,
+    /// The request is an automatic one (Realtime only in fullscreen, after the
+    /// engine confirms the video is shown without desktop composition).
+    pub automatic: bool,
+    /// In effect below the request.
+    pub capped: bool,
+    /// The engine's overload guard holds Realtime at High (GPU overloaded).
+    pub overload_capped: bool,
+    /// An automatic Realtime held at High: direct presentation not confirmed.
+    pub auto_held: bool,
+}
+
+/// Asks for a GPU scheduling class for this process. Applied now if a GPU
+/// session exists, otherwise when the next one starts; every open applies the
+/// current request again. `automatic`: see `GpuPriorityStatus::automatic`.
+pub fn request_gpu_priority(p: GpuPriority, automatic: bool) -> Result<(), Error> {
+    check(unsafe { sys::veyra_gpu_priority_request(p.id(), automatic as i32) })
+}
+
+/// The current request and what is in effect (retries a pending request).
+pub fn gpu_priority() -> Result<GpuPriorityStatus, Error> {
+    let mut r = sys::veyra_gpu_priority::default();
+    check(unsafe { sys::veyra_gpu_priority_get(&mut r) })?;
+    Ok(GpuPriorityStatus {
+        requested: GpuPriority::from_id(r.requested as i64).unwrap_or(GpuPriority::High),
+        actual: GpuPriority::from_id(r.actual as i64),
+        state: match r.state {
+            sys::VEYRA_GPU_APPLIED => GpuPriorityState::Applied,
+            sys::VEYRA_GPU_UNAVAILABLE => GpuPriorityState::Unavailable,
+            sys::VEYRA_GPU_REJECTED => GpuPriorityState::Rejected,
+            _ => GpuPriorityState::Pending,
+        },
+        ntstatus: r.ntstatus,
+        revision: r.revision,
+        automatic: r.automatic != 0,
+        capped: r.capped != 0,
+        overload_capped: r.overload_capped != 0,
+        auto_held: r.auto_held != 0,
+    })
+}
+
+impl Engine {
+    /// The busiest GPU engine's utilisation in percent (None = unknown),
+    /// about once a second while playing: an input of the overload guard
+    /// that keeps Realtime from starving other programs.
+    pub fn report_gpu_utilization(&self, percent: Option<f64>) -> Result<(), Error> {
+        check(unsafe { sys::veyra_report_gpu_utilization(self.raw, percent.unwrap_or(-1.0)) })
     }
 }
 
@@ -854,7 +1002,7 @@ mod v5_tests {
     #[test]
     #[ignore]
     fn v5_read_only() {
-        assert_eq!(super::capi_version(), 5);
+        assert_eq!(super::capi_version(), super::sys::VEYRA_CAPI_VERSION);
         let devs = super::audio_outputs().expect("audio outputs");
         for d in &devs {
             println!("audio: {}{} [{}]", d.name, if d.is_default { " (default)" } else { "" }, d.id);
@@ -976,7 +1124,7 @@ mod v6_tests {
     #[ignore]
     fn v6_file() {
         let f = std::env::var("VRV_TEST_FILE").expect("VRV_TEST_FILE");
-        assert_eq!(super::capi_version(), 7);
+        assert_eq!(super::capi_version(), super::sys::VEYRA_CAPI_VERSION);
         let ch = super::chapters(&f).expect("chapters");
         for c in &ch {
             println!("chapter {:8.2}-{:8.2} {:?}", c.start_s, c.end_s, c.title);

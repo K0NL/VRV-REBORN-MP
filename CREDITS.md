@@ -7,8 +7,9 @@ VRV (REBORN MP) is a small Rust app wrapped around other people's excellent work
 ### Veyra (Veyra-NRVideo), by Likely7: the video engine
 - https://github.com/Likely7/Veyra-NRVideo · **GPL-3.0**
 - **Code used:** yes, the whole engine. Decoding, every upscaler and enhancement (RTX Video SR, DLSS, NIS, FSR, denoise, anti-aliasing, RTX Video HDR), every frame-generation backend (NVIDIA VFG, DLSS FG with optical flow, XeSS, FSR), frame pacing, HDR output, the WASAPI audio renderer with tempo control, and the subtitle loader and overlay (libass) all come from Veyra.
-- VRV builds Veyra from source at commit `52481824` with a small patch, published in [`veyra-patch/`](veyra-patch/). The patch adds debanding, loudness levelling and the hook for VRV's C bridge.
+- VRV builds Veyra 2.2.3 (commit `a5934c85`) from source with a small patch, published in [`veyra-patch/`](veyra-patch/). The patch adds debanding, loudness levelling and the hook for VRV's C bridge.
 - VRV's own code is the Rust app, the Slint interface and the C bridge (`engine/capi`) that exposes the engine to Rust.
+- Three parts of the app are Rust versions of Veyra 2.2.3's own app code: keeping the screen awake and opting out of Windows power throttling while a video plays (`crates/vrv/src/power.rs`, after Veyra's `PlaybackPowerGuard`), the GPU load reading that feeds the engine's overload guard (`crates/vrv/src/gpu_load.rs`, after Veyra's utilisation sampler), and keeping the GPU priority at High while OBS runs (`crates/vrv/src/obs.rs`, after Veyra's OBS compatibility rule).
 - Nearly all of the picture quality you see comes from Veyra.
 
 ### mpv, by the mpv developers: reference for player features

@@ -1,7 +1,9 @@
 //! `cargo xtask engine`: configure + build Veyra's engine library (no Qt UI)
 //! and our veyra_capi bridge, in the MSVC x64 environment. Mirrors Veyra CI's
-//! configure step, plus the CUDA driver header path CI leaves out (without it
-//! VFG compiles to a stub; see Veyra docs/HISTORY.md, VfgBackend switch).
+//! configure step, CUDA driver headers included: without cuda.h native VFG
+//! and VFX SR compile out. Veyra's CI takes them from NVIDIA's
+//! nvidia-cuda-runtime-cu12 wheel since 2.2.3; we use the copy in the Optical
+//! Flow SDK that fetch-sdks.ps1 already checks out.
 //!
 //!   --targets a,b     CMake targets (default veyra_engine; the bridge is veyra_capi)
 //!   --reconfigure     run the CMake configure step again

@@ -8,3 +8,6 @@ description = "Safe Rust wrapper over Veyra's engine for VRV (REBORN)"
 [dependencies]
 veyra-sys = { path = "../veyra-sys" }
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

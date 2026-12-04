@@ -10,6 +10,7 @@
 #include "veyra/pipeline/VfgBackend.h"
 #include "veyra/pipeline/VfxSrBackend.h"
 #include "veyra/gfx/NvidiaVrrProfile.h"
+#include "veyra/gfx/GpuSchedulingPriority.h"
 #include "veyra/sink/WasapiAudioSink.h"
 
 extern "C" {
@@ -26,6 +27,7 @@ extern "C" {
 #include <windows.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cwctype>
 #include <mutex>
@@ -157,6 +159,13 @@ void toFlat(const EnhancementSettings& in, veyra_settings& o) {
         o.denoise_luma = 0.20f;
         o.denoise_chroma = 0.60f;
     }
+    // v8: Veyra 2.2.3 controls.
+    o.vsr_strength = in.vsrStrength;
+    o.nis_sharpness = in.nisSharpness;
+    o.vfg_flow_resolution = in.vfgFlowResolution;
+    o.vfg_high_flow_resolution = in.vfgHighFlowResolution;
+    o.fg_border_guard = in.fgBorderGuard;
+    o.fg_anti_flicker = in.fgAntiFlicker;
 }
 
 // Overlay the flat fields onto `base`; everything else in base is kept.
@@ -214,6 +223,13 @@ EnhancementSettings fromFlat(EnhancementSettings base, const veyra_settings& s) 
         base.videoDenoise.luma = 0.0f;
         base.videoDenoise.chroma = 0.0f;
     }
+    // v8: Veyra 2.2.3 controls (EnhancementSettings::validate checks the values).
+    base.vsrStrength = s.vsr_strength;
+    base.nisSharpness = s.nis_sharpness;
+    base.vfgFlowResolution = s.vfg_flow_resolution;
+    base.vfgHighFlowResolution = s.vfg_high_flow_resolution;
+    base.fgBorderGuard = s.fg_border_guard != 0;
+    base.fgAntiFlicker = s.fg_anti_flicker != 0;
     ++base.revision;
     return base;
 }
@@ -256,11 +272,25 @@ int veyra_log_open(const char* path_utf8) {
         // threads; with startAsync() it would wait on its dead writer thread
         // forever (seen as a hang on exit, 2026-11-28).
         auto& logger = veyra::Logger::instance();
+        // Bounded like Veyra's own app log (apps/veyra-qml/main.cpp): a file of
+        // 16 MiB or more at start, or one reaching 64 MiB while running, becomes
+        // <name>.old<ext> (replacing the previous one) and a fresh file starts.
+        // Before this the log only grew (95.8 MB after six days of use,
+        // 2026-11-28 to 2026-12-04).
+        logger.setRotation(16ull << 20, 64ull << 20);
         if (!logger.openFile(path, true)) return VEYRA_E_REJECTED;
         // No console in a windowed app; and a first line proves the file works.
         logger.setConsoleEnabled(false);
         veyra::log::info("vrv", std::format("log opened; capi v{} pid {}", VEYRA_CAPI_VERSION, GetCurrentProcessId()));
         logger.flush();
+        return VEYRA_OK;
+    });
+}
+
+int veyra_log_flush(void) {
+    // Synchronous logger: takes the sink lock and fflushes (Logger::flush).
+    return guarded([&]() -> int {
+        veyra::Logger::instance().flush();
         return VEYRA_OK;
     });
 }
@@ -290,6 +320,8 @@ int veyra_runtime_info_get(veyra_runtime_info* out) {
         o.rtx_video_hdr = has(runtime / L"nvngx_truehdr.dll");
         o.vfg = veyra::pipeline::VfgBackend::runtimeAvailable(rootW);
         o.vfx_video_sr = veyra::pipeline::VfxSrBackend::runtimeAvailable(rootW);
+        // The check EnhanceGraph's resolveVsr183Directory makes (2.2.3).
+        o.rtx_video_sr_183 = !vfg.empty() && has(fs::path(vfg) / L"nvngx_vsr.dll");
         *out = o;
         return VEYRA_OK;
     });
@@ -792,6 +824,7 @@ int veyra_set_presentation(veyra_engine* e, const veyra_presentation* p) {
         auto next = e->controller.snapshot().presentation;
         next.variableRefresh = p->variable_refresh != 0;
         next.display = veyra::engine::DisplaySync(p->display_sync);
+        next.fullscreen = p->fullscreen != 0;
         if (!next.valid()) return VEYRA_E_INVALID;
         e->controller.requestPresentation(next);
         return VEYRA_OK;
@@ -806,6 +839,49 @@ int veyra_get_presentation(veyra_engine* e, veyra_presentation* out) {
         out->struct_size = sizeof(veyra_presentation);
         out->variable_refresh = p.variableRefresh;
         out->display_sync = uint32_t(p.display);
+        out->fullscreen = p.fullscreen;
+        return VEYRA_OK;
+    });
+}
+
+/* ---------------- GPU scheduling priority (v8) ---------------- */
+
+int veyra_gpu_priority_request(uint32_t priority, int automatic) {
+    if (priority != VEYRA_GPU_NORMAL && priority != VEYRA_GPU_HIGH && priority != VEYRA_GPU_REALTIME) return VEYRA_E_ARG;
+    return guarded([&]() -> int {
+        veyra::gfx::requestGpuPriority(veyra::gfx::GpuPriority(int(priority)), automatic != 0);
+        return VEYRA_OK;
+    });
+}
+
+int veyra_gpu_priority_get(veyra_gpu_priority* out) {
+    if (!out || out->struct_size != sizeof(veyra_gpu_priority)) return VEYRA_E_ARG;
+    return guarded([&]() -> int {
+        namespace gfx = veyra::gfx;
+        // WDDM keeps no scheduling record before the first GPU context: retry a
+        // Pending request here, as Veyra's own app does on a 2 s timer.
+        if (gfx::gpuPriorityStatus().state == gfx::GpuPriorityState::Pending) gfx::applyRequestedGpuPriority();
+        const auto s = gfx::gpuPriorityStatus();
+        veyra_gpu_priority o{};
+        o.struct_size = sizeof(veyra_gpu_priority);
+        o.requested = uint32_t(int(s.requested));
+        o.actual = s.actual;
+        o.state = uint32_t(s.state);
+        o.ntstatus = s.status;
+        o.revision = s.revision;
+        o.automatic = s.automatic;
+        o.capped = s.capped;
+        o.overload_capped = s.overloadCapped;
+        o.auto_held = s.autoHeld;
+        *out = o;
+        return VEYRA_OK;
+    });
+}
+
+int veyra_report_gpu_utilization(veyra_engine* e, double percent) {
+    if (!e) return VEYRA_E_ARG;
+    return guarded([&]() -> int {
+        e->controller.reportGpuUtilization(std::isfinite(percent) ? percent : -1.0);
         return VEYRA_OK;
     });
 }

@@ -5,7 +5,7 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
-pub const VEYRA_CAPI_VERSION: u32 = 7;
+pub const VEYRA_CAPI_VERSION: u32 = 8;
 
 pub const VEYRA_OK: c_int = 0;
 pub const VEYRA_E_ARG: c_int = -1;
@@ -81,6 +81,13 @@ pub struct veyra_settings {
     pub aa_temporal: u32,
     // v6: debanding 0 off, 1 low, 2 medium, 3 high
     pub deband: u32,
+    // v8: Veyra 2.2.3 controls
+    pub vsr_strength: u32,
+    pub nis_sharpness: u32,
+    pub vfg_flow_resolution: u32,
+    pub vfg_high_flow_resolution: u32,
+    pub fg_border_guard: u8,
+    pub fg_anti_flicker: u8,
 }
 
 #[repr(C)]
@@ -154,6 +161,8 @@ pub struct veyra_runtime_info {
     pub rtx_video_hdr: u8,
     pub vfg: u8,
     pub vfx_video_sr: u8,
+    // v8: nvngx_vsr.dll (VSR 1.8.3) in vfg_dir
+    pub rtx_video_sr_183: u8,
 }
 
 impl Default for veyra_runtime_info {
@@ -177,6 +186,8 @@ impl Default for veyra_snapshot {
 unsafe extern "C" {
     pub fn veyra_capi_version() -> u32;
     pub fn veyra_log_open(path_utf8: *const c_char) -> c_int;
+    // v8
+    pub fn veyra_log_flush() -> c_int;
     pub fn veyra_runtime_info_get(out: *mut veyra_runtime_info) -> c_int;
     pub fn veyra_settings_default(out: *mut veyra_settings);
     pub fn veyra_settings_validate(s: *const veyra_settings, err: *mut c_char, err_size: u32) -> c_int;
@@ -236,6 +247,8 @@ pub struct veyra_presentation {
     pub struct_size: u32,
     pub variable_refresh: u8,
     pub display_sync: u32,
+    // v8
+    pub fullscreen: u8,
 }
 
 pub const VEYRA_VRR_OK: i32 = 0;
@@ -337,4 +350,37 @@ unsafe extern "C" {
     pub fn veyra_thumbs_get(t: *mut veyra_thumbs, seconds: f64, w: u32, h: u32, out_rgba: *mut u8) -> c_int;
     pub fn veyra_thumbs_info(t: *mut veyra_thumbs, width: *mut u32, height: *mut u32, display_aspect: *mut f64) -> c_int;
     pub fn veyra_thumbs_close(t: *mut veyra_thumbs);
+}
+
+// ---- v8: GPU scheduling priority ------------------------------------------
+
+pub const VEYRA_GPU_NORMAL: u32 = 2;
+pub const VEYRA_GPU_HIGH: u32 = 4;
+pub const VEYRA_GPU_REALTIME: u32 = 5;
+
+pub const VEYRA_GPU_PENDING: u32 = 0;
+pub const VEYRA_GPU_APPLIED: u32 = 1;
+pub const VEYRA_GPU_UNAVAILABLE: u32 = 2;
+pub const VEYRA_GPU_REJECTED: u32 = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct veyra_gpu_priority {
+    pub struct_size: u32,
+    pub requested: u32,
+    pub actual: i32,
+    pub state: u32,
+    pub ntstatus: u32,
+    pub revision: u64,
+    pub automatic: u8,
+    pub capped: u8,
+    pub overload_capped: u8,
+    pub auto_held: u8,
+}
+zeroed_default!(veyra_gpu_priority);
+
+unsafe extern "C" {
+    pub fn veyra_gpu_priority_request(priority: u32, automatic: c_int) -> c_int;
+    pub fn veyra_gpu_priority_get(out: *mut veyra_gpu_priority) -> c_int;
+    pub fn veyra_report_gpu_utilization(e: *mut veyra_engine, percent: f64) -> c_int;
 }

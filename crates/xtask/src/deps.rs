@@ -1,5 +1,6 @@
 //! `cargo xtask deps [ffmpeg|dovi]`: Veyra's third-party libraries, built
-//! exactly like Veyra's CI (.github/workflows/windows-build.yml at 52481824).
+//! exactly like Veyra's CI (.github/workflows/windows-build.yml at v2.2.3,
+//! a5934c85; these pins are the same as at 52481824).
 //!   ffmpeg: vcpkg @ baseline + patched FFmpeg 9.0.2 overlay, dav1d, zlib, libass
 //!   dovi:   cargo-c 0.10.26 + libdovi 3.4.0 (dovi_tool @ pinned commit)
 use std::process::Command;

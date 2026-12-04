@@ -618,6 +618,13 @@ export component SettingsPage inherits Rectangle {
     in property <bool> autoplay: true;
     in property <bool> auto-subs: true;
     in property <bool> watch-folders: true;
+    // GPU priority row: the choice (0 Automatic, 1 Normal, 2 High, 3 Realtime),
+    // what it does, and what is in effect now (gpu-warn: Windows refused it).
+    in property <int> gpu-priority: 2;
+    in property <string> gpu-help;
+    in property <string> gpu-note;
+    in property <bool> gpu-warn;
+    callback gpu-priority-changed(int);
     in property <NvView> nv;
     in property <UpdateView> upd;
     // Appearance: your own picture behind the pages.
@@ -881,6 +888,43 @@ export component SettingsPage inherits Rectangle {
                         checked: auto-subs;
                         toggled(on) => {
                             root.auto-subs-changed(on);
+                        }
+                    }
+                }
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "GPU priority";
+                        }
+                        T {
+                            text: gpu-help;
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                        if gpu-note != "": T {
+                            text: gpu-note;
+                            color: gpu-warn ? Theme.warn : Theme.muted;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Select {
+                            width: 150px;
+                            options: [
+                                { value: "auto", label: "Automatic" },
+                                { value: "normal", label: "Normal" },
+                                { value: "high", label: "High" },
+                                { value: "realtime", label: "Realtime" },
+                            ];
+                            index: gpu-priority;
+                            selected(i) => {
+                                root.gpu-priority-changed(i);
+                            }
                         }
                     }
                 }

@@ -57,8 +57,23 @@ fn yes() -> bool {
 
 impl Default for PlaybackPrefs {
     fn default() -> Self {
-        Self { variable_refresh: false, audio_device: String::new(), audio_device_name: String::new(), stereo_downmix: false, audio_leveling: 0, autoplay_next: true, auto_subs: true }
+        Self { variable_refresh: false, audio_device: String::new(), audio_device_name: String::new(), stereo_downmix: false, audio_leveling: 0, autoplay_next: true, auto_subs: true, gpu_priority: GpuPref::High }
     }
+}
+
+/// Settings > Playback > GPU priority: this process's Windows GPU
+/// scheduling class (Veyra 2.2.3 gfx::GpuPriority).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuPref {
+    /// Veyra 2.2.3's "Auto": High in a window, Realtime in fullscreen once the
+    /// engine sees the video shown without desktop composition.
+    Auto,
+    Normal,
+    /// What VRV has always run at (Veyra's engine default).
+    #[default]
+    High,
+    Realtime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +98,8 @@ pub struct PlaybackPrefs {
     /// Loudness levelling before the volume: 0 off, 1 level, 2 night.
     #[serde(default)]
     pub audio_leveling: u32,
+    #[serde(default)]
+    pub gpu_priority: GpuPref,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -254,12 +254,16 @@ export component Drawer inherits Rectangle {
     in property <Enh> enh;
     in property <[ChainRow]> chain;
     in property <[Opt]> sr-families;
+    // The second SR's choices: the families without 1:1 Deblur.
+    in property <[Opt]> dual-families;
     in property <[Opt]> tier-opts;
     in property <[Opt]> targets;
     in property <[Opt]> prescales;
     in property <[Opt]> fg-methods;
     in property <[Opt]> mult-opts;
     in property <[Opt]> vfg-qualities;
+    in property <[Opt]> vfg-flow-opts;
+    in property <[Opt]> vfg-high-flow-opts;
     in property <[Opt]> flow-opts;
     in property <[Opt]> content-opts;
     in property <[Opt]> hud-opts;
@@ -500,6 +504,13 @@ export component Drawer inherits Rectangle {
                                 root.set-index("fSrFam", i);
                             }
                         }
+                        if enh.deblur: Help {
+                            text: "Removes blur and sharpens at the video’s own size, without enlarging it. Target size, Smart SR and double super resolution don’t apply.";
+                        }
+                        if enh.deblur && !enh.deblur-ok: Help {
+                            color: Theme.warn;
+                            text: "Needs NVIDIA’s RTX Video SR 1.8.3, which comes with Video Effects: Settings → NVIDIA features.";
+                        }
                         Lbl {
                             text: "Tier";
                         }
@@ -514,17 +525,47 @@ export component Drawer inherits Rectangle {
                         Help {
                             text: "Higher tiers are sharper and take longer. Streaming only has Medium and Ultra.";
                         }
-                        Lbl {
+                        if !enh.deblur: Lbl {
                             text: "Target size";
                         }
-                        Seg {
+                        if !enh.deblur: Seg {
                             options: targets;
                             value: enh.sr-target;
                             selected(v) => {
                                 root.set-str("fSrTarget", v);
                             }
                         }
-                        Head {
+                        if enh.vsr-shown: Lbl {
+                            text: "RTX Video SR strength";
+                        }
+                        if enh.vsr-shown: SliderRow {
+                            value: enh.vsr-strength;
+                            minimum: 0;
+                            maximum: 100;
+                            step: 5;
+                            moved(v) => {
+                                root.set-num("fVsrStrength", v);
+                            }
+                        }
+                        if enh.vsr-shown: Help {
+                            text: "How much of the AI model’s result is used (100% by default). Lower it if edges look oversharpened or painted.";
+                        }
+                        if enh.nis-shown: Lbl {
+                            text: "NIS sharpening";
+                        }
+                        if enh.nis-shown: SliderRow {
+                            value: enh.nis-sharpness;
+                            minimum: 0;
+                            maximum: 100;
+                            step: 5;
+                            moved(v) => {
+                                root.set-num("fNisSharp", v);
+                            }
+                        }
+                        if enh.nis-shown: Help {
+                            text: "NVIDIA NIS’s sharpening (25% by default), for the first or the second SR. Costs no extra GPU time.";
+                        }
+                        if !enh.deblur: Head {
                             title: "Smart SR (undo a source’s own upscale first; Standard only)";
                             label-style: true;
                             checked: enh.smart;
@@ -533,7 +574,7 @@ export component Drawer inherits Rectangle {
                             }
                         }
                     }
-                    if tab == "picture" && enh.loaded: Group {
+                    if tab == "picture" && enh.loaded && !enh.deblur: Group {
                         Head {
                             title: "Double super resolution";
                             checked: enh.dual;
@@ -558,7 +599,7 @@ export component Drawer inherits Rectangle {
                             text: "Second SR algorithm";
                         }
                         if enh.dual: Select {
-                            options: sr-families;
+                            options: dual-families;
                             index: enh.dual-fam;
                             selected(i) => {
                                 root.set-index("fDualFam", i);
@@ -768,6 +809,32 @@ export component Drawer inherits Rectangle {
                             color: Theme.warn;
                             text: "High is much heavier per frame. Measured on your RTX 5070 at 4K output: High couldn’t hold 4X or more on 24 fps video, so the engine fell back to 2X (48 fps). Use Medium for 4X–6X.";
                         }
+                        if enh.is-vfg && enh.vfg-flow-shown: Lbl {
+                            text: "Motion detail (Medium model)";
+                        }
+                        if enh.is-vfg && enh.vfg-flow-shown: Seg {
+                            options: vfg-flow-opts;
+                            value: enh.vfg-flow;
+                            selected(v) => {
+                                root.set-str("fVfgFlow", v);
+                            }
+                        }
+                        if enh.is-vfg && enh.vfg-flow-shown: Help {
+                            text: "The size VFG works out motion at (540p by default). 720p–864p clears up blur in leaves and text for little extra GPU time; 1080p suits slow scenes and can follow very fast motion less well.";
+                        }
+                        if enh.is-vfg && enh.vfg-high-flow-shown: Lbl {
+                            text: "Motion detail (High model, experimental)";
+                        }
+                        if enh.is-vfg && enh.vfg-high-flow-shown: Seg {
+                            options: vfg-high-flow-opts;
+                            value: enh.vfg-high-flow;
+                            selected(v) => {
+                                root.set-str("fVfgHighFlow", v);
+                            }
+                        }
+                        if enh.is-vfg && enh.vfg-high-flow-shown: Help {
+                            text: "Lower saves GPU time. 540p is High as NVIDIA made it; go back to it if you see wobbling edges or ghosting.";
+                        }
                         Head {
                             title: "Adaptive multiplier";
                             label-style: true;
@@ -783,6 +850,18 @@ export component Drawer inherits Rectangle {
                             toggled(on) => {
                                 root.set-bool("fPacing", on);
                             }
+                        }
+                        Head {
+                            title: "Screen-edge repair";
+                            label-style: true;
+                            has-toggle: enh.fg-extras-ok;
+                            checked: enh.edge-repair;
+                            toggled(on) => {
+                                root.set-bool("fEdgeRepair", on);
+                            }
+                        }
+                        Help {
+                            text: enh.fg-extras-ok ? "Off by default. In fast motion, repairs what is just entering or leaving the picture’s edges on generated frames (ghosts, misplaced blocks). With VFG it uses a light method of its own, not the optical flow." : "Not with Intel XeSS frame generation.";
                         }
                     }
                     if tab == "motion" && enh.loaded: Group {
@@ -896,6 +975,18 @@ export component Drawer inherits Rectangle {
                             toggled(on) => {
                                 root.set-bool("fSubHold", on);
                             }
+                        }
+                        Head {
+                            title: "Anti-flicker on generated frames";
+                            label-style: true;
+                            has-toggle: enh.fg-extras-ok;
+                            checked: enh.anti-flicker;
+                            toggled(on) => {
+                                root.set-bool("fAntiFlicker", on);
+                            }
+                        }
+                        Help {
+                            text: enh.fg-extras-ok ? "Stops leaves and fine texture from pulsing in brightness and going soft as they move, SDR and HDR." : "Not with Intel XeSS frame generation.";
                         }
                         Lbl {
                             text: "HUD protection";

@@ -8,7 +8,7 @@ RTX Video HDR and AI frame generation, using <a href="https://github.com/Likely7
 </p>
 
 <p align="center">
-<b>Built for NVIDIA GeForce RTX.</b> Frame generation needs an RTX 40 or 50 card;<br>
+<b>Built for NVIDIA GeForce RTX.</b> NVIDIA VFG frame generation runs on RTX 40 and 50 cards, and on RTX 30 in Veyra's experimental mode;<br>
 DLSS multi-frame generation (3X–6X, the "DLSS FG 4X" preset) needs an RTX 50 card.
 </p>
 
@@ -60,8 +60,9 @@ DLSS multi-frame generation (3X–6X, the "DLSS FG 4X" preset) needs an RTX 50 c
 ### Veyra's enhancement chain on every episode
 VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engine (DirectX 12) and lays out its features in a player made for watching:
 - **Upscaling:**
-  - **RTX Video Super Resolution**: Standard, High bitrate and Streaming families, Low to Ultra tiers, Smart SR.
-  - **Others:** DLSS Super Resolution, NVIDIA NIS and AMD FSR.
+  - **RTX Video Super Resolution**: Standard, High bitrate and Streaming families, Low to Ultra tiers, Smart SR, and a strength setting.
+  - **1:1 Deblur** (Veyra 2.2.3): RTX Video SR at the video's own size, to clear up a soft picture without enlarging it.
+  - **Others:** DLSS Super Resolution, NVIDIA NIS (with its sharpening setting) and AMD FSR.
   - **Double SR:** upscale, shrink, upscale again.
   - **Output size:** 2K up to 8K.
 - **Picture:**
@@ -71,11 +72,14 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
   - anti-aliasing (FXAA, SMAA with optional temporal, MLAA, DLAA)
   - **RTX Video HDR** (SDR to HDR on a Windows HDR screen)
 - **Frame generation:**
-  - **Methods:** NVIDIA VFG (2X–8X, quality tiers), DLSS Frame Generation with optical flow (2X–6X), Intel XeSS FG and AMD FSR FG.
+  - **Methods:** NVIDIA VFG (2X–8X, quality tiers, motion detail), DLSS Frame Generation with optical flow (2X–6X), Intel XeSS FG and AMD FSR FG.
   - **Timing tools:** adaptive multiplier, frame-pacing repair, duplicate-frame removal, motion refinement, subtitle hold.
+  - **Generated-frame fixes** (Veyra 2.2.3): screen-edge repair and anti-flicker.
 - **Presets** for one-click looks (keys 1–5), and a **live view** of the processing chain, the source and screen, and frame rate and pacing.
 - **Closing the Enhance panel:** its ✕ button, a click on the picture, or `Esc`. All three work in fullscreen.
 - **G-SYNC / variable refresh switch**, including NVIDIA's "G-SYNC in a window" driver-profile step (with backup and restore).
+- **While a video plays**, the screen and the PC stay awake and Windows doesn't slow VRV down when its window is in the background, as in Veyra. Paused or stopped, Windows decides again.
+- **GPU priority** (Settings → Playback): High by default, as before. Automatic is Veyra's: High in a window, Realtime in fullscreen once the video is shown directly. Realtime drops back to High while the GPU is fully loaded or OBS is running, so the desktop and other programs keep running.
 
 ### Player features modelled on mpv
 - **Chapters** are marked on the seek bar. **Skip opening / ending** (`S`) works from chapters, by name or by length and position.
@@ -163,14 +167,14 @@ NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in
 | RTX Video Super Resolution (all families), Smart SR | ✅ | ✅ | ✅ | ✅ |
 | RTX Video HDR | ✅ | ✅ | ✅ | ✅ |
 | DLSS Super Resolution, DLAA | ✅ | ✅ | ✅ | ✅ |
-| **NVIDIA VFG** frame generation (2X–8X) | — | — | ✅ | ✅ |
+| **NVIDIA VFG** frame generation (2X–8X) | — | Experimental | ✅ | ✅ |
 | **DLSS Frame Generation** | — | — | 2X | **2X–6X** |
 | VRV's own effects (NIS, FSR, denoise, debanding, FXAA/SMAA/MLAA, levelling, subtitles…) | ✅ | ✅ | ✅ | ✅ |
 
 Sources:
 - RTX Video SDK: "GeForce RTX 20 series or newer" ([NVIDIA](https://developer.nvidia.com/rtx-video-sdk/getting-started)).
 - NVIDIA Video Effects: GPUs with Tensor Cores, Turing and later (NVIDIA's `nvidia-vfx` package).
-- NVIDIA VFG: Veyra only enables it on Ada and Blackwell (RTX 40/50) GPUs.
+- NVIDIA VFG: Veyra runs it as NVIDIA ships it on Ada and Blackwell (RTX 40/50) GPUs. On RTX 30 it runs it in an experimental mode of its own: in VRV's memory only (the file on disk is not changed), NVIDIA's VFG library is told the card is an RTX 40 and is given copies of its GPU programs relabelled for RTX 30. This works only with the exact VFG file VRV's NVIDIA setup installs, and Veyra suggests trying 2X at High or Medium first. RTX 20 cards can't run it.
 - DLSS multi-frame generation (3X and up): RTX 50 only (NVIDIA). On other cards Veyra caps the multiplier at what the driver reports, and VRV tells you so.
 
 On cards other than the RTX 5070 these are NVIDIA's and Veyra's requirements, not something tested here (see [below](#what-has-been-tested)).
@@ -180,8 +184,8 @@ On cards other than the RTX 5070 these are NVIDIA's and Veyra's requirements, no
 | Key | Preset | What it does | Card |
 |:---:|---|---|---|
 | 1 | **Off** | The original picture | Any |
-| 2 | **Veyra parity** | RTX Video SR (High bitrate, Ultra) to 4K, down to 1440p and NIS back to 4K, denoise, RTX Video HDR, **NVIDIA VFG 4X** | RTX 40 / 50 |
-| 3 | **Anime 144** | RTX Video SR (High bitrate, Ultra) to 4K, **NVIDIA VFG 6X** (24 fps → 144 fps) | RTX 40 / 50 |
+| 2 | **Veyra parity** | RTX Video SR (High bitrate, Ultra) to 4K, down to 1440p and NIS back to 4K, denoise, RTX Video HDR, **NVIDIA VFG 4X** | RTX 40 / 50 (RTX 30: experimental) |
+| 3 | **Anime 144** | RTX Video SR (High bitrate, Ultra) to 4K, **NVIDIA VFG 6X** (24 fps → 144 fps) | RTX 40 / 50 (RTX 30: experimental) |
 | 4 | **Crisp** | RTX Video SR (High bitrate, Ultra) to 4K, light denoise, no frame generation | Any RTX |
 | 5 | **DLSS FG 4X** | RTX Video SR (Standard, needs the RTX Video SDK), **DLSS Frame Generation 4X** with optical flow | **RTX 50 only** |
 
@@ -243,6 +247,8 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | **Search plugins** | ✅ Both kinds | Site descriptions: tests read a JSON answer and a results page (paging, categories, links made whole, magnets made from info hashes), and a mistake in a description is reported with its line. Two of the test PC's own descriptions (one site that answers in JSON, one with a results page) each ran a real search over the ProtonVPN adapter: 50 and 150 results. A plugin fixed while VRV was open was listed again by itself. A result's page link that isn't a web address (a file, a program, a network share) is dropped. Scripts: no file, program or module access; runaway scripts stopped |
 | **Updates** | ✅ Works | A test copy that called itself 2026.11.29.4 found 2026.11.30 on GitHub, downloaded its installer (SHA-256 matched GitHub's), started a stand-in installer silently and closed itself; the installer waited for it to close, then ran its start step. The installer's wait and start hooks were also tested on their own |
 | **AI noise reduction (DLSS NR)** | ✅ Works on RTX 50 | NVIDIA's signed 310.8.0.0 copied from a Veyra install through VRV's checks; the engine loaded it from `nr-original` and created DLSS NR (NGX feature 18). At 1080p it took about 8–17 ms a frame (p95) on the RTX 5070. With RTX Video SR to 4K and VFG 4X the total was 43.6 ms against 41.7 ms for 24 fps, measured while another video played on the same GPU: use it with SR, or with frame generation below 4X |
+| **Veyra 2.2.3 additions** | ✅ On a 1080p episode | With **1:1 Deblur** (Medium), **VFG 2X** with **720p motion detail**, **screen-edge repair** and **anti-flicker** all on, the engine log showed each one running: Deblur on NVIDIA's VSR 1.8.3 at 1920×1080 in and out, VFG working out motion at 720p, the edge repair on every generated frame (about 0.05 ms each). 48 fps out, no warnings |
+| **GPU priority, keep-awake** | ✅ High (the default) | High was in effect while a video played (engine log `requested=4 … actual=4`). With Realtime chosen while OBS ran, VRV asked for High and Settings said why. VRV's own log showed the screen and PC kept awake while the video played and let go on pause |
 | **Discover** | ✅ Works | Live from AniList: the five rows in one request (20 shows each), search, and a show's page with its 28 episode titles and thumbnails |
 | **Find: search, rank, play** | ✅ On the test PC | A real search with a user's plugin over the ProtonVPN adapter: 48 results for one episode. A sequel's releases with more seeders came first, so the ranking now reads seasons (a test is built from that search). Play on a three-episode batch from a local seeder downloaded only episode 2 and streamed it |
 | **Rename to AniList names** | ✅ On a copy of a library's names | A copy of the test PC's library as empty files with the real folder and file names (21 shows, 1,084 files). The 15 shows without a warning: 561 renames, each checked on disk, and a second look offered nothing more for them. The 6 with a wrong or missing match came unticked and were left alone. Watch progress, show settings and matches followed the files. **Undo** put all 561 names back: the folder tree was identical to before. Also checked: **Rename…** on one show; an episode a torrent (from a seeder on this PC) had saved into a show's folder kept its name, as did the folders it is in; and the state VRV is left in when it's closed during a rename, set up by hand (at the next start its records moved to the new names) |
@@ -257,6 +263,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 - Installing "for all users" (into Program Files). The in-app NVIDIA setup needs to write next to the app, so it asks you to reinstall per user.
 - Torrents with real peers through Proton VPN (a plugin search through it works), and Proton's real port forwarding.
 - **Rename to AniList names** on real video files: it has run on a copy of a library's folder and file names (empty files), not on a library itself.
+- **From Veyra 2.2.3:** the RTX Video SR strength and NIS sharpening sliders and the High model's motion detail on a video (their settings are checked by tests against the engine), and the **Automatic** and **Realtime** GPU priority choices while a video plays (OBS was running, so VRV kept them at High, as it should).
 
 Found a problem? Please open an issue with your GPU, what you did, and `%APPDATA%\VRV-REBORN\logs\engine.log`.
 
@@ -297,9 +304,9 @@ Everything native lives in `C:\anime-build` (outside OneDrive and paths with spa
 git clone https://github.com/K0NL/VRV-REBORN-MP
 cd VRV-REBORN-MP
 
-# 2. Veyra at the pinned commit, with VRV's patch (see veyra-patch/README.md)
+# 2. Veyra 2.2.3, with VRV's patch (see veyra-patch/README.md)
 git clone https://github.com/Likely7/Veyra-NRVideo C:\anime-build\veyra
-git -C C:\anime-build\veyra checkout 52481824
+git -C C:\anime-build\veyra checkout v2.2.3
 git -C C:\anime-build\veyra apply veyra-patch\vrv-veyra.patch
 
 # 3. The SDK headers Veyra's CMake expects (pinned commits; Veyra's own CI script)
@@ -346,7 +353,7 @@ crates/
   xtask/      Build tasks in Rust: deps, engine, runtimes, icon, package, testplayer
   testplayer/ Minimal player window for engine tests
 engine/capi/  The C bridge (veyra_capi.dll) compiled into Veyra's CMake build
-veyra-patch/  VRV's changes to Veyra (GPL-3.0), against commit 52481824
+veyra-patch/  VRV's changes to Veyra (GPL-3.0), against Veyra 2.2.3 (a5934c85)
 third_party/  rqbit crates with VRV's Windows network-interface patch (Apache-2.0)
 packaging/    Inno Setup script
 ui/brand/     Icon and logo

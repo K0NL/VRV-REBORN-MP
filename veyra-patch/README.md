@@ -3,14 +3,14 @@
 VRV (REBORN MP) builds [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engine from source. Veyra is GPL-3.0, so every change VRV makes to it is published here as a patch against the exact upstream commit the build uses.
 
 - **Upstream:** https://github.com/Likely7/Veyra-NRVideo
-- **Commit:** `52481824` ("Add verified fallback routes for live translation models")
-- **Patch:** [`vrv-veyra.patch`](vrv-veyra.patch) (13 files)
+- **Version:** 2.2.3, tag `v2.2.3` = commit `a5934c85` ("Keep AI deblur native-size and recover transient capture stalls")
+- **Patch:** [`vrv-veyra.patch`](vrv-veyra.patch) (13 files; the same changes VRV made to `52481824` before, moved onto 2.2.3)
 
 ## Apply it
 
 ```powershell
 git clone https://github.com/Likely7/Veyra-NRVideo C:\anime-build\veyra
-git -C C:\anime-build\veyra checkout 52481824
+git -C C:\anime-build\veyra checkout v2.2.3
 git -C C:\anime-build\veyra apply <path to this repo>\veyra-patch\vrv-veyra.patch
 ```
 

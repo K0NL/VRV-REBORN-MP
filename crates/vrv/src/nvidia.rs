@@ -396,8 +396,13 @@ pub fn gpu_text(gpu: Option<&(String, bool)>) -> (String, String) {
     let note = match (nvidia, rtx_series(name)) {
         (true, Some(50)) => "RTX 50 series: everything in VRV works here, including DLSS Frame Generation up to 6X and NVIDIA VFG up to 8X.".to_string(),
         (true, Some(40)) => "RTX 40 series: DLSS Frame Generation runs at 2X; 3X–6X (like the DLSS FG 4X preset) need an RTX 50 card. NVIDIA VFG, RTX Video upscaling and HDR, DLSS and DLAA work.".to_string(),
+        // Veyra runs VFG on SM86 (every RTX 30) through VfgAmpereCompat, which
+        // accepts only the nvVFXVideoFrameGeneration.dll nvsetup pins; RTX 20
+        // (SM75) is refused (VfgBackend: "requires SM86 (experimental), Ada or
+        // Blackwell"). Its hint for RTX 30 suggests 2X at High or Medium first.
+        (true, Some(30)) => "RTX 30 series: RTX Video upscaling and HDR, DLSS upscaling and DLAA work. NVIDIA VFG runs in Veyra’s experimental RTX 30 mode, 2X–8X (Veyra suggests 2X at High or Medium first). DLSS Frame Generation doesn’t run on RTX 30 cards.".to_string(),
         (true, Some(s)) => format!(
-            "RTX {s} series: RTX Video upscaling and HDR, DLSS upscaling and DLAA work. NVIDIA frame generation (DLSS FG and VFG) needs an RTX 40 or 50 card."
+            "RTX {s} series: RTX Video upscaling and HDR, DLSS upscaling and DLAA work. NVIDIA’s frame generation (VFG and DLSS FG) doesn’t run on RTX {s} cards."
         ),
         (true, None) => "This NVIDIA card has no RTX features, so NVIDIA’s effects stay off. Playback and VRV’s own effects should still work (untested).".to_string(),
         (false, _) => "Not an NVIDIA card: VRV is built and tested for NVIDIA GeForce RTX, so NVIDIA’s effects stay off here.".to_string(),
@@ -407,7 +412,18 @@ pub fn gpu_text(gpu: Option<&(String, bool)>) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::rtx_series;
+    use super::{gpu_text, rtx_series};
+
+    #[test]
+    fn rtx_30_and_20_notes() {
+        let note = |name: &str| gpu_text(Some(&(name.to_string(), true))).1;
+        let n30 = note("NVIDIA GeForce RTX 3080 Ti");
+        assert!(n30.contains("NVIDIA VFG runs in Veyra’s experimental RTX 30 mode"), "{n30}");
+        assert!(!n30.contains("RTX 40 or 50"), "{n30}");
+        assert_eq!(note("NVIDIA RTX A4000"), n30, "RTX A-series cards are Ampere too");
+        let n20 = note("NVIDIA GeForce RTX 2060 SUPER");
+        assert!(n20.contains("(VFG and DLSS FG) doesn’t run on RTX 20 cards"), "{n20}");
+    }
 
     #[test]
     fn series_from_names() {

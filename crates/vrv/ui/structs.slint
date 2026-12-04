@@ -65,6 +65,14 @@ export struct Enh {
     aa-is-mlaa: bool, aa-threshold: float, aa-strength: float, aa-is-smaa: bool, aa-temporal: string,
     // debanding (with the denoise pass, at source size)
     deband: bool, deband-level: string,
+    // Veyra 2.2.3. 1:1 Deblur picked (and whether its NVIDIA file is there);
+    // RTX Video SR strength and NIS sharpness sliders (shown when they act).
+    deblur: bool, deblur-ok: bool,
+    vsr-shown: bool, vsr-strength: float, nis-shown: bool, nis-sharpness: float,
+    // VFG motion-estimation size for the Medium model (tiers 1, 3, 5) and High (2);
+    // screen-edge repair and anti-flicker (any method but XeSS).
+    vfg-flow-shown: bool, vfg-flow: string, vfg-high-flow-shown: bool, vfg-high-flow: string,
+    fg-extras-ok: bool, edge-repair: bool, anti-flicker: bool,
 }
 
 // G-SYNC / variable refresh in the Motion tab. tone: 0 plain, 1 good, 2 faint, 3 warning.

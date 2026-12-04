@@ -69,7 +69,9 @@ const TABLE: &[(&str, &str)] = &[
     ("RTX Video HDR 未能启动：可在设置里关闭该效果，或更新 NVIDIA 驱动", "RTX Video HDR didn’t start: turn it off or update the NVIDIA driver"),
     ("RTX Video HDR 已关闭", "RTX Video HDR is off"),
     ("光流后端不可用：可在设置里改用 AMD FidelityFX 或关闭相关效果", "Optical flow isn’t available: pick AMD FidelityFX or turn the effect off"),
-    ("NVIDIA VFG 未能启用（需要 Ada / Blackwell 显卡、VFG 运行组件和支持的输出格式），已关闭补帧；原因见日志", "NVIDIA VFG didn’t start (needs an RTX 40/50 GPU, the VFG runtime and a supported output format); frame generation is off (see the engine log)"),
+    // Veyra's text predates its experimental RTX 30 (SM86) VFG mode, which its
+    // VfgBackend runs since 2026-11-02; the English names it.
+    ("NVIDIA VFG 未能启用（需要 Ada / Blackwell 显卡、VFG 运行组件和支持的输出格式），已关闭补帧；原因见日志", "NVIDIA VFG didn’t start (needs an RTX 40/50 GPU, or an RTX 30 in Veyra’s experimental mode, the VFG runtime and a supported output format); frame generation is off (see the engine log)"),
     ("当前显卡和驱动的 VFG 中档发生显存访问错误，已改用低档。", "VFG Medium hit a video memory error on this GPU and driver; switched to Low."),
     ("XeSS 初始化失败；当前为普通呈现", "XeSS failed to start; presenting normally"),
     ("XeSS 呈现失败，已关闭补帧并恢复播放；错误码见日志", "XeSS present failed; frame generation is off (see the engine log)"),

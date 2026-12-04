@@ -1,21 +1,21 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index d032aa5b..5afbedd1 100644
+index 495e00a5..40566364 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2247,3 +2247,8 @@ if(TARGET veyra_qml_ui)
-   target_link_options(veyra_portable_launcher PRIVATE "/MANIFESTUAC:NO" "/MANIFESTINPUT:veyra-qml.manifest")
-   target_link_options(veyra_update_worker PRIVATE "/MANIFESTUAC:NO" "/MANIFESTINPUT:veyra-qml.manifest")
- endif()
+@@ -2356,3 +2356,8 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
+     target_link_options(${engine_test} PRIVATE /STACK:8388608)
+   endif()
+ endforeach()
 +
 +# VRV (REBORN) capi hook
 +if(VRV_CAPI_DIR AND TARGET veyra_engine)
 +  add_subdirectory("${VRV_CAPI_DIR}" vrv_capi)
 +endif()
 diff --git a/include/veyra/engine/EngineController.h b/include/veyra/engine/EngineController.h
-index a0741a83..9be1d79a 100644
+index 377e608d..faa4c660 100644
 --- a/include/veyra/engine/EngineController.h
 +++ b/include/veyra/engine/EngineController.h
-@@ -209,6 +209,7 @@ struct PlayerSnapshot {
+@@ -220,6 +220,7 @@ struct PlayerSnapshot {
      // now, 3 possible, 4 active. presentationVrrSync: the 可变刷新 switch made
      // Automatic present like Vsync for it.
      unsigned displayVrr=0;
@@ -68,7 +68,7 @@ index 513d456c..53cf16f1 100644
  // ADL2_Display_FreeSyncState_Get (current use-case bits, 0 = off in Adrenalin).
  // ADL reports whether FreeSync is on, not whether a flip is in VRR mode, so the
 diff --git a/include/veyra/media/NetworkInput.h b/include/veyra/media/NetworkInput.h
-index 85869512..dbbb0460 100644
+index f83f453a..9df7ec6b 100644
 --- a/include/veyra/media/NetworkInput.h
 +++ b/include/veyra/media/NetworkInput.h
 @@ -26,6 +26,17 @@ inline bool httpMediaInput(std::wstring_view path) {
@@ -221,7 +221,7 @@ index 59e4cd2e..0747380e 100644
      // Default-endpoint change notification: flags the renderer as invalidated
      // so the existing recovery path rebuilds the endpoint promptly instead of
 diff --git a/shaders/VideoDenoise.hlsl b/shaders/VideoDenoise.hlsl
-index 2c78e65d..d99b1e73 100644
+index a1fac321..aed9eabf 100644
 --- a/shaders/VideoDenoise.hlsl
 +++ b/shaders/VideoDenoise.hlsl
 @@ -8,6 +8,10 @@ cbuffer Params : register(b0) {
@@ -234,7 +234,7 @@ index 2c78e65d..d99b1e73 100644
 +    float debandGrain;
  };
  
- static const uint Block = 8;
+ static const uint Block = 16;
 @@ -20,6 +24,46 @@ static const float Spatial[5] = {0.13533528, 0.60653066, 1.0, 0.60653066, 0.1353
  // across the group and preserve the centre's alpha and signed scRGB channels.
  groupshared float4 pixels[Tile][Tile];
@@ -279,7 +279,7 @@ index 2c78e65d..d99b1e73 100644
 +    return ToLinear(max(p, 0.0), hdr);
 +}
 +
- [numthreads(8, 8, 1)]
+ [numthreads(16, 16, 1)]
  void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint thread : SV_GroupIndex)
  {
 @@ -36,8 +80,9 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint thread
@@ -302,23 +302,23 @@ index 2c78e65d..d99b1e73 100644
 +    Output[at] = float4(debanding ? Deband(at, denoised, hdr) : denoised, source.a);
  }
 diff --git a/src/engine/EngineController.cpp b/src/engine/EngineController.cpp
-index 9c11b454..070a31d1 100644
+index e2bd5ece..d91ee5e3 100644
 --- a/src/engine/EngineController.cpp
 +++ b/src/engine/EngineController.cpp
-@@ -4544,7 +4544,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
+@@ -5838,7 +5838,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                      snapshot_.hdrAboveCeilingPercent=coverage.aboveCeilingPercent();
                      snapshot_.hdrInRollOffPercent=coverage.inRollOffPercent();
                      snapshot_.hdrInLiftPercent=coverage.inLiftPercent();
--                    snapshot_.displayVrr=gfx::vrrLevel(presenter->displayVrr());snapshot_.presentationVrrSync=presenter->vrrSync();
-+                    snapshot_.displayVrr=gfx::vrrLevel(presenter->displayVrr());snapshot_.displayVrrFlags=gfx::vrrFlags(presenter->displayVrr());snapshot_.presentationVrrSync=presenter->vrrSync();
-                     snapshot_.displayVrrMinimumHz=presenter->displayVrr().minimumHz;
+-                    snapshot_.displayVrr=gfx::vrrLevel(vrrInfo);snapshot_.presentationVrrSync=presenter->vrrSync();
++                    snapshot_.displayVrr=gfx::vrrLevel(vrrInfo);snapshot_.displayVrrFlags=gfx::vrrFlags(vrrInfo);snapshot_.presentationVrrSync=presenter->vrrSync();
+                     snapshot_.displayVrrMinimumHz=vrrInfo.minimumHz;
                      snapshot_.displayCompositionMode=presenter->displayCompositionMode();
                      snapshot_.tearingHint=presenter->tearingHint();
 diff --git a/src/engine/Subtitles.cpp b/src/engine/Subtitles.cpp
-index 41d0fe6f..440fb41a 100644
+index 06b4206a..fdf43581 100644
 --- a/src/engine/Subtitles.cpp
 +++ b/src/engine/Subtitles.cpp
-@@ -506,8 +506,11 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
+@@ -565,8 +565,11 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
      if(stop.stop_requested())return tracks;
      const auto started=std::chrono::steady_clock::now();
      const bool http=media::httpMediaInput(path);
@@ -331,7 +331,7 @@ index 41d0fe6f..440fb41a 100644
      ScanAvio serverFile;   // outlives the demuxer below (members are released in reverse order)
      if(serverGate){
          // Deferred: the server is not touched until playback has its buffer.
-@@ -525,7 +528,7 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
+@@ -584,7 +587,7 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
      if(!input)return tracks;
      using ScanClock=std::chrono::steady_clock;
      struct ScanInterrupt { std::stop_token stop; ScanClock::time_point deadline; };
@@ -340,7 +340,7 @@ index 41d0fe6f..440fb41a 100644
      input->interrupt_callback={[](void* opaque){
          const auto& control=*static_cast<const ScanInterrupt*>(opaque);
          return control.stop.stop_requested()||ScanClock::now()>=control.deadline?1:0;
-@@ -535,9 +538,9 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
+@@ -594,9 +597,9 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
      const auto utf8Path=utf8(path);
      AVDictionary* options=nullptr;
      if(http){
@@ -353,10 +353,10 @@ index 41d0fe6f..440fb41a 100644
      const int openResult=avformat_open_input(&input,utf8Path.c_str(),format,&options);
      av_dict_free(&options);
 diff --git a/src/media/DemuxSession.cpp b/src/media/DemuxSession.cpp
-index 32a2c8d5..6c521047 100644
+index c39da45a..433da113 100644
 --- a/src/media/DemuxSession.cpp
 +++ b/src/media/DemuxSession.cpp
-@@ -468,7 +468,9 @@ std::shared_ptr<DemuxSession> DemuxSession::open(const OpenParams& params, std::
+@@ -469,7 +469,9 @@ std::shared_ptr<DemuxSession> DemuxSession::open(const OpenParams& params, std::
      s.network_ = networkMediaInput(params.path);
      s.irq_ = std::make_unique<Interrupt>();
      s.irq_->owner = params.cancelled;
@@ -368,25 +368,25 @@ index 32a2c8d5..6c521047 100644
      if (!s.openContext(&failure, true)) {
          if (error) *error = failure;
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index 01cbc8d6..00a0547d 100644
+index b68855b9..eed831c2 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
-@@ -759,7 +759,9 @@ bool EnhanceGraph::dispatchSlotPasses(ID3D12GraphicsCommandList* list,const std:
-             tracker_.transition(list,videoDenoiseInput_,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-             tracker_.transition(list,pass.output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+@@ -780,7 +780,9 @@ bool EnhanceGraph::dispatchSlotPasses(ID3D12GraphicsCommandList* list,const std:
+             tracker_.queueTransition(list,pass.output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+             tracker_.flushBarriers(list);
              const float constants[8]={uintBits(pass.width),uintBits(pass.height),desc_.videoDenoise.luma,
 -                desc_.videoDenoise.chroma,desc_.hdrWorking()?1.0f:0.0f};
 +                desc_.videoDenoise.chroma,desc_.hdrWorking()?1.0f:0.0f,
 +                // VRV debanding (the shader's last three constants; threshold 0 = off).
 +                desc_.videoDenoise.debandThreshold,desc_.videoDenoise.debandRange,desc_.videoDenoise.debandGrain};
              videoDenoisePass_.bind(list,constants,gpuHandleOf(videoDenoisePass_,0).ptr,gpuHandleOf(videoDenoisePass_,1).ptr);
-             list->Dispatch((pass.width+7)/8,(pass.height+7)/8,1);
+             list->Dispatch((pass.width+15)/16,(pass.height+15)/16,1);
              tracker_.uavBarrier(list,pass.output);
 diff --git a/src/sink/WasapiAudioSink.cpp b/src/sink/WasapiAudioSink.cpp
-index 824b79cb..18ba1ee3 100644
+index b9badc50..80e96b88 100644
 --- a/src/sink/WasapiAudioSink.cpp
 +++ b/src/sink/WasapiAudioSink.cpp
-@@ -811,6 +811,7 @@ std::mutex gEndpointMutex;
+@@ -812,6 +812,7 @@ std::mutex gEndpointMutex;
  std::wstring gPreferredEndpoint;
  std::wstring gBitstreamEndpoint;
  bool gForceStereo = false;
@@ -394,7 +394,7 @@ index 824b79cb..18ba1ee3 100644
  ActiveRenderEndpoint gActiveEndpoint;
  std::atomic<uint64_t> gEndpointGeneration{1};
  std::wstring endpointName(IMMDevice* device){
-@@ -874,6 +875,11 @@ void setForceStereoDownmix(bool enabled){
+@@ -875,6 +876,11 @@ void setForceStereoDownmix(bool enabled){
      log::info("audio-endpoint",std::format("force stereo downmix={}",enabled));
  }
  bool forceStereoDownmix(){std::lock_guard lock(gEndpointMutex);return gForceStereo;}
@@ -406,7 +406,7 @@ index 824b79cb..18ba1ee3 100644
  ActiveRenderEndpoint activeRenderEndpoint(){std::lock_guard lock(gEndpointMutex);return gActiveEndpoint;}
  uint64_t renderEndpointGeneration(){return gEndpointGeneration.load();}
  void setBitstreamRenderEndpoint(const std::wstring& id){
-@@ -1147,6 +1153,10 @@ bool AudioRenderer::pumpOnce(AudioPcmSource& pipeline, double* firstWrittenPtsMs
+@@ -1148,6 +1154,10 @@ bool AudioRenderer::pumpOnce(AudioPcmSource& pipeline, double* firstWrittenPtsMs
          for(unsigned c=0;c<inputFormat_.channels;++c)lastRaw_[c]=chunk_[(got-1)*inputFormat_.channels+c];
          const float target=clampAudioGain(gain_.load());
          const bool boosted=std::max(target,smoothedGain_)>1.0f;
@@ -417,7 +417,7 @@ index 824b79cb..18ba1ee3 100644
          applyPcmGain(chunk_.data(),got,inputFormat_.channels,target,smoothedGain_);
          if(fadeInRemaining_)fadePcmHead(chunk_.data(),got,inputFormat_.channels,fadeInRemaining_);
          if(target!=loggedGain_&&std::abs(smoothedGain_-target)<.00001f){loggedGain_=target;log::info("audio-gain",std::format("target={} reached={} framesWritten={} clockPreserved=true applicationPCM=true",target,smoothedGain_,framesWritten_.load()));}
-@@ -1235,6 +1245,7 @@ AudioFadeResult AudioRenderer::fadeAndReset(AudioPcmSource& source,const std::at
+@@ -1236,6 +1246,7 @@ AudioFadeResult AudioRenderer::fadeAndReset(AudioPcmSource& source,const std::at
              if(!checked(render_->GetBuffer(frames,&dest),"Fade GetBuffer")){result=AudioFadeResult::Failed;break;}
              double pts=-1;const size_t got=source.pull(tail.data(),frames,&pts);
              for(unsigned c=0;c<inputFormat_.channels;++c){const float last=got?tail[(got-1)*inputFormat_.channels+c]:(padding?lastRaw_[c]:0);for(size_t i=got;i<frames;++i)tail[i*inputFormat_.channels+c]=last;}

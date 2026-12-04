@@ -92,6 +92,83 @@ fn opts<V: ToString>(items: impl IntoIterator<Item = (V, &'static str)>) -> Mode
     model(items.into_iter().map(|(v, l)| Opt { value: ss(v.to_string()), label: ss(l) }).collect())
 }
 
+// ---- Settings > Playback > GPU priority -------------------------------------
+
+/// The Select's rows, in order (pages.slint).
+const GPU_PREFS: [library::GpuPref; 4] = [library::GpuPref::Auto, library::GpuPref::Normal, library::GpuPref::High, library::GpuPref::Realtime];
+
+fn gpu_index_of(p: library::GpuPref) -> i32 {
+    GPU_PREFS.iter().position(|&q| q == p).unwrap_or(2) as i32
+}
+
+fn gpu_pref_of(index: i32) -> library::GpuPref {
+    usize::try_from(index).ok().and_then(|i| GPU_PREFS.get(i).copied()).unwrap_or_default()
+}
+
+/// The class to ask the engine for, and whether it is Veyra's automatic
+/// request: High in a window; in fullscreen Realtime, which the engine holds
+/// at High until it sees the video shown without desktop composition. While
+/// OBS runs, High at most (Veyra's OBS rule, src/obs.rs).
+fn gpu_request(p: library::GpuPref, fullscreen: bool, obs: bool) -> (player::GpuPriority, bool) {
+    use library::GpuPref;
+    use player::GpuPriority as G;
+    let (class, automatic) = match p {
+        GpuPref::Auto => (if fullscreen { G::Realtime } else { G::High }, true),
+        GpuPref::Normal => (G::Normal, false),
+        GpuPref::High => (G::High, false),
+        GpuPref::Realtime => (G::Realtime, false),
+    };
+    (if obs && class == G::Realtime { G::High } else { class }, automatic)
+}
+
+/// The choices that can mean Realtime (the OBS check and the sampler matter).
+fn gpu_may_be_realtime(p: library::GpuPref) -> bool {
+    matches!(p, library::GpuPref::Auto | library::GpuPref::Realtime)
+}
+
+fn gpu_help(p: library::GpuPref) -> &'static str {
+    match p {
+        library::GpuPref::Auto => {
+            "High in a window. In fullscreen, Realtime once the video is shown directly. High while the GPU is fully loaded or OBS is running, so other programs keep running."
+        }
+        library::GpuPref::Normal => "The same as other programs.",
+        library::GpuPref::High => "Ahead of other programs without starving them. VRV’s default.",
+        library::GpuPref::Realtime => {
+            "Ahead of everything, in a window too. High while the GPU is fully loaded or OBS is running, so the desktop and other programs keep running."
+        }
+    }
+}
+
+fn gpu_class_name(p: Option<player::GpuPriority>) -> &'static str {
+    match p {
+        Some(player::GpuPriority::Normal) => "Normal",
+        Some(player::GpuPriority::High) => "High",
+        Some(player::GpuPriority::Realtime) => "Realtime",
+        None => "unknown",
+    }
+}
+
+/// What is in effect, and whether it is a warning. `obs_held`: Realtime
+/// would be asked for, but OBS is running.
+fn gpu_note(s: &player::GpuPriorityStatus, obs_held: bool) -> (String, bool) {
+    use player::GpuPriorityState as St;
+    let now = gpu_class_name(s.actual);
+    match s.state {
+        St::Pending => ("Takes effect when the next video starts.".into(), false),
+        St::Unavailable => ("Windows on this PC doesn’t offer GPU priorities.".into(), true),
+        St::Rejected => (format!("Windows refused it; running at {now}."), true),
+        St::Applied if obs_held => (format!("Now: {now}. OBS is running, and Realtime would slow its capture and encoding."), false),
+        St::Applied if s.overload_capped => {
+            (format!("Now: {now}. The GPU is fully loaded, so Realtime waits until it has been clear for 10 seconds."), false)
+        }
+        St::Applied if s.auto_held => {
+            (format!("Now: {now}. Realtime starts once fullscreen video has been shown directly (no desktop composition) for 2 seconds."), false)
+        }
+        St::Applied if s.capped => (format!("Now: {now}, the most a video filter in use allows."), false),
+        St::Applied => (format!("Now: {now}."), false),
+    }
+}
+
 /// 83 -> "1:23", 3700 -> "1:01:40".
 fn fmt_time(t: f64) -> String {
     let t = if t.is_finite() && t > 0.0 { t } else { 0.0 } as u64;
@@ -341,6 +418,19 @@ pub struct App {
     // audio outputs, refreshed when the Audio & subs tab is drawn
     audio_devices: Vec<player::AudioDevice>,
     audio_seen: Option<String>,
+    /// Screen and system kept awake, power throttling off, while playing.
+    power: crate::power::PlaybackPower,
+    /// GPU utilisation for the engine's overload guard (only while Realtime
+    /// may be in effect), and whether the engine has a value from it.
+    gpu_load: crate::gpu_load::GpuLoad,
+    gpu_load_reported: bool,
+    /// Last GPU priority state shown in Settings (its revision).
+    gpu_shown: Option<u64>,
+    /// Looks for OBS on a thread of its own while the GPU priority choice
+    /// can mean Realtime.
+    obs: crate::obs::Watch,
+    /// Whether OBS was running when the GPU priority was last asked for.
+    obs_running: bool,
     // chapters of the playing file (raw from the file, classified once its length is known)
     chapters_raw: Option<Vec<player::Chapter>>,
     chapters: Vec<crate::chapters::Chapter>,
@@ -546,6 +636,12 @@ pub fn run() {
             vrr_message: None,
             audio_devices: Vec::new(),
             audio_seen: None,
+            power: Default::default(),
+            gpu_load: Default::default(),
+            gpu_load_reported: false,
+            gpu_shown: None,
+            obs: Default::default(),
+            obs_running: false,
             chapters_raw: None,
             chapters: Vec::new(),
             chapter_now: None,
@@ -593,6 +689,9 @@ pub fn run() {
     // under a debugger, so the cause inside the engine is still open).
     // End the process here instead of tearing the engine down; Windows frees
     // its GPU memory. Veyra does the same when its own shutdown hangs.
+    // The engine log writes Info lines out every 250 ms: write out the last
+    // ones first, or they are lost.
+    let _ = player::flush_log();
     unsafe {
         let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
     }
@@ -608,12 +707,16 @@ fn on_a_monitor(p: &library::WindowPlacement) -> bool {
 }
 
 fn set_static_options(ui: &MainWindow) {
-    ui.set_sr_families(model(presets::FAMILIES.iter().map(|f| Opt { value: ss(f.id), label: ss(f.label) }).collect()));
+    let families = |n: usize| model(presets::FAMILIES[..n].iter().map(|f| Opt { value: ss(f.id), label: ss(f.label) }).collect());
+    ui.set_sr_families(families(presets::FAMILIES.len()));
+    ui.set_dual_families(families(presets::DEBLUR));
     ui.set_tier_opts(opts(presets::TIER_NAMES.iter().enumerate().map(|(i, n)| (i, *n))));
     ui.set_targets(model(presets::TARGETS.iter().map(|t| Opt { value: ss(t.1), label: ss(t.2) }).collect()));
     ui.set_prescales(opts(presets::PRESCALES));
     ui.set_fg_methods(model(presets::FG_METHODS.iter().map(|m| Opt { value: ss(format!("{:?}", m.0)), label: ss(m.1) }).collect()));
     ui.set_vfg_qualities(opts(presets::VFG_QUALITIES));
+    ui.set_vfg_flow_opts(opts(presets::VFG_FLOW));
+    ui.set_vfg_high_flow_opts(opts(presets::VFG_HIGH_FLOW));
     ui.set_flow_opts(opts(presets::FLOW));
     ui.set_content_opts(opts(presets::CONTENT));
     ui.set_hud_opts(opts(presets::HUD));
@@ -1017,6 +1120,7 @@ fn wire(ui: &MainWindow) {
             }
         })
     });
+    ui.on_gpu_priority_changed(|i| with_app(move |a| a.set_gpu_priority(i)));
     ui.on_auto_subs_changed(|on| {
         with_app(move |a| {
             a.store.playback.auto_subs = on;
@@ -1128,16 +1232,18 @@ impl App {
                         let p = self.store.subtitles.clone();
                         let _ = e.set_subtitle_view(p.scale, p.background, p.bottom_margin);
                         let _ = e.set_subtitle_language(&p.language);
-                        // G-SYNC switch and audio device (shared by every file).
+                        // G-SYNC switch, audio device and GPU priority (shared by every file).
                         let pb = self.store.playback.clone();
-                        let _ = e.set_presentation(&player::Presentation { variable_refresh: pb.variable_refresh, display_sync: 2 });
                         let _ = player::set_audio_output(&pb.audio_device);
                         let _ = player::set_stereo_downmix(pb.stereo_downmix);
                         let _ = player::set_audio_leveling(pb.audio_leveling);
                         self.engine = Some(e);
+                        self.push_presentation();
                     }
                     Err(e) => self.toast(&format!("Video engine failed to start: {e}")),
                 }
+                // Process-wide; Windows applies it once a GPU session exists.
+                self.apply_gpu_priority();
                 next(2);
             }
             2 => {
@@ -1905,6 +2011,7 @@ impl App {
             f(r.as_ref().map(|r| r.shaders_present), "Veyra shaders", r.as_ref().map(|r| r.shader_dir.as_str()).unwrap_or("")),
             f(r.as_ref().map(|r| r.rtx_video_sr), "RTX Video Super Resolution", "RTX Video SDK 1.1 · Standard tiers, Smart SR"),
             f(r.as_ref().map(|r| r.vfx_video_sr), "RTX Video SR · High bitrate / Streaming", "NVIDIA Video Effects SDK 1.3"),
+            f(r.as_ref().map(|r| r.rtx_video_sr_183), "RTX Video SR 1.8.3 · 1:1 Deblur, SR strength", "nvngx_vsr 1.8.3, with Video Effects"),
             f(r.as_ref().map(|r| r.rtx_video_hdr), "RTX Video HDR", "needs Windows HDR on for HDR output"),
             f(r.as_ref().map(|r| r.vfg), "NVIDIA VFG frame generation", "2X–8X, from nvidia-vfx 0.2.0.0"),
             f(r.as_ref().map(|r| r.dlss_fg), "DLSS Frame Generation", "2X–6X on RTX 50, uses optical flow"),
@@ -3517,8 +3624,22 @@ impl App {
             self.render_downloads();
             self.render_find();
         }
-        let (Some(e), Some(file)) = (&self.engine, self.file.clone()) else { return };
-        let Ok(s) = e.snapshot() else { return };
+        // One snapshot a tick. "Playing" is Veyra's rule: running, not
+        // failed, transport Playing (paused or ended lets the screen sleep).
+        let snap = match (&self.engine, &self.file) {
+            (Some(e), Some(_)) => e.snapshot().ok(),
+            _ => None,
+        };
+        let playing = snap.as_ref().is_some_and(|s| s.running && !s.failed && s.transport == player::Transport::Playing);
+        self.power.set_playing(playing);
+        self.feed_gpu_load(playing);
+        if self.torrent_ticks % 4 == 0 {
+            self.watch_obs();
+            if self.page == Page::Settings {
+                self.render_gpu_priority(false);
+            }
+        }
+        let (Some(e), Some(file), Some(s)) = (&self.engine, self.file.clone(), snap) else { return };
         // Resume once the file is open and its duration known.
         if !self.resumed && s.running && s.duration_s > 0.0 {
             self.resumed = true;
@@ -3584,6 +3705,85 @@ impl App {
         if let Some(v) = &self.video {
             v.set_cursor_hidden(false);
         }
+        // The engine restarts its scanout measurements, and Automatic GPU
+        // priority asks for Realtime in fullscreen, High in a window.
+        self.push_presentation();
+        if self.store.playback.gpu_priority == library::GpuPref::Auto {
+            self.apply_gpu_priority();
+        }
+    }
+
+    /// G-SYNC switch and fullscreen state to the engine (Veyra PresentationSettings).
+    fn push_presentation(&self) {
+        if let Some(e) = &self.engine {
+            let _ = e.set_presentation(&player::Presentation {
+                variable_refresh: self.store.playback.variable_refresh,
+                display_sync: 2,
+                fullscreen: self.fullscreen,
+            });
+        }
+    }
+
+    /// Settings > Playback > GPU priority.
+    fn set_gpu_priority(&mut self, index: i32) {
+        self.store.playback.gpu_priority = gpu_pref_of(index);
+        self.store.save();
+        self.apply_gpu_priority();
+    }
+
+    /// Asks the engine for the chosen GPU priority (Automatic follows fullscreen).
+    fn apply_gpu_priority(&mut self) {
+        let pref = self.store.playback.gpu_priority;
+        // OBS only matters while the choice can mean Realtime.
+        self.obs.want(gpu_may_be_realtime(pref));
+        self.obs_running = self.obs.running();
+        let (class, automatic) = gpu_request(pref, self.fullscreen, self.obs_running);
+        match player::request_gpu_priority(class, automatic) {
+            Ok(()) => tlog(&format!("gpu priority: asked for {class:?} automatic={automatic} (choice {pref:?}, obs={})", self.obs_running)),
+            Err(e) => tlog(&format!("gpu priority {class:?} automatic={automatic}: {e}")),
+        }
+        self.render_gpu_priority(true);
+    }
+
+    /// Every 2 s: OBS started or quit (the watch thread looks while the
+    /// choice can mean Realtime).
+    fn watch_obs(&mut self) {
+        if self.obs.running() != self.obs_running {
+            self.apply_gpu_priority();
+        }
+    }
+
+    /// Realtime may be in effect while playing: feed the engine's overload
+    /// guard the GPU's utilisation (it holds Realtime at High while the GPU
+    /// is full, so other programs and the desktop keep running).
+    fn feed_gpu_load(&mut self, playing: bool) {
+        let want = playing && gpu_request(self.store.playback.gpu_priority, self.fullscreen, self.obs_running).0 == player::GpuPriority::Realtime;
+        self.gpu_load.want(want);
+        let Some(e) = &self.engine else { return };
+        if want {
+            let _ = e.report_gpu_utilization(self.gpu_load.percent());
+            self.gpu_load_reported = true;
+        } else if self.gpu_load_reported {
+            let _ = e.report_gpu_utilization(None);
+            self.gpu_load_reported = false;
+        }
+    }
+
+    /// The choice and what is in effect, for Settings > Playback.
+    fn render_gpu_priority(&mut self, force: bool) {
+        let Some(ui) = self.ui() else { return };
+        let Ok(s) = player::gpu_priority() else { return };
+        if !force && self.gpu_shown == Some(s.revision) {
+            return;
+        }
+        self.gpu_shown = Some(s.revision);
+        let pref = self.store.playback.gpu_priority;
+        let obs_held = self.obs_running && gpu_request(pref, self.fullscreen, false).0 == player::GpuPriority::Realtime;
+        let (note, warn) = gpu_note(&s, obs_held);
+        ui.set_gpu_priority(gpu_index_of(pref));
+        ui.set_gpu_help(ss(gpu_help(pref)));
+        ui.set_gpu_note(ss(&note));
+        ui.set_gpu_warn(warn);
     }
 
     /// Fullscreen: show the controls for 2.5 s after the mouse moves.
@@ -3874,13 +4074,15 @@ impl App {
         let st = self.stats.as_ref();
         let running = st.is_some_and(|x| x.running);
         let sr_live = st.is_some_and(|x| x.sr_active);
+        // 1:1 Deblur runs alone (Veyra drops a second SR beside it).
+        let second = s.sr && s.dual_sr.is_some() && !presets::is_deblur(s.video_sr_quality);
         let nodes = [
             ("Input".to_string(), true, true),
             ("Video denoise".into(), s.denoise.is_some(), s.denoise.is_some() && running),
             ("Debanding".into(), s.deband > 0, s.deband > 0 && running),
             ("Anti-aliasing".into(), s.anti_alias.enabled, s.anti_alias.enabled && running),
             ("Super resolution".into(), s.sr, sr_live),
-            ("Second SR".into(), s.sr && s.dual_sr.is_some(), s.sr && s.dual_sr.is_some() && sr_live),
+            ("Second SR".into(), second, second && sr_live),
             // Veyra's order: SR -> NR -> frame generation.
             ("AI noise reduction".into(), s.nr, st.is_some_and(|x| x.nr_active)),
             ("RTX Video HDR".into(), s.video_hdr, st.is_some_and(|x| x.video_hdr_active)),
@@ -4038,6 +4240,10 @@ impl App {
         };
         let (fam, tier) = presets::family_of(s.video_sr_quality);
         let (dfam, _) = s.dual_sr.map(|d| presets::family_of(d.1)).unwrap_or((4, 0));
+        // 1:1 Deblur runs alone: Veyra ignores a double SR set up beside it.
+        let deblur = presets::is_deblur(s.video_sr_quality);
+        let second = s.dual_sr.filter(|_| !deblur).map(|d| d.1);
+        let vsr_183 = self.runtime.as_ref().is_some_and(|r| r.rtx_video_sr_183);
         let fg_on = s.multiplier > 1;
         let method = presets::fg_method(s.fg_backend);
         let max = presets::FG_METHODS[method].2;
@@ -4092,6 +4298,22 @@ impl App {
             aa_temporal: ss(s.anti_alias.temporal.to_string()),
             deband: s.deband > 0,
             deband_level: ss(if s.deband > 0 { s.deband.to_string() } else { "2".into() }),
+            deblur,
+            deblur_ok: vsr_183,
+            // Veyra's rules (SrStageEditor.qml): strength for RTX Video SR at a
+            // target size, first or second SR; NIS sharpness wherever NIS runs.
+            // Strength is NVIDIA's 1.8.3 model parameter, so only with that file.
+            vsr_shown: vsr_183 && !deblur && (presets::scales_with_rtx_vsr(s.video_sr_quality) || second.is_some_and(presets::scales_with_rtx_vsr)),
+            vsr_strength: s.vsr_strength as f32,
+            nis_shown: s.video_sr_quality == presets::NIS || second == Some(presets::NIS),
+            nis_sharpness: s.nis_sharpness as f32,
+            vfg_flow_shown: presets::vfg_medium_flow_applies(s.vfg_quality),
+            vfg_flow: ss(s.vfg_flow_resolution.to_string()),
+            vfg_high_flow_shown: presets::vfg_high_flow_applies(s.vfg_quality),
+            vfg_high_flow: ss(s.vfg_high_flow_resolution.to_string()),
+            fg_extras_ok: s.fg_backend != player::FgBackend::XeSS,
+            edge_repair: s.fg_border_guard,
+            anti_flicker: s.fg_anti_flicker,
         });
         ui.set_aa_quality_opts(opts(presets::aa_qualities(s.anti_alias.method).iter().enumerate().map(|(i, l)| (i, *l))));
         self.render_vrr(&ui);
@@ -4188,9 +4410,7 @@ impl App {
             "fVrr" => {
                 self.store.playback.variable_refresh = on;
                 self.store.save();
-                if let Some(e) = &self.engine {
-                    let _ = e.set_presentation(&player::Presentation { variable_refresh: on, display_sync: 2 });
-                }
+                self.push_presentation();
                 if let Some(ui) = self.ui() {
                     self.render_vrr(&ui);
                 }

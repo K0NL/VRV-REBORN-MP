@@ -107,6 +107,11 @@ export component MainWindow inherits Window {
     in property <bool> autoplay: true;
     in property <bool> auto-subs: true;
     in property <bool> watch-folders: true;
+    // Settings > Playback > GPU priority: 0 Automatic, 1 Normal, 2 High, 3 Realtime.
+    in property <int> gpu-priority: 2;
+    in property <string> gpu-help;
+    in property <string> gpu-note;
+    in property <bool> gpu-warn;
     out property <length> graph-w: player.graph-w;
     out property <length> graph-h: player.graph-h;
     out property <length> video-x: player.vx;
@@ -126,12 +131,15 @@ export component MainWindow inherits Window {
     in property <Enh> enh;
     in property <[ChainRow]> chain;
     in property <[Opt]> sr-families;
+    in property <[Opt]> dual-families;
     in property <[Opt]> tier-opts;
     in property <[Opt]> targets;
     in property <[Opt]> prescales;
     in property <[Opt]> fg-methods;
     in property <[Opt]> mult-opts;
     in property <[Opt]> vfg-qualities;
+    in property <[Opt]> vfg-flow-opts;
+    in property <[Opt]> vfg-high-flow-opts;
     in property <[Opt]> flow-opts;
     in property <[Opt]> content-opts;
     in property <[Opt]> hud-opts;
@@ -244,6 +252,7 @@ export component MainWindow inherits Window {
     callback nv-restart();
     callback autoplay-changed(bool);
     callback auto-subs-changed(bool);
+    callback gpu-priority-changed(int);
     callback watch-folders-changed(bool);
     callback rescan();
     callback update-check();
@@ -719,6 +728,13 @@ export component MainWindow inherits Window {
                         auto-subs-changed(on) => {
                             root.auto-subs-changed(on);
                         }
+                        gpu-priority: gpu-priority;
+                        gpu-help: gpu-help;
+                        gpu-note: gpu-note;
+                        gpu-warn: gpu-warn;
+                        gpu-priority-changed(i) => {
+                            root.gpu-priority-changed(i);
+                        }
                         watch-folders: watch-folders;
                         watch-folders-changed(on) => {
                             root.watch-folders-changed(on);
@@ -864,12 +880,15 @@ export component MainWindow inherits Window {
                 enh: enh;
                 chain: chain;
                 sr-families: sr-families;
+                dual-families: dual-families;
                 tier-opts: tier-opts;
                 targets: targets;
                 prescales: prescales;
                 fg-methods: fg-methods;
                 mult-opts: mult-opts;
                 vfg-qualities: vfg-qualities;
+                vfg-flow-opts: vfg-flow-opts;
+                vfg-high-flow-opts: vfg-high-flow-opts;
                 flow-opts: flow-opts;
                 content-opts: content-opts;
                 hud-opts: hud-opts;

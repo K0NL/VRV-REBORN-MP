@@ -26,7 +26,7 @@ extern "C" {
 #define VEYRA_API __declspec(dllimport)
 #endif
 
-#define VEYRA_CAPI_VERSION 7u
+#define VEYRA_CAPI_VERSION 8u
 
 typedef struct veyra_engine veyra_engine;
 
@@ -58,7 +58,9 @@ typedef struct veyra_settings {
     uint8_t  sr;                  /* 0/1 */
     uint32_t sr_target;           /* VEYRA_SR_* */
     uint32_t video_sr_quality;    /* Veyra videoSrQuality: 0 DLSS SR, 1-4 RTX Video SR tiers,
-                                     16-19/21/23 Video Effects SR (high bitrate / streaming), ... */
+                                     5 FSR, 12-15 RTX Video 1:1 Deblur tiers (v8: source size,
+                                     no enlargement), 16-19/21/23 Video Effects SR (high
+                                     bitrate / streaming), 24 NIS, ... */
     uint32_t dlss_sr_model;
     uint8_t  dual_sr;             /* "double super resolution" */
     uint32_t dual_sr_target;
@@ -96,6 +98,18 @@ typedef struct veyra_settings {
     /* Debanding (v6): 0 off, 1 low, 2 medium, 3 high. Runs in the video
      * denoise pass at source size; with denoise off the pass only debands. */
     uint32_t deband;
+    /* Veyra 2.2.3 controls (v8). The engine ignores each one where it does
+     * not apply (EnhancementSettings::active). */
+    uint32_t vsr_strength;        /* RTX Video SR model strength 0..100 (100 = full) */
+    uint32_t nis_sharpness;       /* NIS (video_sr_quality 24) sharpness 0..100 (Veyra 25) */
+    uint32_t vfg_flow_resolution; /* VFG Medium model (vfg_quality 1, 3, 5): flow short edge
+                                     540 (default), 720, 864 or 1080; higher = finer motion, heavier */
+    uint32_t vfg_high_flow_resolution; /* VFG High model (vfg_quality 2, 3, 4): 540 (default),
+                                     480, 448, 416 or 384; lower = lighter */
+    uint8_t  fg_border_guard;     /* repair motion entering/leaving the picture edge on
+                                     generated frames (all in-graph FG, VFG too); off by default */
+    uint8_t  fg_anti_flicker;     /* hold back brightness/sharpness pumping of moving detail on
+                                     generated frames; off by default */
 } veyra_settings;
 
 /* Live stats for the status bar. Always set struct_size. */
@@ -174,13 +188,23 @@ typedef struct veyra_runtime_info {
     uint8_t rtx_video_hdr;      /* nvngx_truehdr.dll in runtime_dir */
     uint8_t vfg;                /* VfgBackend::runtimeAvailable */
     uint8_t vfx_video_sr;       /* VfxSrBackend::runtimeAvailable (high bitrate / streaming SR) */
+    uint8_t rtx_video_sr_183;   /* v8: nvngx_vsr.dll in vfg_dir. Veyra 2.2.3 then runs every RTX
+                                   Video SR family natively (VSR 1.8.3); the 1:1 Deblur family
+                                   (video_sr_quality 12-15) needs it */
 } veyra_runtime_info;
 
 VEYRA_API uint32_t veyra_capi_version(void);
 /* Veyra's own log file, appended, written synchronously (an async writer
  * thread inside a DLL would hang process exit). Call once, before
- * veyra_create. path: UTF-8. */
+ * veyra_create. path: UTF-8. Size-bounded (v8): a file of 16 MiB or more at
+ * open, or one that reaches 64 MiB while running, is renamed to
+ * <name>.old<ext> (replacing the previous one) and a fresh file starts. */
 VEYRA_API int veyra_log_open(const char* path_utf8);
+/* v8: writes out what the log holds in memory. Info lines otherwise reach the
+ * file only when 250 ms have passed since the last write-out (warnings and
+ * errors at once), so call it before ending the process abruptly
+ * (TerminateProcess) or the last lines are lost. */
+VEYRA_API int veyra_log_flush(void);
 VEYRA_API int veyra_runtime_info_get(veyra_runtime_info* out);
 
 /* Settings helpers (pure CPU, no engine needed). */
@@ -256,9 +280,47 @@ typedef struct veyra_presentation {
     uint32_t struct_size;
     uint8_t  variable_refresh;    /* 0/1 */
     uint32_t display_sync;        /* 0 tearing, 1 vsync, 2 automatic (Veyra default) */
+    uint8_t  fullscreen;          /* v8: the video window is fullscreen. The engine restarts
+                                     its scanout/composition measurements on a change (the
+                                     automatic GPU priority below reads them) */
 } veyra_presentation;
 VEYRA_API int veyra_set_presentation(veyra_engine* e, const veyra_presentation* p);
 VEYRA_API int veyra_get_presentation(veyra_engine* e, veyra_presentation* out);
+
+/* ---- GPU scheduling priority (v8) ------------------------------------- */
+
+/* Process-wide (no engine needed): this process's Windows GPU scheduling
+ * class (D3DKMTSetProcessSchedulingPriorityClass), Veyra gfx::GpuPriority.
+ * Veyra's default is High. Applied as soon as a GPU session exists (Pending
+ * until then; every open applies the current request again).
+ * automatic = 1 marks an automatic choice (Veyra's "Auto": High in a window,
+ * Realtime in fullscreen): an automatic Realtime stays at High until the
+ * engine has seen the video presented without desktop composition (overlay or
+ * independent flip) for 2 s. Whenever Realtime is in effect, the engine's
+ * overload guard holds it at High while the GPU is overloaded (frames late,
+ * frame generation stepping down, GPU utilisation >= 92 % as reported with
+ * veyra_report_gpu_utilization, or a slow Present -> scanout), so other
+ * programs and the desktop keep running. */
+enum { VEYRA_GPU_NORMAL = 2, VEYRA_GPU_HIGH = 4, VEYRA_GPU_REALTIME = 5 };
+enum { VEYRA_GPU_PENDING = 0, VEYRA_GPU_APPLIED = 1, VEYRA_GPU_UNAVAILABLE = 2, VEYRA_GPU_REJECTED = 3 };
+typedef struct veyra_gpu_priority {
+    uint32_t struct_size;
+    uint32_t requested;           /* VEYRA_GPU_NORMAL/HIGH/REALTIME */
+    int32_t  actual;              /* class in effect (2/4/5), -1 unknown */
+    uint32_t state;               /* VEYRA_GPU_PENDING .. VEYRA_GPU_REJECTED */
+    uint32_t ntstatus;            /* the scheduler's last status, 0 = success */
+    uint64_t revision;            /* changes with every request or state change */
+    uint8_t  automatic;           /* the request is an automatic one */
+    uint8_t  capped;              /* in effect below the request (a cap, the overload guard) */
+    uint8_t  overload_capped;     /* the overload guard holds Realtime at High */
+    uint8_t  auto_held;           /* automatic Realtime held at High (composition not confirmed) */
+} veyra_gpu_priority;
+VEYRA_API int veyra_gpu_priority_request(uint32_t priority, int automatic);
+/* Retries a Pending request first (as Veyra's app does every 2 s). */
+VEYRA_API int veyra_gpu_priority_get(veyra_gpu_priority* out);
+/* The busiest GPU engine's utilisation in percent (< 0 = unknown), about
+ * once a second while playing: one of the overload guard's inputs. */
+VEYRA_API int veyra_report_gpu_utilization(veyra_engine* e, double percent);
 
 /* NVIDIA driver profile that allows G-SYNC for this exe in windowed and
  * full-screen mode (Veyra gfx::NvidiaVrrProfile). Touches only a profile tied
