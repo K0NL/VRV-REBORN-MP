@@ -213,6 +213,25 @@ component EpItem inherits Rectangle {
                         pct: ep.pct;
                     }
                 }
+                // MyAnimeList marks it filler or a recap.
+                if ep.tag != "": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 5px;
+                        background: #1c2742;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            T {
+                                text: ep.tag;
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                color: Theme.muted;
+                            }
+                        }
+                    }
+                }
                 T {
                     text: ep.state;
                     font-size: 11px;
@@ -1041,6 +1060,23 @@ export component Drawer inherits Rectangle {
                                 icon: Icons.plus;
                                 clicked => {
                                     root.add-sub();
+                                }
+                            }
+                        }
+                        // Picks are kept per show (app.rs remember_track).
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Help {
+                                horizontal-stretch: 1;
+                                text: subv.kept ? "The tracks marked This show are your last picks here: the show's other episodes open with them." : "The audio and subtitles you pick here are kept for this show's other episodes.";
+                            }
+                            if subv.kept: VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: "Forget";
+                                    clicked => {
+                                        root.set-bool("fTrackForget", true);
+                                    }
                                 }
                             }
                         }

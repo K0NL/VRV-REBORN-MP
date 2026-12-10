@@ -26,8 +26,10 @@ export struct EpRow {
     file: string, n: string, title: string,
     thumb: image, has-thumb: bool,
     pct: float, watched: bool, now: bool, state: string,
-    // Episode details (AniList + Kitsu): shown when the row is opened.
+    // Episode details (AniList, MyAnimeList, Kitsu): shown when the row is opened.
     has-details: bool, title-ja: string, aired: string, length: string, synopsis: string,
+    // "Filler" / "Recap" when MyAnimeList marks the episode so.
+    tag: string,
 }
 
 export struct Feature { ok: bool, name: string, sub: string }
@@ -94,7 +96,9 @@ export struct UpNextView {
 
 export struct SubView { scale: float, background: bool, lang: int, delay: float, delay-enabled: bool,
     // second track at once: toggle, the tracks it can be, which one
-    second: bool, second-enabled: bool, second-opts: [Opt], second-index: int }
+    second: bool, second-enabled: bool, second-opts: [Opt], second-index: int,
+    // this show has remembered audio/subtitle picks (Forget clears them)
+    kept: bool }
 
 export struct EpisodesHead { in-library: bool, title: string, help: string, img: image, has-img: bool, c1: color, c2: color }
 

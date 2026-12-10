@@ -1,0 +1,306 @@
+// Fullscreen controls (src/overlay.rs): a see-through window of their own
+// over the bottom of the video, so the picture keeps the whole screen while
+// they show. The window is never activated (the main window keeps the
+// keyboard shortcuts) and every action goes to the same handlers as the
+// controls under the video in a window.
+import { Theme, Icons, Fmt } from "theme.slint";
+import { T, Btn, IconBtn, Slider, TrackBtn } from "widgets.slint";
+
+export component ControlsWindow inherits Window {
+    no-frame: true;
+    background: transparent;
+    title: "VRV controls";
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    in property <string> now-show;
+    in property <string> now-title;
+    in property <bool> paused;
+    in property <float> position;
+    in property <float> duration;
+    in property <float> volume;
+    in property <bool> muted;
+    in property <bool> has-next;
+    in property <string> audio-label;
+    in property <string> sub-label;
+    in property <bool> audio-visible;
+    in property <bool> audio-on;
+    in property <bool> subs-on;
+    in property <bool> episodes-on;
+    in property <bool> enhance-on;
+    in property <[float]> chapter-marks;
+    in property <string> skip-label;
+    in property <string> rate-label: "1×";
+    // The main window's toasts are under the video in fullscreen: the latest shows here.
+    in property <[string]> toasts;
+    // Logical heights for the Rust side: the window (the controls, a fade
+    // above them and room for a toast) and the controls alone (subtitles
+    // move up by that while they show).
+    out property <length> window-height: layout.preferred-height + 72px;
+    out property <length> controls-height: layout.preferred-height;
+    // Where the seek bar is (test runs hover it: app.rs test_hover).
+    out property <length> seek-x: seek.absolute-position.x;
+    out property <length> seek-y: seek.absolute-position.y;
+    out property <length> seek-w: seek.width;
+    callback play-pause();
+    callback seek-by(float);
+    callback seek-to(float);
+    callback next();
+    callback episodes();
+    callback enhance();
+    callback tracks();
+    callback mute();
+    callback set-volume(float);
+    callback fullscreen();
+    callback skip();
+    callback rate-click();
+    callback screenshot();
+    callback sub-smaller();
+    callback sub-bigger();
+    // The mouse is over the controls (they stay while it is).
+    callback hover(bool);
+    // The mouse moved over the picture above the controls.
+    callback stirred();
+    // The mouse wheel turned over this window, in notches (+ is away from
+    // you): volume. Slint gives 60px a notch (its winit backend).
+    callback wheel(float);
+    // Seek previews, as in PlayerPage: seconds under the mouse (-1 = it
+    // left), the mouse x and the seek bar's top in this window.
+    callback seek-hover(float, length, length);
+
+    // Darkens the bottom of the picture so the controls read on any scene.
+    Rectangle {
+        background: @linear-gradient(180deg, #00000000 0%, #00000052 38%, #000000c2 100%);
+    }
+    // Above the controls is still the picture: a click pauses and a double
+    // click leaves fullscreen, as on the video itself.
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: panel.y;
+        clicked => {
+            root.play-pause();
+        }
+        double-clicked => {
+            root.fullscreen();
+        }
+        changed mouse-x => {
+            root.stirred();
+        }
+        changed mouse-y => {
+            root.stirred();
+        }
+        scroll-event(e) => {
+            root.wheel(e.delta-y / 60px);
+            accept
+        }
+    }
+    if toasts.length > 0: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: panel.y - self.height - 10px;
+        width: toast-row.preferred-width;
+        height: toast-row.preferred-height;
+        border-radius: 10px;
+        background: #1a2540eb;
+        border-width: 1px;
+        border-color: #2c3b63;
+        toast-row := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 9px;
+            padding-bottom: 9px;
+            T {
+                text: toasts[toasts.length - 1];
+            }
+        }
+    }
+    panel := TouchArea {
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: layout.preferred-height;
+        changed has-hover => {
+            root.hover(self.has-hover);
+        }
+        scroll-event(e) => {
+            root.wheel(e.delta-y / 60px);
+            accept
+        }
+        layout := VerticalLayout {
+            padding-left: 28px;
+            padding-right: 28px;
+            padding-top: 6px;
+            padding-bottom: 14px;
+            spacing: 6px;
+            // What is playing, and Skip as an opening or ending starts.
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    alignment: end;
+                    T {
+                        text: now-show;
+                        font-size: 18px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    if now-title != "": T {
+                        text: now-title;
+                        color: #c3cde3;
+                        font-size: 14px;
+                        overflow: elide;
+                    }
+                }
+                if skip-label != "": VerticalLayout {
+                    alignment: end;
+                    Btn {
+                        text: skip-label;
+                        kind: "primary";
+                        icon: Icons.next;
+                        clicked => {
+                            root.skip();
+                        }
+                    }
+                }
+            }
+            // The whole width for seeking.
+            seek := Slider {
+                minimum: 0;
+                maximum: 1000;
+                step: 1;
+                marks: chapter-marks;
+                value: duration > 0 ? position / duration * 1000 : 0;
+                released(v) => {
+                    root.seek-to(v / 1000 * duration);
+                }
+                changed hover-value => {
+                    if self.hovering {
+                        root.seek-hover(self.hover-value / 1000 * duration, self.absolute-position.x + self.hover-x, self.absolute-position.y);
+                    }
+                }
+                changed hovering => {
+                    root.seek-hover(self.hovering ? self.hover-value / 1000 * duration : -1, self.absolute-position.x + self.hover-x, self.absolute-position.y);
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                IconBtn {
+                    icon: paused ? Icons.play : Icons.pause;
+                    clicked => {
+                        root.play-pause();
+                    }
+                }
+                IconBtn {
+                    icon: Icons.back10;
+                    clicked => {
+                        root.seek-by(-10);
+                    }
+                }
+                IconBtn {
+                    icon: Icons.fwd10;
+                    clicked => {
+                        root.seek-by(10);
+                    }
+                }
+                if has-next: IconBtn {
+                    icon: Icons.next;
+                    clicked => {
+                        root.next();
+                    }
+                }
+                IconBtn {
+                    icon: Icons.volume;
+                    tint: muted ? Theme.bad : Theme.text;
+                    clicked => {
+                        root.mute();
+                    }
+                }
+                Slider {
+                    width: 110px;
+                    minimum: 0;
+                    maximum: 200;
+                    step: 1;
+                    value: volume;
+                    moved(v) => {
+                        root.set-volume(v);
+                    }
+                }
+                // While the mouse is over the seek bar: the time under it.
+                T {
+                    text: Fmt.time(seek.dragging ? seek.drag-value / 1000 * duration : seek.hovering ? seek.hover-value / 1000 * duration : position) + " / " + Fmt.time(duration);
+                    color: seek.hovering && !seek.dragging ? Theme.blue : #d5ddef;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                TrackBtn {
+                    icon: Icons.episodes;
+                    text: "Episodes";
+                    on: episodes-on;
+                    clicked => {
+                        root.episodes();
+                    }
+                }
+                if audio-visible: TrackBtn {
+                    icon: Icons.audio;
+                    text: audio-label;
+                    on: audio-on;
+                    clicked => {
+                        root.tracks();
+                    }
+                }
+                TrackBtn {
+                    icon: Icons.subs;
+                    text: sub-label;
+                    on: subs-on;
+                    clicked => {
+                        root.tracks();
+                    }
+                }
+                IconBtn {
+                    icon: Icons.text-smaller;
+                    clicked => {
+                        root.sub-smaller();
+                    }
+                }
+                IconBtn {
+                    icon: Icons.text-larger;
+                    clicked => {
+                        root.sub-bigger();
+                    }
+                }
+                TrackBtn {
+                    icon: Icons.speed;
+                    text: rate-label;
+                    on: rate-label != "1×";
+                    clicked => {
+                        root.rate-click();
+                    }
+                }
+                TrackBtn {
+                    icon: Icons.enhance;
+                    text: "Enhance";
+                    on: enhance-on;
+                    clicked => {
+                        root.enhance();
+                    }
+                }
+                IconBtn {
+                    icon: Icons.camera;
+                    clicked => {
+                        root.screenshot();
+                    }
+                }
+                IconBtn {
+                    icon: Icons.fullscreen-exit;
+                    clicked => {
+                        root.fullscreen();
+                    }
+                }
+            }
+        }
+    }
+}

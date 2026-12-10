@@ -45,13 +45,13 @@ DLSS multi-frame generation (3X–6X, the "DLSS FG 4X" preset) needs an RTX 50 c
 - **Folders become shows.** Add a folder (`E:\Anime`, for example) and each folder of episodes becomes a show. Seasons sort in order (S01, S02…), and loose files are grouped by name.
 - **A show's seasons share one card.** Seasons, specials, OVAs and extras in folders of their own (`Show\Season 2`, `Show\Specials`, or `Show.S01…` and `Show.S02…` side by side) are one show: its card counts the seasons, and the **Season** menu on its page switches between them ("Season 2", "Season 2 · Openings & endings", "OVA").
 - **Rename to AniList's names.** **Settings → Library → Rename…** (or **Rename…** on a show's page) gives your shows' folders and episode files the names AniList has for them:
-  - A show's folder becomes `Title (Year)`, its season folders `Season 02`, its episodes `Title - S02E05 - Episode title.mkv`. Subtitle files named after an episode follow it. Nothing is moved to another folder.
+  - A show's folder becomes `Title (Year)`, its season folders `Season 02`, its episodes `S02E05 - Episode title.mkv` (the folders already name the show; an episode loose in a library folder keeps it in front, `Title - S02E05 - Episode title.mkv`). Subtitle files named after an episode follow it. Nothing is moved to another folder.
   - You see every change first and tick the shows you want. A show whose match looks wrong starts unticked and says why: more episodes than AniList lists, another year in the folder's name, or episode titles that don't read like AniList's. Use **Fix match** on it first.
   - An episode keeps the title its file already has when AniList has none. Specials and extras, files named for another show, files a torrent is using and names that are right already are left alone. A show numbered straight through its seasons (`Bleach - 252`) keeps those numbers.
   - Your watch progress, per-show settings and matches stay with the renamed files, and **Undo last rename** puts every name back.
 - **New episodes show up by themselves.** VRV reads your folders every time it starts, and while it's open it watches them: episodes you add, download or delete appear about two seconds later. **Settings → Library** has the switch and a **Rescan now** button.
 - **Your own background.** **Settings → Appearance** puts a picture of yours (JPEG, PNG or WebP) behind the pages, with a slider for how much it's dimmed so text stays readable. VRV keeps its own copy, so it stays if you move or delete the original; **Reset** brings VRV's background back.
-- **Show info from AniList and Kitsu:** cover, banner, title (English and Japanese), synopsis, genres, score and year. For each episode: synopsis, Japanese title, air date and length. VRV only sends show names to AniList and AniList ids to Kitsu, and keeps the images on your PC. A wrong match is one click away from **Fix match**.
+- **Show info from AniList, MyAnimeList and Kitsu:** cover, banner, title (English and Japanese), synopsis, genres, score and year. For each episode: title, synopsis, Japanese title, air date, length, and a **Filler** or **Recap** tag where MyAnimeList marks one. Episode titles come from AniList first, then MyAnimeList, then Kitsu; when AniList's list for a season turns out to be another season's (its titles match none of MyAnimeList's and Kitsu's), VRV leaves it out. VRV only sends show names to AniList, and the show's ids to Kitsu and to Jikan (which reads MyAnimeList), and keeps the images on your PC. A wrong match is one click away from **Fix match**.
 - **Continue watching:**
   - VRV remembers where you stopped in every episode.
   - Episodes show watched progress, and you can mark them watched yourself.
@@ -82,6 +82,8 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
 - **GPU priority** (Settings → Playback): High by default, as before. Automatic is Veyra's: High in a window, Realtime in fullscreen once the video is shown directly. Realtime drops back to High while the GPU is fully loaded or OBS is running, so the desktop and other programs keep running.
 
 ### Player features modelled on mpv
+- **Fullscreen keeps the whole screen for the picture.** The controls appear over its bottom when the mouse moves and go after 5 seconds without the mouse or a key, and so does the cursor. They stay while the video is paused or the mouse is on them. ASS dialogue moves up above them while they show; signs stay where they are.
+- **Mouse:** the wheel over the picture or the controls changes the volume (5% a notch), a click pauses, a double click is fullscreen.
 - **Chapters** are marked on the seek bar. **Skip opening / ending** (`S`) works from chapters, by name or by length and position.
 - **Up next:** at the end of an episode, an 8-second countdown plays the next one (with read-ahead so it starts fast). `Enter` plays it now, `Esc` cancels.
 - **Seek-bar previews:** hover the bar and a frame from that point appears above it.
@@ -93,6 +95,7 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
   - **Two tracks at once:** your main track at the bottom and a second one at the top. Japanese is the default second track, and new episodes remember your choice.
   - Size straight from the player bar (**A− / A+**, or the `-` and `=` keys), so the video doesn't move while you adjust it. Subtitles stay centred at any size. Background, delay and preferred language are in the Enhance panel.
   - "Signs & Songs" tracks are skipped when VRV picks the default track.
+  - **Per show:** the audio and subtitle tracks you pick are kept for the show's other episodes. They're marked **This show** in the panel; **Forget** clears them, so the next episodes get the usual picks again.
 - **Audio:**
   - Output device (Windows default, or a specific device) and stereo downmix.
   - Volume up to 200%.
@@ -304,9 +307,9 @@ Everything native lives in `C:\anime-build` (outside OneDrive and paths with spa
 git clone https://github.com/K0NL/VRV-REBORN-MP
 cd VRV-REBORN-MP
 
-# 2. Veyra 2.2.3, with VRV's patch (see veyra-patch/README.md)
+# 2. Veyra 2.2.5, with VRV's patch (see veyra-patch/README.md)
 git clone https://github.com/Likely7/Veyra-NRVideo C:\anime-build\veyra
-git -C C:\anime-build\veyra checkout v2.2.3
+git -C C:\anime-build\veyra checkout v2.2.5
 git -C C:\anime-build\veyra apply veyra-patch\vrv-veyra.patch
 
 # 3. The SDK headers Veyra's CMake expects (pinned commits; Veyra's own CI script)
@@ -353,7 +356,7 @@ crates/
   xtask/      Build tasks in Rust: deps, engine, runtimes, icon, package, testplayer
   testplayer/ Minimal player window for engine tests
 engine/capi/  The C bridge (veyra_capi.dll) compiled into Veyra's CMake build
-veyra-patch/  VRV's changes to Veyra (GPL-3.0), against Veyra 2.2.3 (a5934c85)
+veyra-patch/  VRV's changes to Veyra (GPL-3.0), against Veyra 2.2.5 (4be50a12)
 third_party/  rqbit crates with VRV's Windows network-interface patch (Apache-2.0)
 packaging/    Inno Setup script
 ui/brand/     Icon and logo
@@ -371,7 +374,7 @@ unofficial-search-plugins-for-rqbit/
 - **[mpv](https://github.com/mpv-player/mpv)** inspired the player features: chapters and skip, speed, screenshots, subtitle auto-loading, a second subtitle track, debanding, levelling and seek previews. They were written from scratch; no mpv code is used.
 - **[rqbit](https://github.com/ikatson/rqbit)** by Igor Katson is the torrent engine (Apache-2.0), with VRV's patch in [`third_party/`](third_party/).
 - **Search plugins:** scripts run on [Lua](https://www.lua.org) 5.4 through [mlua](https://github.com/mlua-rs/mlua) (both MIT). Site descriptions are read with [toml](https://github.com/toml-rs/toml) and [serde_json](https://github.com/serde-rs/json) (MIT or Apache-2.0), and web pages with [scraper](https://github.com/rust-scraper/scraper) (ISC).
-- **Show information:** [AniList](https://anilist.co) and [Kitsu](https://kitsu.io).
+- **Show information:** [AniList](https://anilist.co), [MyAnimeList](https://myanimelist.net) through [Jikan](https://jikan.moe), and [Kitsu](https://kitsu.io).
 - **Interface:** [Slint](https://slint.dev).
 - **Libraries:** FFmpeg, libass and the others listed in [CREDITS.md](CREDITS.md), with their licences.
 - **NVIDIA:** VRV uses NVIDIA DLSS, the NVIDIA RTX Video SDK and the NVIDIA Video Effects SDK, which you download from NVIDIA under NVIDIA's licences. NVIDIA, GeForce RTX and DLSS are trademarks of NVIDIA Corporation. VRV is not sponsored or endorsed by NVIDIA.

@@ -210,6 +210,12 @@ Keyboard
                 to the subtitle button; 10% a step)
   Enter / Esc   on the "Up next" card: play now / cancel
 
+Mouse: the wheel over the picture or the controls changes the volume (5%
+a notch), a click on the picture pauses and a double click is fullscreen.
+After 5 seconds without the mouse or a key, the cursor hides over the
+picture (in fullscreen, so do the controls); moving the mouse or pressing a
+key brings it back. Paused, or with the mouse on the controls, they stay.
+
 To close the Enhance panel (also in fullscreen): click the X at its top
 right, click the picture, or press Esc.
 

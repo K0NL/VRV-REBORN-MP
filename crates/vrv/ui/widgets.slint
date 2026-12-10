@@ -409,6 +409,21 @@ export component TrackBtn inherits Rectangle {
     border-color: on ? #4cb8ff73 : ta.has-hover ? Theme.line-hover : Theme.line;
     background: Theme.panel;
     property <color> fg: on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
+    // The label's whole width. An element with x and y set is left out of
+    // its parent's size (Slint's default_geometry), so measuring it here
+    // doesn't change the button's.
+    measure := T {
+        x: 0;
+        y: 0;
+        visible: false;
+        text: root.text;
+        font-size: 12.5px;
+        font-weight: 650;
+    }
+    // Too narrow for the whole label (a short bar: the Enhance panel open,
+    // Skip showing): the icon alone, centred, never a label cut to "J…".
+    // Only colours change, so the layout doesn't depend on this.
+    property <bool> squeezed: root.width < 44px + measure.preferred-width - 0.5px;
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -417,16 +432,22 @@ export component TrackBtn inherits Rectangle {
             alignment: center;
             Icon {
                 d: icon;
-                color: fg;
+                color: squeezed ? transparent : fg;
             }
         }
         T {
             text: root.text;
-            color: fg;
+            color: squeezed ? transparent : fg;
             font-size: 12.5px;
             font-weight: 650;
             overflow: elide;
         }
+    }
+    if squeezed: Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        d: icon;
+        color: fg;
     }
     ta := TouchArea {
         mouse-cursor: pointer;

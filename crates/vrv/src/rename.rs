@@ -1,8 +1,10 @@
 //! Renaming the library to AniList's names (Settings > Library > "Rename to
 //! AniList names…"). A plan first, which changes nothing: a show's folder
 //! becomes "Title (Year)", its season folders "Season 02", its episodes
-//! "Title - S02E05 - Episode title.mkv", and the files named after an episode
-//! (subtitles) follow it. Then the renames of the shows you ticked, and a log
+//! "S02E05 - Episode title.mkv" (the folders name the show; loose in one
+//! that doesn't, "Title - S02E05 - Episode title.mkv"), and the files named
+//! after an episode (subtitles) follow it. A file named so already keeps any
+//! tags after its title. Then the renames of the shows you ticked, and a log
 //! that puts every name back. The layout stays: nothing moves to another
 //! folder. Plain Rust, no UI: app.rs draws the window and moves VRV's own
 //! records (watch progress, per-show settings, AniList matches) along.
@@ -29,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::library::{explicit_episode, season_of};
+use crate::library::{clean_title, explicit_episode, season_of};
 use crate::series::{Kind, Part, Series, is_generic, season_named, series_name};
 
 /// One library show (a folder of episodes) and what AniList says about it.
@@ -283,6 +285,38 @@ fn own_title(stem: &str, episode: u32, show: &[String]) -> Option<String> {
     named.then_some(title)
 }
 
+/// A name without the bracketed tags at its end ("Title (Asinine) Crisis
+/// [Dual Audio] [1080p]" -> "Title (Asinine) Crisis").
+fn without_tags(stem: &str) -> &str {
+    let mut t = stem.trim_end();
+    while let Some(open) = match t.chars().last() {
+        Some(']') => t.rfind('['),
+        Some(')') => t.rfind('('),
+        _ => None,
+    } {
+        t = t[..open].trim_end();
+    }
+    t
+}
+
+/// A folder's name says the show (one of its AniList `titles`, letters and
+/// digits only): "Shangri-La Frontier (2023)", "Call of the Night (2022) -
+/// Season 1", "[Anime Time] Bleach Complete Series & Movies"; not "anime".
+fn names_show(folder: &str, titles: &[String]) -> bool {
+    let show = squash(&series_name(folder));
+    let whole = squash(&clean_title(folder));
+    titles.iter().any(|t| show == *t || whole.starts_with(t.as_str()))
+}
+
+/// The episode title a file's name carries after its number, to show where
+/// AniList has none: "S01E05 - The Raid.mkv" gives "The Raid". `names` are
+/// the show's names: a file "titled" with one of them only isn't titled.
+pub fn title_in_name(file: &str, episode: u32, names: &[&str]) -> Option<String> {
+    let stem = Path::new(file).file_stem()?.to_string_lossy().into_owned();
+    let names: Vec<String> = names.iter().map(|n| squash(n)).filter(|n| !n.is_empty()).collect();
+    own_title(&stem, episode, &names)
+}
+
 /// A file name of `limit` characters at most. What follows its first `keep`
 /// characters (the show and the episode's number), the episode's title, is
 /// cut where one of its parts ends (" - "), else at a word; with no room for
@@ -320,7 +354,7 @@ fn shorten(name: &str, keep: usize, limit: usize) -> String {
 
 /// A title AniList really has for an episode: not "Untitled", "TBA" or
 /// "Episode 5".
-fn real_title(t: &str) -> bool {
+pub(crate) fn real_title(t: &str) -> bool {
     let ws = words(t);
     let placeholder = match ws.as_slice() {
         [] => true,
@@ -334,7 +368,7 @@ fn real_title(t: &str) -> bool {
 /// Two titles of an episode read alike: a third of their words (the small
 /// ones aside) are the same. Different translations still pass; another
 /// show's titles don't.
-fn alike(a: &str, b: &str) -> bool {
+pub(crate) fn alike(a: &str, b: &str) -> bool {
     let set = |t: &str| -> HashSet<String> { words(t).into_iter().filter(|w| !matches!(w.as_str(), "the" | "a" | "an" | "of" | "to" | "and" | "in" | "on" | "is" | "for" | "no" | "wa")).collect() };
     let (x, y) = (set(a), set(b));
     if x.is_empty() || y.is_empty() {
@@ -612,19 +646,27 @@ fn plan_one(si: usize, s: &Series, shows: &[Show], paths: &[String], owner: &[us
         }
     }
 
-    // One way of numbering for the whole show: straight through ("Title -
-    // 252") when a season's numbers run on from the ones before, else by
-    // season ("Title - S02E05"). A file that marks its own season keeps it.
+    // One way of numbering for the whole show: straight through ("E252")
+    // when a season's numbers run on from the ones before, else by season
+    // ("S02E05"). A file that marks its own season keeps it. The number comes
+    // first and the episode's title after it; the folders name the show.
     let digits = |n: u32| if n >= 1000 { 4 } else if n >= 100 { 3 } else { 2 };
     let straight = seasons.iter().any(|m| m.across);
     let straight_width = digits(seasons.iter().flat_map(|m| m.eps.iter().filter(|e| e.marked.is_none()).map(|e| e.number)).max().unwrap_or(0));
     // Where each folder is once this show's folders have their new names: a
     // new file name has to fit there (the folders are renamed first).
     let renamed = sequence(&plan.folders.iter().collect::<Vec<_>>(), &[]);
+    // AniList's titles for the show, without a year ("Hunter x Hunter (2011)").
+    let titles: Vec<String> = members.iter().flat_map(|&i| [squash(&clean_title(&shows[i].title)), squash(&clean_title(&shows[i].romaji))]).filter(|n| n.len() >= 3).collect();
     for m in &seasons {
         let (season, sh, dir) = (m.season, &shows[m.i], &paths[m.i]);
         let folder = leaf(dir);
         let new_dir = moved(&renamed, dir).unwrap_or_else(|| dir.clone());
+        // The folders name the show ("Title (Year)\Season 02", "Bleach
+        // Complete Series\Season 13"), so a file starts with its episode;
+        // loose in a library folder or in one named otherwise, it keeps the
+        // show's name in front ("Title - S01E05 - Episode title").
+        let by_folder = [Some(new_dir.as_str()), parent(&new_dir)].into_iter().flatten().any(|d| names_show(leaf(d), &titles));
         // The AniList entry the folder is matched to is this season's own
         // when no lower season among the folders shares it (season 2 and 3
         // are often matched to the first season's entry).
@@ -666,9 +708,11 @@ fn plan_one(si: usize, s: &Series, shows: &[Show], paths: &[String], owner: &[us
                 both += 1;
                 same_title += usize::from(alike(a, b));
             }
-            let base = match e.marked {
-                None if straight => format!("{title} - {:0w$}", e.number, w = straight_width),
-                _ => format!("{title} - S{:02}E{:0w$}", e.marked.unwrap_or(season), e.number, w = width),
+            let base = match (e.marked, by_folder) {
+                (None, true) if straight => format!("E{:0w$}", e.number, w = straight_width),
+                (None, false) if straight => format!("{title} - {:0w$}", e.number, w = straight_width),
+                (_, true) => format!("S{:02}E{:0w$}", e.marked.unwrap_or(season), e.number, w = width),
+                (_, false) => format!("{title} - S{:02}E{:0w$}", e.marked.unwrap_or(season), e.number, w = width),
             };
             let mut name = match theirs.or(own) {
                 Some(t) => format!("{base} - {t}"),
@@ -679,6 +723,14 @@ fn plan_one(si: usize, s: &Series, shows: &[Show], paths: &[String], owner: &[us
             let room = 250usize.saturating_sub(new_dir.chars().count() + e.ext.chars().count() + 1);
             name = shorten(&name, base.chars().count(), room.min(150));
             if format!("{name}{}", e.ext) == e.old {
+                continue;
+            }
+            // Named so already, with tags of its own after the title
+            // ("S02E26 - Title [Dual Audio] [1080p]"): it keeps them. Not
+            // "S01E01-Title [CRC]", nor a doubled ".mkv".
+            let after = e.stem.get(..base.len()).filter(|h| h.eq_ignore_ascii_case(&base)).map(|_| &e.stem[base.len()..]);
+            let doubled = ["mkv", "mp4", "avi", "m4v", "mov", "webm"].iter().any(|x| e.stem.to_ascii_lowercase().ends_with(&format!(".{x}")));
+            if after.is_some_and(|a| a.starts_with(" - ") || a.starts_with(" [") || a.starts_with(" (")) && !doubled && squash(without_tags(&e.stem)) == squash(&name) {
                 continue;
             }
             // The files named after it follow: "Episode.en.ass", "Episode.srt".
@@ -1067,6 +1119,74 @@ mod tests {
         l
     }
 
+    /// The plan for a library on disk with its metadata, written out: run it
+    /// after a naming rule changes, on a copy of the library's names (this
+    /// only reads, and the copy keeps it so). VRV_PLAN_DATA is a data folder
+    /// (library.json's folders, metadata.json), VRV_PLAN_OUT the file to write:
+    /// cargo test -p vrv plan_of_a_library_on_disk -- --ignored
+    #[test]
+    #[ignore]
+    fn plan_of_a_library_on_disk() {
+        let data = PathBuf::from(std::env::var("VRV_PLAN_DATA").expect("VRV_PLAN_DATA"));
+        let out = std::env::var("VRV_PLAN_OUT").expect("VRV_PLAN_OUT");
+        let store: crate::library::Store = serde_json::from_slice(&std::fs::read(data.join("library.json")).unwrap()).unwrap();
+        let meta = crate::meta::MetaStore::load(&data);
+        let view = store.view();
+        let matched = |k: &str| meta.shows.get(k).filter(|m| m.id.is_some() && !m.not_found && meta.enabled);
+        let folders: Vec<Folder> = view
+            .shows
+            .iter()
+            .map(|s| {
+                let m = matched(&s.key);
+                Folder {
+                    key: s.key.clone(),
+                    files: s.episodes.iter().map(|e| e.file.clone()).collect(),
+                    anilist: m.and_then(|m| m.id),
+                    format: m.map(|m| m.format.clone()).unwrap_or_default(),
+                    title: m.map(|m| m.title.clone()).unwrap_or_default(),
+                    romaji: m.map(|m| m.romaji.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+        let series = group(&folders, &view.folders);
+        let shows: Vec<Show> = view
+            .shows
+            .iter()
+            .map(|s| {
+                let m = matched(&s.key);
+                Show {
+                    key: s.key.clone(),
+                    files: s.episodes.iter().map(|e| (e.file.clone(), e.number)).collect(),
+                    anilist: m.and_then(|m| m.id),
+                    title: m.map(|m| m.title.clone()).unwrap_or_default(),
+                    romaji: m.map(|m| m.romaji.clone()).unwrap_or_default(),
+                    format: m.map(|m| m.format.clone()).unwrap_or_default(),
+                    year: m.and_then(|m| m.year),
+                    episodes: m.and_then(|m| m.episodes),
+                    episode_titles: m.map(|m| m.episode_titles.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+        let plans = plan(&series, &shows, &view.folders, &|_| false);
+        let mut text = String::new();
+        for p in &plans {
+            if p.folders.is_empty() && p.files.is_empty() && p.warnings.is_empty() && p.notes.is_empty() {
+                continue;
+            }
+            text += &format!("== {} (on: {}, {} episode(s))\n", p.title, p.on, p.episodes);
+            for w in &p.warnings {
+                text += &format!("  ! {w}\n");
+            }
+            for n in &p.notes {
+                text += &format!("  - {n}\n");
+            }
+            for i in p.folders.iter().chain(&p.files) {
+                text += &format!("  {} -> {}\n", i.from, leaf(&i.to));
+            }
+        }
+        std::fs::write(&out, text).unwrap();
+    }
+
     #[test]
     fn names_windows_takes() {
         assert_eq!(safe("Kaguya-sama: Love is War?"), "Kaguya-sama - Love is War");
@@ -1089,10 +1209,10 @@ mod tests {
         assert_eq!(
             l.lines(&saga.files),
             [
-                "Saga of Tanya The evil\\Season 1\\Saga - S01E01 - The Devil.mkv -> Saga of Tanya the Evil - S01E01 - The Devil.mkv",
-                "Saga of Tanya The evil\\Season 1\\Saga - S01E01 - The Devil.en.ass -> Saga of Tanya the Evil - S01E01 - The Devil.en.ass",
-                "Saga of Tanya The evil\\Season 1\\Saga - S01E02.mkv -> Saga of Tanya the Evil - S01E02.mkv",
-                "Saga of Tanya The evil\\Season 2\\Saga.S02E01.mkv -> Saga of Tanya the Evil - S02E01.mkv",
+                "Saga of Tanya The evil\\Season 1\\Saga - S01E01 - The Devil.mkv -> S01E01 - The Devil.mkv",
+                "Saga of Tanya The evil\\Season 1\\Saga - S01E01 - The Devil.en.ass -> S01E01 - The Devil.en.ass",
+                "Saga of Tanya The evil\\Season 1\\Saga - S01E02.mkv -> S01E02.mkv",
+                "Saga of Tanya The evil\\Season 2\\Saga.S02E01.mkv -> S02E01.mkv",
             ]
         );
         assert_eq!(saga.episodes, 3);
@@ -1104,15 +1224,15 @@ mod tests {
         assert_eq!(
             l.lines(&night.files),
             [
-                "Call.of.the.Night.S01.1080p.BluRay\\Call.of.the.Night.S01E01.1080p.mkv -> Call of the Night - S01E01 - Night Flight.mkv",
-                "Call.of.the.Night.S02.1080p.BluRay\\Call.of.the.Night.S02E01.1080p.mkv -> Call of the Night - S02E01.mkv",
+                "Call.of.the.Night.S01.1080p.BluRay\\Call.of.the.Night.S01E01.1080p.mkv -> S01E01 - Night Flight.mkv",
+                "Call.of.the.Night.S02.1080p.BluRay\\Call.of.the.Night.S02E01.1080p.mkv -> S02E01.mkv",
             ]
         );
         assert!(night.on && night.warnings.is_empty());
         // Bleach: the main folder is the show's; the batch folder and its
         // "Season N - arc" folders keep their names. "Season 13" holds
         // episode 252, so the show is numbered straight through: every
-        // episode keeps its number, padded alike ("252" needs no new name).
+        // episode keeps its number, padded alike ("E007", "E252").
         // AniList's titles where it has real ones, else the file's own; the
         // special keeps its name.
         let bleach = by_title("Bleach (2004)");
@@ -1120,10 +1240,11 @@ mod tests {
         assert_eq!(
             l.lines(&bleach.files),
             [
-                "[Anime Time] Bleach Complete Series & Movies\\Season 1 - The Substitute\\Bleach - 07 - Greetings.mkv -> Bleach - 007 - Greetings.mkv",
-                "Bleach\\Bleach - 01 - A Shinigami is Born!.mkv -> Bleach - 001 - A Shinigami Is Born!.mkv",
-                "Bleach\\Bleach - 02.mkv -> Bleach - 002 - A Shinigami's Work - Part 2.mkv",
-                "Bleach\\Bleach - 03 - Sibling Rivalry.mkv -> Bleach - 003 - Sibling Rivalry.mkv",
+                "[Anime Time] Bleach Complete Series & Movies\\Season 1 - The Substitute\\Bleach - 07 - Greetings.mkv -> E007 - Greetings.mkv",
+                "[Anime Time] Bleach Complete Series & Movies\\Season 13 - Zanpakuto\\Bleach - 252 - Byakuya.mkv -> E252 - Byakuya.mkv",
+                "Bleach\\Bleach - 01 - A Shinigami is Born!.mkv -> E001 - A Shinigami Is Born!.mkv",
+                "Bleach\\Bleach - 02.mkv -> E002 - A Shinigami's Work - Part 2.mkv",
+                "Bleach\\Bleach - 03 - Sibling Rivalry.mkv -> E003 - Sibling Rivalry.mkv",
             ]
         );
         assert!(bleach.notes.iter().any(|n| n.contains("[Anime Time] Bleach Complete Series & Movies") && n.contains("several folders")), "{:?}", bleach.notes);
@@ -1146,6 +1267,18 @@ mod tests {
         assert_eq!(own("[Prof] S01E24 - To the Wandering, Blooming Flowers", 24).as_deref(), Some("To the Wandering, Blooming Flowers"));
         assert_eq!(own("Show 2 - 02 - Second Time", 2).as_deref(), Some("Second Time"));
         assert_eq!(own("S00E01 - Valentines of Crystal Polymorphism.mkv", 1).as_deref(), Some("Valentines of Crystal Polymorphism"));
+        // What the show page shows for a file AniList has no title for.
+        let names = ["Shangri-La Frontier", "Shangri-La Frontier: Kusoge Hunter, Kamige ni Idoman to su", "Season 01"];
+        assert_eq!(title_in_name("E:\\Tv\\Shangri-La Frontier (2023)\\Season 01\\S01E01 - What Do You Play Games For.mkv", 1, &names).as_deref(), Some("What Do You Play Games For"));
+        assert_eq!(title_in_name("E:\\Tv\\Season 01\\Shangri-La Frontier - S01E02 - Sword Saint and Black Wolf.mkv", 2, &names).as_deref(), Some("Sword Saint and Black Wolf"));
+        assert_eq!(
+            title_in_name("E:\\Tv\\Season 02\\S02E26 - Half-Naked Birdman and the Gang in Golem Paradise [en-US+ja-JP] [K0NL] [AV1] [Dual Audio] [1080p].mkv", 26, &names).as_deref(),
+            Some("Half-Naked Birdman and the Gang in Golem Paradise")
+        );
+        assert_eq!(title_in_name("E:\\Tv\\Bleach\\E252 - Byakuya.mkv", 252, &["Bleach"]).as_deref(), Some("Byakuya"));
+        for (file, e) in [("E:\\Tv\\Season 01\\S01E03.mkv", 3), ("E:\\Tv\\Bleach\\Bleach - 13 - Bleach.mkv", 13), ("E:\\Tv\\[SubsPlease] Frieren - 05 (1080p).mkv", 5)] {
+            assert_eq!(title_in_name(file, e, &["Bleach", "Frieren"]), None, "{file}");
+        }
         // A scene name: its dots are spaces, and its tags end the title.
         assert_eq!(own("Firefly.Wedding.S01E03.A.Guardian.Mouse.1080p.NF.WEB-DL.JPN.AAC2.0.H.264.MSubs-ToonsHub", 3).as_deref(), Some("A Guardian Mouse"));
         assert_eq!(own("Saga.of.Tanya.the.Evil.S02E12.Exit.REPACK.1080p.CR.WEB-DL.JPN.AAC2.0.H.264.MSubs-ToonsHub", 12).as_deref(), Some("Exit"));
@@ -1217,15 +1350,15 @@ mod tests {
         let steins = by_title("Steins;Gate 0 (2018)");
         assert!(!steins.on && steins.warnings.len() == 1 && steins.warnings[0].contains("The episode titles in “Steins;Gate 0 (2018)” don’t read like AniList’s for “Steins;Gate 0”"), "{:?}", steins.warnings);
         // (Its special keeps its own title, and loses the doubled ".mkv".)
-        assert!(l.lines(&steins.files).contains(&"Steins;Gate 0 (2018)\\S00E01 - Valentines of Crystal Polymorphism.mkv.mkv -> Steins;Gate 0 - S00E01 - Valentines of Crystal Polymorphism.mkv".to_string()), "{:?}", l.lines(&steins.files));
+        assert!(l.lines(&steins.files).contains(&"Steins;Gate 0 (2018)\\S00E01 - Valentines of Crystal Polymorphism.mkv.mkv -> S00E01 - Valentines of Crystal Polymorphism.mkv".to_string()), "{:?}", l.lines(&steins.files));
         // (AniList's title has the year already: it isn't said twice.)
         let hunter = by_title("Hunter x Hunter (2011)");
         assert!(hunter.on && hunter.warnings.is_empty(), "{:?}", hunter.warnings);
         assert_eq!(
             l.lines(&hunter.files),
             [
-                "[Judas] Hunter x Hunter (2011) - Episodes 001-148\\[Judas] Hunter x Hunter (2011) - S01E001.mkv -> Hunter x Hunter (2011) - S01E001 - Departure × And × Friends.mkv",
-                "[Judas] Hunter x Hunter (2011) - Episodes 001-148\\[Judas] Hunter x Hunter (2011) - S01E148.mkv -> Hunter x Hunter (2011) - S01E148.mkv",
+                "[Judas] Hunter x Hunter (2011) - Episodes 001-148\\[Judas] Hunter x Hunter (2011) - S01E001.mkv -> S01E001 - Departure × And × Friends.mkv",
+                "[Judas] Hunter x Hunter (2011) - Episodes 001-148\\[Judas] Hunter x Hunter (2011) - S01E148.mkv -> S01E148.mkv",
             ]
         );
         let kaguya = by_title("Kaguya-sama - Love is War (2019)");
@@ -1264,15 +1397,18 @@ mod tests {
             ]
         );
         assert!(diaries.notes.iter().any(|n| n.contains("“New folder” keeps its name: it holds episodes of several seasons")), "{:?}", diaries.notes);
-        // (In the mixed folder only the scene-named file needs a new name.)
+        // (In the mixed folder each file keeps its own season.)
         let mut files = l.lines(&diaries.files);
         files.sort();
         assert_eq!(
             files,
             [
-                "The Apothecary Diaries\\New folder\\The.Apothecary.Diaries.S03E01.1080p.CR.WEB-DL.mkv -> The Apothecary Diaries - S03E01.mkv",
-                "The Apothecary Diaries\\The Apothecary Diaries S01 1080p Dual Audio BDRip\\S01E01-Maomao [6846AA97].mkv -> The Apothecary Diaries - S01E01 - Maomao.mkv",
-                "The Apothecary Diaries\\The Apothecary Diaries S02 1080p Dual Audio WEBRip\\S02E01-Maomao and Maomao [F878C427].mkv -> The Apothecary Diaries - S02E01 - Maomao and Maomao.mkv",
+                "The Apothecary Diaries\\New folder\\The Apothecary Diaries - S01E01 - Maomao.mkv -> S01E01 - Maomao.mkv",
+                "The Apothecary Diaries\\New folder\\The Apothecary Diaries - S01E02 - Chilly Apothecary.mkv -> S01E02 - Chilly Apothecary.mkv",
+                "The Apothecary Diaries\\New folder\\The Apothecary Diaries - S02E19 - Festival.mkv -> S02E19 - Festival.mkv",
+                "The Apothecary Diaries\\New folder\\The.Apothecary.Diaries.S03E01.1080p.CR.WEB-DL.mkv -> S03E01.mkv",
+                "The Apothecary Diaries\\The Apothecary Diaries S01 1080p Dual Audio BDRip\\S01E01-Maomao [6846AA97].mkv -> S01E01 - Maomao.mkv",
+                "The Apothecary Diaries\\The Apothecary Diaries S02 1080p Dual Audio WEBRip\\S02E01-Maomao and Maomao [F878C427].mkv -> S02E01 - Maomao and Maomao.mkv",
             ]
         );
         assert!(diaries.on && diaries.warnings.is_empty(), "{:?}", diaries.warnings);
@@ -1282,10 +1418,76 @@ mod tests {
         assert_eq!(
             l.lines(&firefly.files),
             [
-                "Firefly Wedding\\Firefly.Wedding.S01E03.A.Guardian.Mouse.1080p.NF.WEB-DL.mkv -> Firefly Wedding - S01E03 - A Guardian Mouse.mkv",
+                "Firefly Wedding\\Firefly.Wedding.S01E03.A.Guardian.Mouse.1080p.NF.WEB-DL.mkv -> S01E03 - A Guardian Mouse.mkv",
+                // (Its folder keeps a name VRV doesn't know the show by: the file says it.)
                 "Hotaru no Yomeiri\\[SubsPlease] Hotaru no Yomeiri - 02 (1080p) [3DE42609].mkv -> Firefly Wedding - S01E02.mkv",
             ]
         );
+    }
+
+    #[test]
+    fn starts_with_the_episode_where_the_folders_name_the_show() {
+        let mut l = Lib::new("lead");
+        let shangri = Some((176508, "Shangri-La Frontier Season 2", "TV", 2024, 25));
+        let titles: &[(u32, &str)] = &[(26, "Half-Naked Birdman and the Gang in Golem Paradise"), (27, "The Uncompromising Gatekeeper")];
+        // Named so already with tags of its own: it keeps them. Another
+        // file's tags, or a group's in front, aren't kept.
+        l.show(
+            "Shangri-La Frontier (2023)\\Season 02",
+            &[
+                ("S02E26 - Half-Naked Birdman and the Gang in Golem Paradise [en-US+ja-JP] [K0NL] [AV1] [Dual Audio] [1080p].mkv", Some(26)),
+                ("Shangri-La Frontier - S02E27 - The Uncompromising Gatekeeper [1080p].mkv", Some(27)),
+                ("[Grp] S02E28 - Accelerating Meetings [1080p].mkv", Some(28)),
+            ],
+            shangri,
+            titles,
+        );
+        let plans = l.plans(&|_| false);
+        assert_eq!(
+            l.lines(&plans[0].files),
+            [
+                "Shangri-La Frontier (2023)\\Season 02\\Shangri-La Frontier - S02E27 - The Uncompromising Gatekeeper [1080p].mkv -> S02E27 - The Uncompromising Gatekeeper.mkv",
+                "Shangri-La Frontier (2023)\\Season 02\\[Grp] S02E28 - Accelerating Meetings [1080p].mkv -> S02E28 - Accelerating Meetings.mkv",
+            ]
+        );
+        // Loose in a library folder ("D:\anime"): the show's name stays in front.
+        let mut l = Lib::new("loose");
+        let council = Some((185000, "Even the Student Council Has Its Holes!", "TV", 2026, 12));
+        l.show("anime", &[("Even the Student Council Has Its Holes - 01 - Episode 1.mkv", Some(1)), ("Even the Student Council Has Its Holes - 02 - Episode 2.mkv", Some(2))], council, &[]);
+        let roots = vec![l.path("anime")];
+        let folders: Vec<Folder> = l
+            .shows
+            .iter()
+            .map(|s| Folder { key: s.key.clone(), files: s.files.iter().map(|f| f.0.clone()).collect(), anilist: s.anilist, format: s.format.clone(), title: s.title.clone(), romaji: String::new() })
+            .collect();
+        let plans = plan(&group(&folders, &roots), &l.shows, &roots, &|_| false);
+        let council = &plans[0];
+        assert!(council.folders.is_empty() && council.notes.iter().any(|n| n.contains("“anime” is a library folder")), "{council:?}");
+        assert_eq!(
+            l.lines(&council.files),
+            [
+                "anime\\Even the Student Council Has Its Holes - 01 - Episode 1.mkv -> Even the Student Council Has Its Holes! - S01E01.mkv",
+                "anime\\Even the Student Council Has Its Holes - 02 - Episode 2.mkv -> Even the Student Council Has Its Holes! - S01E02.mkv",
+            ]
+        );
+        assert_eq!(without_tags("S02E50 - The Anonymous (Asinine) A-Team and a Crisis [en-US+ja-JP] [K0NL] [AV1] [Dual Audio] [1080p]"), "S02E50 - The Anonymous (Asinine) A-Team and a Crisis");
+        assert_eq!(without_tags("S01E05 (1080p)"), "S01E05");
+        assert_eq!(without_tags("S01E05 - Title"), "S01E05 - Title");
+        // Which folder names say the show.
+        let t = |s: &str| squash(&clean_title(s));
+        let names = [t("Shangri-La Frontier"), t("Hunter x Hunter (2011)"), t("Bleach")];
+        for (folder, yes) in [
+            ("Shangri-La Frontier (2023)", true),
+            ("Hunter x Hunter (2011)", true),
+            ("[Anime Time] Bleach Complete Series & Movies", true),
+            ("Call of the Night (2022) - Season 1", false),
+            ("Season 02", false),
+            ("anime", false),
+            ("to watch", false),
+        ] {
+            assert_eq!(names_show(folder, &names), yes, "{folder}");
+        }
+        assert!(names_show("Call of the Night (2022) - Season 1", &[t("Call of the Night")]));
     }
 
     #[test]
@@ -1312,6 +1514,7 @@ mod tests {
         let by_title = |t: &str| plans.iter().find(|p| p.title == t).unwrap_or_else(|| panic!("no plan {t}: {:?}", plans.iter().map(|p| &p.title).collect::<Vec<_>>()));
         let mixed = by_title("DAN DA DAN (2024)");
         assert!(mixed.folders.is_empty(), "{:?}", mixed.folders);
+        // ("to watch" doesn't name the show: the files do.)
         assert_eq!(l.lines(&mixed.files), ["to watch\\[Erai-raws] Dandadan - 03 [1080p].mkv -> DAN DA DAN - S01E03.mkv", "to watch\\Dandadan - 04 - Kicking Turbo Granny's Ass.mkv -> DAN DA DAN - S01E04 - Kicking Turbo Granny's Ass.mkv"]);
         let notes = mixed.notes.join(" | ");
         for why in ["“to watch” keeps its name: most of the files in it are named for other shows", "2 files in “to watch” keep their name: they are named for other shows"] {
@@ -1322,10 +1525,10 @@ mod tests {
         assert_eq!(claymore.episodes, 3);
         assert!(claymore.notes.iter().any(|n| n.contains("1 file in “Claymore” keeps its name: it is named for another show")), "{:?}", claymore.notes);
         let hunter = by_title("Hunter x Hunter (2011)");
-        assert_eq!(l.lines(&hunter.files), ["Hunter x Hunter\\HxH - 001.mkv -> Hunter x Hunter (2011) - S01E01.mkv", "Hunter x Hunter\\HxH - 002.mkv -> Hunter x Hunter (2011) - S01E02.mkv"]);
+        assert_eq!(l.lines(&hunter.files), ["Hunter x Hunter\\HxH - 001.mkv -> S01E01.mkv", "Hunter x Hunter\\HxH - 002.mkv -> S01E02.mkv"]);
         assert!(hunter.notes.is_empty(), "{:?}", hunter.notes);
         let titan = by_title("Attack on Titan (2013)");
-        assert_eq!(l.lines(&titan.files), ["Attack on Titan\\[Grp] Shingeki no Kyojin - 01.mkv -> Attack on Titan - S01E01.mkv", "Attack on Titan\\Attack on Titan - 02.mkv -> Attack on Titan - S01E02.mkv"]);
+        assert_eq!(l.lines(&titan.files), ["Attack on Titan\\[Grp] Shingeki no Kyojin - 01.mkv -> S01E01.mkv", "Attack on Titan\\Attack on Titan - 02.mkv -> S01E02.mkv"]);
         assert!(titan.notes.is_empty(), "{:?}", titan.notes);
         // The show a file's own name says it is of.
         for (stem, e, show) in [
@@ -1347,12 +1550,12 @@ mod tests {
         let mut l = Lib::new("busy");
         let show = Some((1, "Show", "TV", 2020, 12));
         l.show("show", &[("Show - 01.mkv", Some(1)), ("Show - 01v2.mkv", Some(1)), ("Show - 02.mkv", Some(2)), ("Show - 03.mkv", Some(3)), ("Show - 04.mkv", Some(4)), ("Extra clip.mkv", None)], show, &[]);
-        l.touch("show\\Show - S01E04.mkv");
+        l.touch("show\\S01E04.mkv");
         let busy_file = l.path("show\\Show - 03.mkv");
         let plans = l.plans(&|p| same(p, &busy_file));
         let p = &plans[0];
         // Episode 2 only: 1 would be two files, 3 is in use, 4's name is taken.
-        assert_eq!(l.lines(&p.files), ["show\\Show - 02.mkv -> Show - S01E02.mkv"]);
+        assert_eq!(l.lines(&p.files), ["show\\Show - 02.mkv -> S01E02.mkv"]);
         assert_eq!(l.lines(&p.folders), ["show -> Show (2020)"]);
         let notes = p.notes.join(" | ");
         for why in ["2 files in “show” keep their name: two would get the same name", "1 file in “show” keeps its name: a torrent or the player is using", "a file with the new name is there already", "VRV can’t tell which episode"] {
@@ -1398,23 +1601,23 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let after = l.tree();
         for want in [
-            "Saga of Tanya the Evil (2017)\\Season 01\\Saga of Tanya the Evil - S01E01 - The Devil.mkv",
-            "Saga of Tanya the Evil (2017)\\Season 01\\Saga of Tanya the Evil - S01E01 - The Devil.en.ass",
-            "Saga of Tanya the Evil (2017)\\Season 02\\Saga of Tanya the Evil - S02E01.mkv",
+            "Saga of Tanya the Evil (2017)\\Season 01\\S01E01 - The Devil.mkv",
+            "Saga of Tanya the Evil (2017)\\Season 01\\S01E01 - The Devil.en.ass",
+            "Saga of Tanya the Evil (2017)\\Season 02\\S02E01.mkv",
             "Saga of Tanya the Evil (2017)\\Specials\\Saga - S00E15 - Movie.mkv",
             "Saga of Tanya the Evil (2017)\\Trailers\\Trailer 1.mkv",
-            "Call of the Night (2022) - Season 2\\Call of the Night - S02E01.mkv",
-            "Bleach (2004)\\Bleach - 001 - A Shinigami Is Born!.mkv",
+            "Call of the Night (2022) - Season 2\\S02E01.mkv",
+            "Bleach (2004)\\E001 - A Shinigami Is Born!.mkv",
             "Bleach (2004)\\Bleach - Special 1 - Jump Festa 2004.mkv",
-            "[Anime Time] Bleach Complete Series & Movies\\Season 1 - The Substitute\\Bleach - 007 - Greetings.mkv",
-            "[Anime Time] Bleach Complete Series & Movies\\Season 13 - Zanpakuto\\Bleach - 252 - Byakuya.mkv",
+            "[Anime Time] Bleach Complete Series & Movies\\Season 1 - The Substitute\\E007 - Greetings.mkv",
+            "[Anime Time] Bleach Complete Series & Movies\\Season 13 - Zanpakuto\\E252 - Byakuya.mkv",
             "Unmatched Show\\Unmatched Show - 01.mkv",
         ] {
             assert!(after.contains(&want.to_string()), "{want} missing in {after:#?}");
         }
         assert_eq!(before.len(), after.len());
         // VRV's records follow: a file in a renamed folder, a folder, a folder below one.
-        assert_eq!(moved(&done, &l.path("Saga of Tanya The evil\\Season 1\\Saga - S01E02.mkv")), Some(l.path("Saga of Tanya the Evil (2017)\\Season 01\\Saga of Tanya the Evil - S01E02.mkv")));
+        assert_eq!(moved(&done, &l.path("Saga of Tanya The evil\\Season 1\\Saga - S01E02.mkv")), Some(l.path("Saga of Tanya the Evil (2017)\\Season 01\\S01E02.mkv")));
         assert_eq!(moved(&done, &l.path("Saga of Tanya The evil\\Season 2")), Some(l.path("Saga of Tanya the Evil (2017)\\Season 02")));
         assert_eq!(moved(&done, &l.path("Saga of Tanya The evil\\Trailers\\Trailer 1.mkv")), Some(l.path("Saga of Tanya the Evil (2017)\\Trailers\\Trailer 1.mkv")));
         assert_eq!(moved(&done, &l.path("Unmatched Show\\Unmatched Show - 01.mkv")), None);
@@ -1433,7 +1636,7 @@ mod tests {
         assert!(!log_path(&data).exists());
         std::fs::remove_dir_all(&data).unwrap();
         assert_eq!(l.tree(), before);
-        assert_eq!(moved(&back, &l.path("Saga of Tanya the Evil (2017)\\Season 01\\Saga of Tanya the Evil - S01E02.mkv")), Some(l.path("Saga of Tanya The evil\\Season 1\\Saga - S01E02.mkv")));
+        assert_eq!(moved(&back, &l.path("Saga of Tanya the Evil (2017)\\Season 01\\S01E02.mkv")), Some(l.path("Saga of Tanya The evil\\Season 1\\Saga - S01E02.mkv")));
     }
 
     #[test]
@@ -1460,9 +1663,9 @@ mod tests {
         assert_eq!(
             l.lines(&plans[0].files),
             [
-                format!("{top}\\[Anime Time] Kaguya Sama - Love Is War\\[Anime Time] Kaguya Sama - Love Is War - 01.mkv -> Kaguya-sama - Love is War - S01E01 - I Will Make You Invite Me to a Movie - Kaguya Wants to Be Stopped - Kaguya Wants It.mkv"),
-                format!("{top}\\[Anime Time] Kaguya Sama - Love Is War\\[Anime Time] Kaguya Sama - Love Is War - 11.mkv -> Kaguya-sama - Love is War - S01E11 - Ai Hayasaka Wants to Get Soaked - Chika Fujiwara Really Wants to Eat It.mkv"),
-                format!("{top}\\[Anime Time] Kaguya Sama - Love Is War Season 02\\[Anime Time] Kaguya Sama - Love Is War Season 2 - 01.mkv -> Kaguya-sama - Love is War - S02E01.mkv"),
+                format!("{top}\\[Anime Time] Kaguya Sama - Love Is War\\[Anime Time] Kaguya Sama - Love Is War - 01.mkv -> S01E01 - I Will Make You Invite Me to a Movie - Kaguya Wants to Be Stopped - Kaguya Wants It.mkv"),
+                format!("{top}\\[Anime Time] Kaguya Sama - Love Is War\\[Anime Time] Kaguya Sama - Love Is War - 11.mkv -> S01E11 - Ai Hayasaka Wants to Get Soaked - Chika Fujiwara Really Wants to Eat It.mkv"),
+                format!("{top}\\[Anime Time] Kaguya Sama - Love Is War Season 02\\[Anime Time] Kaguya Sama - Love Is War Season 2 - 01.mkv -> S02E01.mkv"),
             ]
         );
         // The folders get their names first, then the files in them.
@@ -1474,7 +1677,7 @@ mod tests {
                 format!("{top} -> Kaguya-sama - Love is War (2019)"),
                 "Kaguya-sama - Love is War (2019)\\[Anime Time] Kaguya Sama - Love Is War -> Season 01".to_string(),
                 "Kaguya-sama - Love is War (2019)\\[Anime Time] Kaguya Sama - Love Is War Season 02 -> Season 02".to_string(),
-                "Kaguya-sama - Love is War (2019)\\Season 01\\[Anime Time] Kaguya Sama - Love Is War - 01.mkv -> Kaguya-sama - Love is War - S01E01 - I Will Make You Invite Me to a Movie - Kaguya Wants to Be Stopped - Kaguya Wants It.mkv".to_string(),
+                "Kaguya-sama - Love is War (2019)\\Season 01\\[Anime Time] Kaguya Sama - Love Is War - 01.mkv -> S01E01 - I Will Make You Invite Me to a Movie - Kaguya Wants to Be Stopped - Kaguya Wants It.mkv".to_string(),
             ]
         );
         let (done, errors) = apply(&items);
@@ -1518,10 +1721,10 @@ mod tests {
         let folder = l.path("show");
         let (items, late) = order(&plans.iter().collect::<Vec<_>>(), &|p| same(p, &opened) || same(p, &folder));
         let (done, errors) = apply(&items);
-        assert_eq!(l.lines(&done), ["show\\Show - 01.mkv -> Show - S01E01.mkv"]);
+        assert_eq!(l.lines(&done), ["show\\Show - 01.mkv -> S01E01.mkv"]);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(late.len() == 2 && late[0].contains("“show” kept its name: a torrent or the player is using something in it") && late[1].contains("“Show - 02.mkv” kept its name: a torrent or the player is using it"), "{late:?}");
-        assert_eq!(l.tree(), ["show", "show\\Show - 02.mkv", "show\\Show - S01E01.mkv"]);
+        assert_eq!(l.tree(), ["show", "show\\S01E01.mkv", "show\\Show - 02.mkv"]);
     }
 
     #[test]
@@ -1558,7 +1761,7 @@ mod tests {
         let mut batch = Batch { what: "Show (2020)".into(), items: items.clone(), doing: "undo".into() };
         assert_eq!(recover(&mut batch), undone);
         assert_eq!(batch.items, items[..4]);
-        assert_eq!(moved(&undone, &l.path("Show (2020)\\Season 02\\Show - S02E01.mkv")), Some(l.path("Show (2020)\\Season 02\\Show S2 - 01.mkv")));
+        assert_eq!(moved(&undone, &l.path("Show (2020)\\Season 02\\S02E01.mkv")), Some(l.path("Show (2020)\\Season 02\\Show S2 - 01.mkv")));
         let (rest, errors, left) = undo(&batch.items, &|_| false);
         assert!(errors.is_empty() && left.is_empty() && rest.len() == 4, "{errors:?}");
         assert_eq!(l.tree(), before);
@@ -1602,21 +1805,21 @@ mod tests {
         assert_eq!(done.len(), 3 + 3 + 1 + 1);
         // An episode of the show is playing now, and you renamed the second
         // show's episode yourself.
-        let playing = l.path("Show (2020)\\Season 01\\Show - S01E02.mkv");
-        std::fs::rename(l.path("Second (2021)\\Second - S01E01.mkv"), l.path("Second (2021)\\Mine.mkv")).unwrap();
+        let playing = l.path("Show (2020)\\Season 01\\S01E02.mkv");
+        std::fs::rename(l.path("Second (2021)\\S01E01.mkv"), l.path("Second (2021)\\Mine.mkv")).unwrap();
         let (back, errors, left) = undo(&done, &|p| same(p, &playing));
         // The episode keeps its new name, and so do the two folders it is
         // in; everything else is back, and there was nothing to put back for
         // the file you renamed.
         let mut names = l.lines(&back);
         names.sort();
-        assert_eq!(names, ["Second (2021) -> second", "Show (2020)\\Season 01\\Show - S01E01.mkv -> Show - 01.mkv", "Show (2020)\\Season 02 -> Season 2", "Show (2020)\\Season 02\\Show - S02E01.mkv -> Show S2 - 01.mkv"]);
-        assert_eq!(l.lines(&left), ["show -> Show (2020)", "Show (2020)\\Season 1 -> Season 01", "Show (2020)\\Season 01\\Show - 02.mkv -> Show - S01E02.mkv"]);
+        assert_eq!(names, ["Second (2021) -> second", "Show (2020)\\Season 01\\S01E01.mkv -> Show - 01.mkv", "Show (2020)\\Season 02 -> Season 2", "Show (2020)\\Season 02\\S02E01.mkv -> Show S2 - 01.mkv"]);
+        assert_eq!(l.lines(&left), ["show -> Show (2020)", "Show (2020)\\Season 1 -> Season 01", "Show (2020)\\Season 01\\Show - 02.mkv -> S01E02.mkv"]);
         let said = errors.join(" | ");
-        for why in ["“Show - S01E02.mkv” keeps its name for now: a torrent or the player is using it", "2 folders with it in them keep their name until then", "1 file or folder isn’t where the rename left it"] {
+        for why in ["“S01E02.mkv” keeps its name for now: a torrent or the player is using it", "2 folders with it in them keep their name until then", "1 file or folder isn’t where the rename left it"] {
             assert!(said.contains(why), "{why} not in {said}");
         }
-        for there in ["Show (2020)\\Season 01\\Show - S01E02.mkv", "Show (2020)\\Season 01\\Show - 01.mkv", "Show (2020)\\Season 2\\Show S2 - 01.mkv", "second\\Mine.mkv"] {
+        for there in ["Show (2020)\\Season 01\\S01E02.mkv", "Show (2020)\\Season 01\\Show - 01.mkv", "Show (2020)\\Season 2\\Show S2 - 01.mkv", "second\\Mine.mkv"] {
             assert!(Path::new(&l.path(there)).exists(), "{there}");
         }
         // Stopped: the rest goes back.

@@ -62,7 +62,6 @@ component KvList inherits VerticalLayout {
 
 export component PlayerPage inherits Rectangle {
     in property <bool> fs;
-    in property <bool> peek;
     in property <string> now-show;
     in property <string> now-title;
     in property <string> video-hint;
@@ -112,6 +111,9 @@ export component PlayerPage inherits Rectangle {
     callback set-volume(float);
     callback fullscreen();
     callback controls-hover(bool);
+    // The mouse wheel over the controls (or the video, when Windows sends it
+    // here), in notches (+ is away from you): volume. 60px a notch in Slint.
+    callback wheel(float);
     // Chapters: marks on the seek bar and the Skip button ("" = hidden).
     in property <[float]> chapter-marks;
     in property <string> skip-label;
@@ -200,6 +202,14 @@ export component PlayerPage inherits Rectangle {
                     height: parent.height;
                     background: #000000;
                     border-radius: fs ? 0px : 10px;
+                    // The video window covers this; Windows sends the wheel
+                    // here instead when "Scroll inactive windows" is off.
+                    TouchArea {
+                        scroll-event(e) => {
+                            root.wheel(e.delta-y / 60px);
+                            accept
+                        }
+                    }
                     T {
                         width: parent.width - 40px;
                         text: video-hint;
@@ -282,10 +292,16 @@ export component PlayerPage inherits Rectangle {
                     }
                 }
             }
-            if !fs || peek: controls := Rectangle {
+            // In fullscreen the controls have a window of their own over the
+            // video (bar.slint), so the picture keeps the whole screen.
+            if !fs: controls := Rectangle {
                 height: 50px;
                 ctl-hover := TouchArea {
                     changed has-hover => { root.controls-hover(self.has-hover); }
+                    scroll-event(e) => {
+                        root.wheel(e.delta-y / 60px);
+                        accept
+                    }
                 }
                 HorizontalLayout {
                     padding-left: 14px;

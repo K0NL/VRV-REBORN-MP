@@ -26,6 +26,10 @@ pub struct Store {
     /// Per-show enhancement settings (key = show folder).
     #[serde(default)]
     pub show_settings: BTreeMap<String, player::Settings>,
+    /// The audio and subtitle track picked last in each show (key = the
+    /// show's folder): its other episodes open with them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub show_tracks: BTreeMap<String, ShowTracks>,
     /// Last settings used anywhere: the default for shows without their own.
     #[serde(default)]
     pub global_settings: Option<player::Settings>,
@@ -53,6 +57,38 @@ pub struct Store {
 
 fn yes() -> bool {
     true
+}
+
+/// A show's remembered track picks (Store::show_tracks).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShowTracks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<TrackChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<TrackChoice>,
+}
+
+/// A track as the viewer picked it, described so the same track can be
+/// found in another episode's file (where its index can differ).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackChoice {
+    /// Subtitles off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// Language as the track lists name it ("English"); empty for none.
+    #[serde(default)]
+    pub language: String,
+    /// The track's title in the file (for a subtitle file: its file name).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub codec: String,
+    /// Which of the file's tracks in that language it was (0 = the first).
+    #[serde(default)]
+    pub nth: u32,
+    /// Inside the video file (false: a subtitle file beside it).
+    #[serde(default = "yes")]
+    pub embedded: bool,
 }
 
 impl Default for PlaybackPrefs {

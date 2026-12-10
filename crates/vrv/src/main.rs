@@ -17,6 +17,7 @@ mod meta;
 mod nvdisplays;
 mod nvidia;
 mod obs;
+mod overlay;
 mod power;
 mod presets;
 mod preview;

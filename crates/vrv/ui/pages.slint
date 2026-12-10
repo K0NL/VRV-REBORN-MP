@@ -231,7 +231,7 @@ export component EpisodeDetails inherits VerticalLayout {
     }
 }
 
-// One episode on the show page; the Details button opens AniList/Kitsu info.
+// One episode on the show page; the Details button opens its MyAnimeList/Kitsu info.
 component EpisodeRow inherits Rectangle {
     in property <EpRow> ep;
     in property <bool> open;
@@ -287,6 +287,25 @@ component EpisodeRow inherits Rectangle {
                     text: ep.title;
                     color: ep.watched ? Theme.faint : Theme.text;
                     overflow: elide;
+                }
+                // MyAnimeList marks it filler or a recap.
+                if ep.tag != "": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 5px;
+                        background: #1c2742;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            T {
+                                text: ep.tag;
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                color: Theme.muted;
+                            }
+                        }
+                    }
                 }
             }
             VerticalLayout {
@@ -1033,7 +1052,7 @@ export component SettingsPage inherits Rectangle {
                 wrap: word-wrap;
             }
             H2 {
-                text: "Show info from AniList and Kitsu";
+                text: "Show info from AniList, MyAnimeList and Kitsu";
             }
             VerticalLayout {
                 spacing: 8px;
@@ -1049,7 +1068,7 @@ export component SettingsPage inherits Rectangle {
                             spacing: 0px;
                             alignment: start;
                             T {
-                                text: "Sends only show names to AniList (graphql.anilist.co) and AniList ids to Kitsu (kitsu.io). Images are saved on this PC.";
+                                text: "Sends only show names to AniList (graphql.anilist.co), and the show's AniList and MyAnimeList ids to Kitsu (kitsu.io) and Jikan (api.jikan.moe), which reads MyAnimeList. Images are saved on this PC.";
                                 color: Theme.faint;
                                 font-size: 12.5px;
                                 overflow: elide;

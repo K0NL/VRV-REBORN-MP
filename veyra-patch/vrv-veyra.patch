@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 495e00a5..40566364 100644
+index f321e851..b8bf4739 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2356,3 +2356,8 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
+@@ -2523,3 +2523,8 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
      target_link_options(${engine_test} PRIVATE /STACK:8388608)
    endif()
  endforeach()
@@ -11,11 +11,79 @@ index 495e00a5..40566364 100644
 +if(VRV_CAPI_DIR AND TARGET veyra_engine)
 +  add_subdirectory("${VRV_CAPI_DIR}" vrv_capi)
 +endif()
+diff --git a/apps/veyra/ui/AssSubtitleRenderer.cpp b/apps/veyra/ui/AssSubtitleRenderer.cpp
+index 512e5d36..4bc7cf23 100644
+--- a/apps/veyra/ui/AssSubtitleRenderer.cpp
++++ b/apps/veyra/ui/AssSubtitleRenderer.cpp
+@@ -43,6 +43,7 @@ struct AssSubtitleRenderer::Impl {
+     ASS_Image* images=nullptr;
+     int frameW=0,frameH=0,storageW=0,storageH=0;
+     double fontScale=1.0;
++    double linePosition=0;
+ 
+     Impl(){
+         library=ass_library_init();
+@@ -119,7 +120,7 @@ bool AssSubtitleRenderer::prepare(const std::shared_ptr<const engine::SubtitleAs
+     return p.track!=nullptr;
+ }
+ 
+-int AssSubtitleRenderer::render(int64_t timeMs,int frameW,int frameH,int storageW,int storageH,double fontScale){
++int AssSubtitleRenderer::render(int64_t timeMs,int frameW,int frameH,int storageW,int storageH,double fontScale,double linePosition){
+     auto& p=*p_;
+     p.images=nullptr;
+     if(!p.track||frameW<1||frameH<1)return -1;
+@@ -129,6 +130,8 @@ int AssSubtitleRenderer::render(int64_t timeMs,int frameW,int frameH,int storage
+     storageW=std::max(storageW,1);storageH=std::max(storageH,1);
+     if(storageW!=p.storageW||storageH!=p.storageH){ass_set_storage_size(p.renderer,storageW,storageH);p.storageW=storageW;p.storageH=storageH;resized=true;}
+     if(fontScale!=p.fontScale){ass_set_font_scale(p.renderer,fontScale);p.fontScale=fontScale;resized=true;}
++    linePosition=std::clamp(linePosition,0.0,100.0);
++    if(linePosition!=p.linePosition){ass_set_line_position(p.renderer,linePosition);p.linePosition=linePosition;resized=true;}
+     int change=0;
+     p.images=ass_render_frame(p.renderer,p.track,timeMs,&change);
+     return resized?2:change;
+diff --git a/apps/veyra/ui/AssSubtitleRenderer.h b/apps/veyra/ui/AssSubtitleRenderer.h
+index fccb4739..f5d4c988 100644
+--- a/apps/veyra/ui/AssSubtitleRenderer.h
++++ b/apps/veyra/ui/AssSubtitleRenderer.h
+@@ -23,8 +23,10 @@ public:
+     // Renders the frame at `timeMs` for a video area of frameW x frameH device
+     // pixels. storage = the video's own pixel size (aspect correction).
+     // Returns libass' change code: 0 unchanged, 1 moved, 2 new content; -1 when
+-    // nothing can be rendered.
+-    int render(int64_t timeMs, int frameW, int frameH, int storageW, int storageH, double fontScale);
++    // nothing can be rendered. linePosition (VRV): libass' line position, the
++    // percent of the frame height unpositioned bottom lines are raised by
++    // (0 = where the script puts them); signs with \pos and the like stay.
++    int render(int64_t timeMs, int frameW, int frameH, int storageW, int storageH, double fontScale, double linePosition = 0);
+     // Blends the images of the last render() into a premultiplied BGRA canvas,
+     // with the video area's top-left corner at (offsetX, offsetY).
+     void composite(uint32_t* canvas, int canvasW, int canvasH, int offsetX, int offsetY) const;
+diff --git a/apps/veyra/ui/SubtitleOverlay.cpp b/apps/veyra/ui/SubtitleOverlay.cpp
+index 1f09ccee..42660ff8 100644
+--- a/apps/veyra/ui/SubtitleOverlay.cpp
++++ b/apps/veyra/ui/SubtitleOverlay.cpp
+@@ -144,7 +144,15 @@ bool SubtitleRasterizer::renderToDib(int width, int height, UINT dpi,
+         const int frameW = int(std::lround(vw * fit)), frameH = int(std::lround(vh * fit));
+         const int ox = int(std::lround(width * .5 - view.preview.centerX * vw * fit));
+         const int oy = int(std::lround(height * .5 - view.preview.centerY * vh * fit));
+-        const int change = renderer->render(int64_t(std::llround(line.assTimeMs)), frameW, frameH, int(vw), int(vh), view.scale);
++        // VRV: bottomMargin (logical px above the canvas bottom) keeps the
++        // player's controls clear. libass raises unpositioned bottom lines by
++        // a percent of the frame height (ass_render.c: the line's baseline
++        // moves (PlayResY - MarginV) * frame / PlayResY * percent / 100), so
++        // the lift is a little short by the script's MarginV; the caller's
++        // margin has room for that. Signs and other positioned lines stay.
++        const int liftPx = std::max(0, oy + frameH - (height - dipForDpi(effectiveDpi, view.bottomMargin)));
++        const double linePosition = liftPx > 0 ? std::min(100.0, liftPx * 100.0 / frameH) : 0.0;
++        const int change = renderer->render(int64_t(std::llround(line.assTimeMs)), frameW, frameH, int(vw), int(vh), view.scale, linePosition);
+         if (change > 0) ++assGeneration_;
+         signature += std::format(L"/ass{}:{}:{}x{}@{},{}#{}", line.secondary ? 1 : 0, change >= 0, frameW, frameH, ox, oy, assGeneration_);
+         if (change >= 0) assPlaced.push_back({renderer.get(), ox, oy});
 diff --git a/include/veyra/engine/EngineController.h b/include/veyra/engine/EngineController.h
-index 377e608d..faa4c660 100644
+index 33622c69..465354ed 100644
 --- a/include/veyra/engine/EngineController.h
 +++ b/include/veyra/engine/EngineController.h
-@@ -220,6 +220,7 @@ struct PlayerSnapshot {
+@@ -251,6 +251,7 @@ struct PlayerSnapshot {
      // now, 3 possible, 4 active. presentationVrrSync: the 可变刷新 switch made
      // Automatic present like Vsync for it.
      unsigned displayVrr=0;
@@ -50,10 +118,10 @@ index 303c76ad..2e074a8f 100644
  };
  }
 diff --git a/include/veyra/gfx/NvidiaVrr.h b/include/veyra/gfx/NvidiaVrr.h
-index 513d456c..53cf16f1 100644
+index 20d7d966..8bffb2e2 100644
 --- a/include/veyra/gfx/NvidiaVrr.h
 +++ b/include/veyra/gfx/NvidiaVrr.h
-@@ -55,6 +55,13 @@ constexpr unsigned vrrLevel(const VrrState& s){
+@@ -61,6 +61,13 @@ constexpr unsigned vrrLevel(const VrrState& s){
      if(s.supportsVrr||s.currentlyCapable)return 2;
      return 1;
  }
@@ -68,7 +136,7 @@ index 513d456c..53cf16f1 100644
  // ADL2_Display_FreeSyncState_Get (current use-case bits, 0 = off in Adrenalin).
  // ADL reports whether FreeSync is on, not whether a flip is in VRR mode, so the
 diff --git a/include/veyra/media/NetworkInput.h b/include/veyra/media/NetworkInput.h
-index f83f453a..9df7ec6b 100644
+index 37ac8724..2335a006 100644
 --- a/include/veyra/media/NetworkInput.h
 +++ b/include/veyra/media/NetworkInput.h
 @@ -26,6 +26,17 @@ inline bool httpMediaInput(std::wstring_view path) {
@@ -302,10 +370,10 @@ index a1fac321..aed9eabf 100644
 +    Output[at] = float4(debanding ? Deband(at, denoised, hdr) : denoised, source.a);
  }
 diff --git a/src/engine/EngineController.cpp b/src/engine/EngineController.cpp
-index e2bd5ece..d91ee5e3 100644
+index 5416985f..053a35d7 100644
 --- a/src/engine/EngineController.cpp
 +++ b/src/engine/EngineController.cpp
-@@ -5838,7 +5838,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
+@@ -6985,7 +6985,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                      snapshot_.hdrAboveCeilingPercent=coverage.aboveCeilingPercent();
                      snapshot_.hdrInRollOffPercent=coverage.inRollOffPercent();
                      snapshot_.hdrInLiftPercent=coverage.inLiftPercent();
@@ -315,7 +383,7 @@ index e2bd5ece..d91ee5e3 100644
                      snapshot_.displayCompositionMode=presenter->displayCompositionMode();
                      snapshot_.tearingHint=presenter->tearingHint();
 diff --git a/src/engine/Subtitles.cpp b/src/engine/Subtitles.cpp
-index 06b4206a..fdf43581 100644
+index 149c7a01..66d9d54e 100644
 --- a/src/engine/Subtitles.cpp
 +++ b/src/engine/Subtitles.cpp
 @@ -565,8 +565,11 @@ static std::vector<SubtitleTrack> loadDemuxedSubtitleTracks(const std::wstring&
@@ -368,10 +436,10 @@ index c39da45a..433da113 100644
      if (!s.openContext(&failure, true)) {
          if (error) *error = failure;
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index b68855b9..eed831c2 100644
+index 2bd03793..10a56c5d 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
-@@ -780,7 +780,9 @@ bool EnhanceGraph::dispatchSlotPasses(ID3D12GraphicsCommandList* list,const std:
+@@ -785,7 +785,9 @@ bool EnhanceGraph::dispatchSlotPasses(ID3D12GraphicsCommandList* list,const std:
              tracker_.queueTransition(list,pass.output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
              tracker_.flushBarriers(list);
              const float constants[8]={uintBits(pass.width),uintBits(pass.height),desc_.videoDenoise.luma,
@@ -383,10 +451,10 @@ index b68855b9..eed831c2 100644
              list->Dispatch((pass.width+15)/16,(pass.height+15)/16,1);
              tracker_.uavBarrier(list,pass.output);
 diff --git a/src/sink/WasapiAudioSink.cpp b/src/sink/WasapiAudioSink.cpp
-index b9badc50..80e96b88 100644
+index bb95415e..085e83bd 100644
 --- a/src/sink/WasapiAudioSink.cpp
 +++ b/src/sink/WasapiAudioSink.cpp
-@@ -812,6 +812,7 @@ std::mutex gEndpointMutex;
+@@ -816,6 +816,7 @@ std::mutex gEndpointMutex;
  std::wstring gPreferredEndpoint;
  std::wstring gBitstreamEndpoint;
  bool gForceStereo = false;
@@ -394,7 +462,7 @@ index b9badc50..80e96b88 100644
  ActiveRenderEndpoint gActiveEndpoint;
  std::atomic<uint64_t> gEndpointGeneration{1};
  std::wstring endpointName(IMMDevice* device){
-@@ -875,6 +876,11 @@ void setForceStereoDownmix(bool enabled){
+@@ -879,6 +880,11 @@ void setForceStereoDownmix(bool enabled){
      log::info("audio-endpoint",std::format("force stereo downmix={}",enabled));
  }
  bool forceStereoDownmix(){std::lock_guard lock(gEndpointMutex);return gForceStereo;}
@@ -406,7 +474,7 @@ index b9badc50..80e96b88 100644
  ActiveRenderEndpoint activeRenderEndpoint(){std::lock_guard lock(gEndpointMutex);return gActiveEndpoint;}
  uint64_t renderEndpointGeneration(){return gEndpointGeneration.load();}
  void setBitstreamRenderEndpoint(const std::wstring& id){
-@@ -1148,6 +1154,10 @@ bool AudioRenderer::pumpOnce(AudioPcmSource& pipeline, double* firstWrittenPtsMs
+@@ -1223,6 +1229,10 @@ bool AudioRenderer::pumpOnce(AudioPcmSource& pipeline, double* firstWrittenPtsMs
          for(unsigned c=0;c<inputFormat_.channels;++c)lastRaw_[c]=chunk_[(got-1)*inputFormat_.channels+c];
          const float target=clampAudioGain(gain_.load());
          const bool boosted=std::max(target,smoothedGain_)>1.0f;
@@ -417,7 +485,7 @@ index b9badc50..80e96b88 100644
          applyPcmGain(chunk_.data(),got,inputFormat_.channels,target,smoothedGain_);
          if(fadeInRemaining_)fadePcmHead(chunk_.data(),got,inputFormat_.channels,fadeInRemaining_);
          if(target!=loggedGain_&&std::abs(smoothedGain_-target)<.00001f){loggedGain_=target;log::info("audio-gain",std::format("target={} reached={} framesWritten={} clockPreserved=true applicationPCM=true",target,smoothedGain_,framesWritten_.load()));}
-@@ -1236,6 +1246,7 @@ AudioFadeResult AudioRenderer::fadeAndReset(AudioPcmSource& source,const std::at
+@@ -1311,6 +1321,7 @@ AudioFadeResult AudioRenderer::fadeAndReset(AudioPcmSource& source,const std::at
              if(!checked(render_->GetBuffer(frames,&dest),"Fade GetBuffer")){result=AudioFadeResult::Failed;break;}
              double pts=-1;const size_t got=source.pull(tail.data(),frames,&pts);
              for(unsigned c=0;c<inputFormat_.channels;++c){const float last=got?tail[(got-1)*inputFormat_.channels+c]:(padding?lastRaw_[c]:0);for(size_t i=got;i<frames;++i)tail[i*inputFormat_.channels+c]=last;}

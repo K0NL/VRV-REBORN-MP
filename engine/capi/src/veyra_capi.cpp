@@ -51,8 +51,11 @@ struct SubState {
     bool chosen = false;          // the viewer picked a track (or Off)
     std::wstring pendingFile;
     std::wstring language = L"en";
-    HWND video = nullptr, overlay = nullptr;
-    bool overlayFailed = false;
+    HWND video = nullptr;
+    // Veyra 2.2.5 draws subtitles inside the video swap chain: the rasterizer
+    // turns the lines into a cropped image the presenter blends into each
+    // frame. No separate window sits over the video any more.
+    std::unique_ptr<veyra::ui::SubtitleRasterizer> rasterizer;
     double scale = 1.0;
     bool background = false;
     int bottomMargin = 0;
@@ -230,6 +233,11 @@ EnhancementSettings fromFlat(EnhancementSettings base, const veyra_settings& s) 
     base.vfgHighFlowResolution = s.vfg_high_flow_resolution;
     base.fgBorderGuard = s.fg_border_guard != 0;
     base.fgAntiFlicker = s.fg_anti_flicker != 0;
+    // Veyra 2.2.4 added a DirectML "Performance Optimized" VFG and turns it on
+    // by default. VRV doesn't build it (no ONNX Runtime/DirectML), so VFG runs
+    // on CUDA. Say so here: the graph trusts this switch when it skips the
+    // border guard pass and sizes VRAM, without checking DirectML was built.
+    base.vfgPerfOptimized = false;
     ++base.revision;
     return base;
 }
@@ -254,6 +262,15 @@ const char* rangeError(const veyra_settings& s) {
 
 template <class F> int guarded(F&& f) {
     try { return f(); } catch (...) { return VEYRA_E_EXCEPTION; }
+}
+
+// Takes the subtitles off the picture. The presenter keeps blending the last
+// published image until another replaces it, and the rasterizer would call the
+// same lines "unchanged", so both are reset. Caller holds subMutex.
+void clearSubtitles(veyra_engine& e) {
+    if (e.sub.rasterizer) e.sub.rasterizer->clearCache();
+    auto& mailbox = e.controller.displayOverlays().subtitles;
+    if (mailbox.serial() != 0) mailbox.publish({});
 }
 
 }  // namespace
@@ -380,7 +397,7 @@ int veyra_stop(veyra_engine* e) {
         e->controller.stop();
         std::lock_guard lock(e->subMutex);
         auto& sub = e->sub;
-        if (sub.overlay && IsWindow(sub.overlay)) veyra::ui::updateSubtitleOverlay(sub.overlay, {}, {});
+        clearSubtitles(*e);
         sub.tracks.clear(); sub.external = sub.loaded = 0; sub.primary = sub.secondary = -1; sub.chosen = false;
         ++sub.revision;
         return VEYRA_OK;
@@ -730,22 +747,29 @@ int veyra_sub_tick(veyra_engine* e) {
         std::lock_guard lock(e->subMutex);
         auto& sub = e->sub;
         collect(sub);
-        if (!sub.video || !IsWindow(sub.video)) return VEYRA_OK;
-        if (!sub.overlay) {
-            if (sub.overlayFailed) return VEYRA_E_REJECTED;
-            ensureGdiplus();
-            sub.overlay = ui::createSubtitleOverlay(sub.video);
-            const DWORD error = sub.overlay ? 0 : GetLastError();
-            log::info("subtitle", std::format("overlay created ok={} err={}", sub.overlay != nullptr, error));
-            if (!sub.overlay) { sub.overlayFailed = true; return VEYRA_E_REJECTED; }
+        if (!sub.video || !IsWindow(sub.video)) {
+            clearSubtitles(*e);
+            return VEYRA_OK;
         }
-        // Keep the overlay covering the video window (which the app moves/resizes).
-        RECT client{}, current{};
-        GetClientRect(sub.video, &client);
-        GetClientRect(sub.overlay, &current);
-        if (current.right != client.right || current.bottom != client.bottom)
-            SetWindowPos(sub.overlay, HWND_TOP, 0, 0, client.right, client.bottom, SWP_NOACTIVATE);
-
+        ensureGdiplus();
+        if (!sub.rasterizer) sub.rasterizer = std::make_unique<ui::SubtitleRasterizer>();
+        // Draw at the swap chain's size (the presenter reports it); before the
+        // first frame, at the video window's.
+        auto& mailbox = e->controller.displayOverlays().subtitles;
+        int width = 0, height = 0;
+        if (const uint64_t extent = mailbox.extent.load(std::memory_order_relaxed)) {
+            width = int(extent >> 32);
+            height = int(uint32_t(extent));
+        } else {
+            RECT client{};
+            GetClientRect(sub.video, &client);
+            width = int(client.right);
+            height = int(client.bottom);
+        }
+        const UINT dpi = std::max(96u, GetDpiForWindow(sub.video));
+        // A positive offset delays the subtitles (Veyra 2.2.5's sign, and what
+        // VRV's "positive shows them later" says): a cue authored at t shows at
+        // t + offset, so look the cues up at position - offset.
         std::vector<ui::SubtitleLine> draw;
         // Second track (v6), like mpv's secondary-sid: plain text at the top of
         // the picture, dialogue only, so it never collides with the main track
@@ -754,7 +778,7 @@ int veyra_sub_tick(veyra_engine* e) {
         if (s.running && !s.image && sub.secondary >= 0 && size_t(sub.secondary) < sub.tracks.size()) {
             const auto& track = sub.tracks[size_t(sub.secondary)];
             if (track.usable()) {
-                const double at = s.position + double(track.offsetMs) / 1000.0;
+                const double at = s.position - double(track.offsetMs) / 1000.0;
                 // Japanese in a Japanese UI font: the overlay's default, Microsoft
                 // YaHei UI, would draw the kanji in their Chinese forms.
                 const bool japanese = japaneseTrack(track);
@@ -780,7 +804,7 @@ int veyra_sub_tick(veyra_engine* e) {
         if (s.running && !s.image && sub.primary >= 0 && size_t(sub.primary) < sub.tracks.size()) {
             const auto& track = sub.tracks[size_t(sub.primary)];
             if (track.usable()) {
-                const double at = s.position + double(track.offsetMs) / 1000.0;
+                const double at = s.position - double(track.offsetMs) / 1000.0;
 #ifdef VEYRA_HAS_LIBASS
                 if (track.ass) {
                     ui::SubtitleLine line;
@@ -811,7 +835,12 @@ int veyra_sub_tick(veyra_engine* e) {
         view.preview = e->controller.previewView();
         view.videoWidth = s.metrics.resolution.output.width;
         view.videoHeight = s.metrics.resolution.output.height;
-        ui::updateSubtitleOverlay(sub.overlay, draw, view);
+        // Hand the presenter a cropped image only when the picture changed; it
+        // blends the latest one into every frame (generated ones included).
+        std::shared_ptr<const engine::GpuOverlayImage> image;
+        bool unchanged = true;
+        sub.rasterizer->rasterize(width, height, dpi, draw, view, image, unchanged);
+        if (!unchanged) mailbox.publish(std::move(image));
         return VEYRA_OK;
     });
 }

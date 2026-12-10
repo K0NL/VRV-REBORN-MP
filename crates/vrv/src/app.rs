@@ -25,7 +25,7 @@ use crate::series;
 use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
-    AudioOut, BgView, ChainNode, ChainRow, ChipItem, ContinueCard, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
+    AudioOut, BgView, ChainNode, ChainRow, ChipItem, ContinueCard, ControlsWindow, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
     Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, SubView, TrackItem, UpdateView,
     VrrView,
 };
@@ -60,6 +60,7 @@ pub fn on_video_event(e: VideoEvent) {
         }
         VideoEvent::DoubleClick => a.toggle_fullscreen(None),
         VideoEvent::MouseMove => a.peek_controls(),
+        VideoEvent::Wheel(notches) => a.wheel_volume(notches),
     });
 }
 
@@ -277,6 +278,52 @@ fn file_lang(name: &str) -> Option<String> {
     })
 }
 
+/// A track's language as the track lists name it.
+fn track_lang(t: &player::Track, sub: bool) -> String {
+    if sub { sub_lang(t) } else { lang_name(&t.language) }
+}
+
+/// How a picked track is remembered for its show (library::TrackChoice).
+fn track_choice(tracks: &[player::Track], i: usize, sub: bool) -> Option<library::TrackChoice> {
+    let t = tracks.get(i)?;
+    let language = track_lang(t, sub);
+    let nth = tracks[..i].iter().filter(|o| track_lang(o, sub) == language).count() as u32;
+    Some(library::TrackChoice { off: false, language, name: t.name.clone(), codec: t.codec.clone(), nth, embedded: t.embedded })
+}
+
+/// The track in this file that matches a remembered pick: one in the same
+/// language and from the same place (inside the video file, or a file
+/// beside it), else none; among those the closest by title, then by its
+/// place among that language's tracks, then by format.
+fn matching_track(c: &library::TrackChoice, tracks: &[player::Track], sub: bool) -> Option<usize> {
+    let mut nth = 0u32;
+    let mut best: Option<(u32, usize)> = None;
+    for (i, t) in tracks.iter().enumerate() {
+        if track_lang(t, sub) != c.language {
+            continue;
+        }
+        let place = nth;
+        nth += 1;
+        if t.embedded != c.embedded {
+            continue;
+        }
+        let mut score = 0;
+        if !c.name.trim().is_empty() && t.name.trim().eq_ignore_ascii_case(c.name.trim()) {
+            score += 4;
+        }
+        if place == c.nth {
+            score += 2;
+        }
+        if !c.codec.is_empty() && t.codec.eq_ignore_ascii_case(&c.codec) {
+            score += 1;
+        }
+        if best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, i));
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
 fn track_title(t: &player::Track, i: usize, kind: &str) -> String {
     // A loaded file: its language (from the name) rather than the whole file name.
     if !t.embedded {
@@ -379,6 +426,14 @@ pub struct App {
     sub_offset: i32,
     /// The saved "second track" preference still has to be applied to this file.
     sub2_auto: bool,
+    /// Where this file's show keeps its remembered track picks
+    /// (Store::show_tracks), and whether they still have to be applied to
+    /// this file (subtitles: until the viewer picks, as tracks get listed).
+    track_key: Option<String>,
+    audio_pick_pending: bool,
+    sub_pick_pending: bool,
+    /// A toast said the show's pick was used for this file.
+    track_pick_told: bool,
     /// Seek-bar preview pictures.
     preview: crate::preview::Preview,
     /// Settings → NVIDIA features, and the timer that watches Downloads.
@@ -388,6 +443,8 @@ pub struct App {
     drawer_tab: &'static str,
     fullscreen: bool,
     controls_hovered: bool,
+    /// The fullscreen controls' window (made the first time they show).
+    overlay: Option<crate::overlay::Overlay>,
     tick_timer: Timer,
     sub_timer: Timer,
     push_timer: Timer,
@@ -513,6 +570,7 @@ fn rename_recover(store: &mut Store, meta: &mut MetaStore, data_dir: &Path) {
     if !happened.is_empty() {
         rekey(&mut store.progress, &happened);
         rekey(&mut store.show_settings, &happened);
+        rekey(&mut store.show_tracks, &happened);
         rekey(&mut meta.shows, &happened);
         store.save();
         meta.save();
@@ -535,6 +593,15 @@ pub fn run() {
         let _ = player::open_log(&logs.join(format!("engine-{}.log", std::process::id())).to_string_lossy());
     }
 
+    // The fullscreen controls' window needs winit attributes of its own
+    // (src/overlay.rs); every other window is left as Slint makes it.
+    if let Err(e) = slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .with_winit_window_attributes_hook(crate::overlay::window_attributes)
+        .select()
+    {
+        tlog(&format!("backend: {e}"));
+    }
     let ui = MainWindow::new().expect("main window");
     let store = Store::load();
     let placement = store.ui.window;
@@ -608,6 +675,10 @@ pub fn run() {
             tracks: Tracks::default(),
             sub_offset: 0,
             sub2_auto: false,
+            track_key: None,
+            audio_pick_pending: false,
+            sub_pick_pending: false,
+            track_pick_told: false,
             preview: Default::default(),
             nvidia: crate::nvidia::NvidiaSetup::new(library::data_dir().join("downloads")),
             nv_timer: Timer::default(),
@@ -615,6 +686,7 @@ pub fn run() {
             drawer_tab: "picture",
             fullscreen: false,
             controls_hovered: false,
+            overlay: None,
             tick_timer: Timer::default(),
             sub_timer: Timer::default(),
             push_timer: Timer::default(),
@@ -1007,6 +1079,7 @@ fn wire(ui: &MainWindow) {
     ui.on_tracks(|| with_app(|a| a.open_tracks()));
     ui.on_mute(|| with_app(|a| a.set_volume(a.volume, !a.muted)));
     ui.on_set_volume(|v| with_app(move |a| a.set_volume(v / 100.0, a.muted)));
+    ui.on_wheel(|n| with_app(move |a| a.wheel_volume(n)));
     ui.on_toggle_fullscreen(|| with_app(|a| a.toggle_fullscreen(None)));
     ui.on_controls_hover(|h| {
         with_app(move |a| {
@@ -1040,6 +1113,8 @@ fn wire(ui: &MainWindow) {
                 let session = e.snapshot().map(|s| s.session_id).unwrap_or(0);
                 if e.select_audio_track(session, stream).is_err() {
                     a.toast("Could not switch the audio track");
+                } else {
+                    a.audio_picked(stream);
                 }
             }
             a.send_tracks(true);
@@ -1149,6 +1224,56 @@ fn wire(ui: &MainWindow) {
         });
         used
     });
+}
+
+/// The fullscreen controls' window: the same handlers as the controls
+/// under the video (wire), then it shows what changed.
+fn wire_overlay(b: &ControlsWindow) {
+    fn act(f: fn(&mut App)) -> impl Fn() + 'static {
+        move || {
+            with_app(move |a| {
+                f(a);
+                a.mirror_overlay();
+            })
+        }
+    }
+    b.on_play_pause(act(|a| a.toggle_pause()));
+    b.on_seek_by(|d| {
+        with_app(move |a| {
+            a.seek_by(d as f64);
+            a.mirror_overlay();
+        })
+    });
+    b.on_seek_to(|t| {
+        with_app(move |a| {
+            if let Some(e) = &a.engine {
+                let _ = e.seek((t as f64).max(0.0));
+            }
+        })
+    });
+    b.on_next(act(|a| a.play_next()));
+    b.on_episodes(act(|a| a.toggle_episodes()));
+    b.on_enhance(act(|a| a.enhance()));
+    b.on_tracks(act(|a| a.open_tracks()));
+    b.on_mute(act(|a| a.set_volume(a.volume, !a.muted)));
+    b.on_set_volume(|v| {
+        with_app(move |a| {
+            a.set_volume(v / 100.0, a.muted);
+            a.mirror_overlay();
+        })
+    });
+    b.on_fullscreen(|| with_app(|a| a.toggle_fullscreen(None)));
+    b.on_skip(act(|a| a.skip()));
+    b.on_rate_click(act(|a| a.cycle_rate()));
+    b.on_screenshot(act(|a| a.screenshot()));
+    b.on_sub_smaller(act(|a| a.sub_size_step(-1)));
+    b.on_sub_bigger(act(|a| a.sub_size_step(1)));
+    // While the mouse is on the controls they stay (controls_idle looks
+    // where the cursor is; a hidden window's hover can be stale).
+    b.on_hover(|_| with_app(|a| a.peek_controls()));
+    b.on_stirred(|| with_app(|a| a.peek_controls()));
+    b.on_wheel(|n| with_app(move |a| a.wheel_volume(n)));
+    b.on_seek_hover(|t, x, y| with_app(move |a| a.overlay_seek_hover(t as f64, x, y)));
 }
 
 /// Test runs (VRV_TEST_PAGE set) note what happened in <data dir>\test.log.
@@ -1430,6 +1555,12 @@ impl App {
             other => {
                 if let Some(f) = other.strip_prefix("play:") {
                     self.play(f);
+                    // VRV_TEST_FULLSCREEN=window: fullscreen's layout and
+                    // controls 2 s in, the window staying a window (a test
+                    // doesn't take over the screen).
+                    if std::env::var("VRV_TEST_FULLSCREEN").as_deref() == Ok("window") {
+                        Timer::single_shot(Duration::from_secs(2), || with_app(|a| a.toggle_fullscreen(Some(true))));
+                    }
                     // VRV_TEST_SEEK=<s> (negative: from the end), VRV_TEST_SHOT=1: after 5 s.
                     // VRV_TEST_PAUSE=1: pause after the seek and save the frame 3 s
                     // later, so runs with different settings capture the same frame.
@@ -1531,6 +1662,9 @@ impl App {
             return;
         }
         self.shut_down = true;
+        if let Some(o) = self.overlay.as_mut() {
+            o.hide();
+        }
         self.remember_placement();
         if let Some(mut p) = self.placement {
             p.maximized = !self.fullscreen && self.ui().is_some_and(|u| u.window().is_maximized());
@@ -1566,6 +1700,10 @@ impl App {
         let id = self.toast_seq;
         self.toasts.push((id, text.to_string()));
         self.render_toasts();
+        // In fullscreen the toast shows over the video with the controls.
+        if self.fullscreen && self.player_visible {
+            self.peek_controls();
+        }
         Timer::single_shot(Duration::from_millis(4200), move || {
             with_app(move |a| {
                 a.toasts.retain(|(i, _)| *i != id);
@@ -1577,6 +1715,9 @@ impl App {
     fn render_toasts(&self) {
         if let Some(ui) = self.ui() {
             ui.set_toasts(model(self.toasts.iter().map(|(_, t)| ss(t)).collect()));
+        }
+        if let Some(o) = &self.overlay {
+            o.ui.set_toasts(model(self.toasts.iter().map(|(_, t)| ss(t)).collect()));
         }
     }
 
@@ -1631,7 +1772,7 @@ impl App {
         view.continue_watching.retain(|c| !self.torrents.hidden(&c.file));
         for show in &mut view.shows {
             let titles: Vec<&str> = show.episodes.iter().map(|e| e.title.as_str()).collect();
-            show.search = meta::search_name(&show.title, &titles);
+            show.search = meta::search_name(&meta::folder_show_name(&show.key, &show.title), &titles);
         }
         let shows: Vec<(String, String)> = view.shows.iter().map(|s| (s.key.clone(), s.search.clone())).collect();
         self.view = view;
@@ -1835,9 +1976,15 @@ impl App {
     }
 
     fn episode_title(&self, show_key: &str, e: &library::Episode) -> String {
-        e.number
-            .and_then(|n| self.matched(show_key).and_then(|m| m.episode_titles.get(&n).filter(|t| !t.is_empty()).cloned()))
-            .unwrap_or_else(|| e.title.clone())
+        let m = self.matched(show_key);
+        if let Some(t) = e.number.and_then(|n| m.and_then(|m| m.episode_titles.get(&n))).filter(|t| !t.is_empty()) {
+            return t.clone();
+        }
+        // AniList has none: the title the file's name has after its number
+        // ("S01E05 - The Raid" -> "The Raid"), else the whole name.
+        let folder = self.view.shows.iter().find(|s| s.key == show_key);
+        let names = [m.map_or("", |m| m.title.as_str()), m.map_or("", |m| m.romaji.as_str()), folder.map_or("", |s| s.title.as_str()), folder.map_or("", |s| s.search.as_str())];
+        e.number.and_then(|n| rename::title_in_name(&e.file, n, &names)).unwrap_or_else(|| e.title.clone())
     }
 
     fn ep_row(&mut self, show_key: &str, e: &library::Episode, now: bool, today: &str) -> EpRow {
@@ -1871,6 +2018,12 @@ impl App {
             aired: ss(air_date(&info.aired, today)),
             length: ss(info.length_min.map(|l| format!("{l} min")).unwrap_or_default()),
             synopsis: ss(&info.synopsis),
+            tag: ss(match (info.filler, info.recap) {
+                (true, true) => "Filler, recap",
+                (true, false) => "Filler",
+                (false, true) => "Recap",
+                _ => "",
+            }),
         }
     }
 
@@ -2639,6 +2792,7 @@ impl App {
         }
         rekey(&mut self.store.progress, done);
         rekey(&mut self.store.show_settings, done);
+        rekey(&mut self.store.show_tracks, done);
         rekey(&mut self.meta.shows, done);
         self.store.save();
         self.meta.save();
@@ -3411,6 +3565,12 @@ impl App {
         self.tracks = Tracks::default();
         self.sub_offset = 0;
         self.sub2_auto = self.store.subtitles.second;
+        // The show's remembered picks apply once this file's tracks are listed.
+        self.track_key = Some(found.as_ref().map(|(s, _)| s.key.clone()).unwrap_or_else(|| Store::show_key_of(file)));
+        let kept = self.track_key.as_ref().and_then(|k| self.store.show_tracks.get(k));
+        self.audio_pick_pending = kept.is_some_and(|m| m.audio.is_some());
+        self.sub_pick_pending = kept.is_some_and(|m| m.subtitle.is_some());
+        self.track_pick_told = false;
         self.paused = false;
         ui.set_paused(false);
         ui.set_position(0.0);
@@ -3603,6 +3763,7 @@ impl App {
         let (x, y) = (r(ui.get_video_x()), r(ui.get_video_y()));
         let (w, h) = (r(ui.get_video_x() + ui.get_video_w()) - x, r(ui.get_video_y() + ui.get_video_h()) - y);
         v.place(x, y, w, h, true);
+        self.place_overlay();
     }
 
     fn tick(&mut self) {
@@ -3658,6 +3819,9 @@ impl App {
         }
         self.on_stats(s);
         self.send_tracks(false);
+        if self.overlay.as_ref().is_some_and(|o| o.shown()) {
+            self.mirror_overlay();
+        }
     }
 
     fn toggle_pause(&mut self) {
@@ -3671,6 +3835,7 @@ impl App {
         if let Some(ui) = self.ui() {
             ui.set_paused(self.paused);
         }
+        self.peek_controls();
     }
 
     fn seek_by(&mut self, d: f64) {
@@ -3693,17 +3858,42 @@ impl App {
         }
     }
 
+    /// The mouse wheel over the video or its controls: 5% of volume a notch
+    /// (the arrow keys go 10%), and the controls show where it is.
+    fn wheel_volume(&mut self, notches: f32) {
+        if !self.player_visible || notches == 0.0 {
+            return;
+        }
+        let v = ((self.volume + 0.05 * notches) * 100.0).round() / 100.0;
+        self.set_volume(v, self.muted);
+        tlog(&format!("wheel {notches:+}: volume {:.0}%", self.volume * 100.0));
+        self.peek_controls();
+        self.mirror_overlay();
+    }
+
     fn toggle_fullscreen(&mut self, on: Option<bool>) {
         let on = on.unwrap_or(!self.fullscreen);
         self.fullscreen = on;
         if let Some(ui) = self.ui() {
-            ui.window().set_fullscreen(on);
+            if std::env::var("VRV_TEST_FULLSCREEN").as_deref() != Ok("window") {
+                ui.window().set_fullscreen(on);
+            }
             ui.set_fullscreen(on);
-            ui.set_peek(false);
         }
-        self.peek_timer.stop();
-        if let Some(v) = &self.video {
-            v.set_cursor_hidden(false);
+        if on {
+            // The controls show for a moment once the window fills the
+            // screen (the video's place is known after the resize).
+            self.peek_controls();
+            Timer::single_shot(Duration::from_millis(150), || {
+                with_app(|a| {
+                    if a.fullscreen {
+                        a.peek_controls();
+                    }
+                })
+            });
+        } else {
+            self.set_overlay(false);
+            self.peek_controls();
         }
         // The engine restarts its scanout measurements, and Automatic GPU
         // priority asks for Realtime in fullscreen, High in a window.
@@ -3786,31 +3976,189 @@ impl App {
         ui.set_gpu_warn(warn);
     }
 
-    /// Fullscreen: show the controls for 2.5 s after the mouse moves.
+    /// The mouse moved over the video or a key was pressed: the cursor
+    /// shows, and in fullscreen the controls, until 5 s pass without either.
     fn peek_controls(&mut self) {
-        if !self.fullscreen {
-            return;
-        }
-        if let Some(ui) = self.ui() {
-            ui.set_peek(true);
-        }
         if let Some(v) = &self.video {
             v.set_cursor_hidden(false);
         }
-        self.peek_timer.start(TimerMode::SingleShot, Duration::from_millis(2500), || {
-            with_app(|a| {
-                if a.controls_hovered {
-                    a.peek_controls();
-                    return;
-                }
-                if let Some(ui) = a.ui() {
-                    ui.set_peek(false);
-                }
-                if let Some(v) = &a.video {
-                    v.set_cursor_hidden(true);
-                }
-            })
-        });
+        self.set_overlay(true);
+        self.peek_timer.start(TimerMode::SingleShot, PEEK_IDLE, || with_app(|a| a.controls_idle()));
+    }
+
+    /// 5 s without the mouse moving or a key: the fullscreen controls go and
+    /// the cursor hides over the picture. Not while the mouse is on the
+    /// controls or the video is paused (it looks again later); not at all
+    /// with nothing playing.
+    fn controls_idle(&mut self) {
+        if !(self.player_visible && self.file.is_some()) || self.failed || self.upnext_shown {
+            return;
+        }
+        let on_controls = if self.fullscreen { self.overlay.as_ref().is_some_and(|o| o.cursor_over_controls()) } else { self.controls_hovered };
+        if self.paused || on_controls {
+            self.peek_timer.start(TimerMode::SingleShot, PEEK_IDLE, || with_app(|a| a.controls_idle()));
+            return;
+        }
+        self.set_overlay(false);
+        if let Some(v) = &self.video {
+            v.set_cursor_hidden(true);
+        }
+        tlog("idle: cursor hidden over the video");
+    }
+
+    /// Shows or hides the fullscreen controls' window (only shows in
+    /// fullscreen, over the bottom of the video). Subtitles move up above
+    /// them while they show.
+    fn set_overlay(&mut self, on: bool) {
+        if !(on && self.fullscreen && self.player_visible) {
+            if let Some(o) = self.overlay.as_mut().filter(|o| o.shown()) {
+                // Windows tells the video the cursor moved when the window
+                // over it goes; it didn't.
+                crate::video::note_cursor();
+                o.hide();
+                tlog("overlay: hidden");
+                self.preview.hide();
+                self.push_subtitle_view();
+            }
+            return;
+        }
+        if self.overlay.is_none() {
+            let (Some(main), Some(at)) = (self.hwnd, self.overlay_rect(None)) else { return };
+            let Some(o) = crate::overlay::Overlay::new(main, at) else {
+                tlog("overlay: could not make the controls window");
+                return;
+            };
+            wire_overlay(&o.ui);
+            self.overlay = Some(o);
+        }
+        self.mirror_overlay();
+        let at = self.overlay_rect(self.overlay.as_ref().map(|o| o.ui.get_window_height()));
+        let Some(o) = self.overlay.as_mut() else { return };
+        let Some(at) = at else { return };
+        let was = o.shown();
+        o.show(at);
+        if !was {
+            tlog(&format!("overlay: shown at {},{} {}x{}", at.left, at.top, at.right - at.left, at.bottom - at.top));
+            if std::env::var_os("VRV_TEST_PAGE").is_some() {
+                Timer::single_shot(Duration::from_millis(1500), || with_app(|a| a.test_overlay_snapshot()));
+            }
+        }
+        if !o.attach() {
+            Timer::single_shot(Duration::from_millis(30), || with_app(|a| a.attach_overlay(1)));
+        }
+        if !was {
+            self.push_subtitle_view();
+        }
+    }
+
+    /// Test runs: the controls' window as Slint draws it (an offscreen
+    /// render, so the look and its alpha, not what DWM shows) to
+    /// <data dir>\overlay-test.png, and the alpha down its middle.
+    fn test_overlay_snapshot(&self) {
+        let Some(o) = self.overlay.as_ref().filter(|o| o.shown()) else { return };
+        match o.ui.window().take_snapshot() {
+            Ok(buf) => {
+                let (w, h) = (buf.width(), buf.height());
+                let px = buf.as_bytes();
+                let a = |y: u32| px.get(((y * w + w / 2) * 4 + 3) as usize).copied().unwrap_or(0);
+                let rows: Vec<String> = [0, h / 4, h / 2, h * 3 / 4, h.saturating_sub(1)].iter().map(|&y| format!("y={y} a={}", a(y))).collect();
+                let path = library::data_dir().join("overlay-test.png");
+                let saved = image::save_buffer(&path, px, w, h, image::ColorType::Rgba8).is_ok();
+                tlog(&format!("overlay snapshot {w}x{h} {} saved={saved}", rows.join(" ")));
+            }
+            Err(e) => tlog(&format!("overlay snapshot: {e}")),
+        }
+    }
+
+    /// The controls' native window is made on a later turn of the event
+    /// loop than their first show: take it then (and put it in place).
+    fn attach_overlay(&mut self, attempt: u32) {
+        let at = self.overlay_rect(self.overlay.as_ref().map(|o| o.ui.get_window_height()));
+        let Some(o) = self.overlay.as_mut() else { return };
+        if o.attach() {
+            if let Some(at) = at {
+                o.place(at);
+            }
+            tlog(&format!("overlay: window attached after {attempt} attempt(s)"));
+        } else if attempt < 40 {
+            Timer::single_shot(Duration::from_millis(30), move || with_app(move |a| a.attach_overlay(attempt + 1)));
+        } else {
+            tlog("overlay: the controls window never appeared");
+        }
+    }
+
+    /// Screen rectangle of the fullscreen controls: the bottom `height`
+    /// logical px of the video (a first guess while they don't exist yet).
+    fn overlay_rect(&self, height: Option<f32>) -> Option<windows::Win32::Foundation::RECT> {
+        let (Some(ui), Some(main)) = (self.ui(), self.hwnd) else { return None };
+        let s = ui.window().scale_factor();
+        let r = |l: f32| (l * s).round() as i32;
+        let (x, y) = (r(ui.get_video_x()), r(ui.get_video_y()));
+        let (right, bottom) = (r(ui.get_video_x() + ui.get_video_w()), r(ui.get_video_y() + ui.get_video_h()));
+        if right <= x || bottom <= y {
+            return None;
+        }
+        let h = r(height.unwrap_or(220.0)).min(bottom - y);
+        let mut pt = windows::Win32::Foundation::POINT { x, y: bottom - h };
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(main, &mut pt);
+        }
+        Some(windows::Win32::Foundation::RECT { left: pt.x, top: pt.y, right: pt.x + (right - x), bottom: pt.y + h })
+    }
+
+    /// The controls follow the video's place (drawer opened, window resized).
+    fn place_overlay(&self) {
+        let Some(o) = self.overlay.as_ref().filter(|o| o.shown()) else { return };
+        if let Some(at) = self.overlay_rect(Some(o.ui.get_window_height())) {
+            o.place(at);
+        }
+    }
+
+    /// The fullscreen controls show what the main window's would.
+    fn mirror_overlay(&self) {
+        let (Some(o), Some(ui)) = (self.overlay.as_ref(), self.ui()) else { return };
+        let b = &o.ui;
+        b.set_now_show(ui.get_now_show());
+        b.set_now_title(ui.get_now_title());
+        b.set_paused(ui.get_paused());
+        b.set_position(ui.get_position());
+        b.set_duration(ui.get_duration());
+        b.set_volume(ui.get_volume());
+        b.set_muted(ui.get_muted());
+        b.set_has_next(ui.get_has_next());
+        b.set_audio_label(ui.get_audio_label());
+        b.set_sub_label(ui.get_sub_label());
+        b.set_audio_visible(ui.get_audio_visible());
+        b.set_audio_on(ui.get_audio_on());
+        b.set_subs_on(ui.get_subs_on());
+        b.set_episodes_on(self.drawer_open && self.drawer_tab == "episodes");
+        b.set_enhance_on(self.drawer_open && self.drawer_tab != "episodes");
+        b.set_chapter_marks(ui.get_chapter_marks());
+        b.set_skip_label(ui.get_skip_label());
+        b.set_rate_label(ui.get_rate_label());
+        b.set_toasts(ui.get_toasts());
+    }
+
+    /// The subtitle style to the engine. While the fullscreen controls show,
+    /// the lines sit above them (as in Veyra's own player: the controls'
+    /// height and 24 px, logical).
+    fn push_subtitle_view(&self) {
+        let Some(e) = &self.engine else { return };
+        let p = &self.store.subtitles;
+        let lift = self.overlay.as_ref().filter(|o| o.shown()).map_or(0, |o| o.ui.get_controls_height().round() as i32 + 24);
+        let _ = e.set_subtitle_view(p.scale, p.background, p.bottom_margin + lift);
+    }
+
+    /// The mouse is over the fullscreen controls' seek bar (see seek_hover).
+    fn overlay_seek_hover(&mut self, t: f64, x: f32, bar_top: f32) {
+        let at = self.overlay.as_ref().and_then(|o| o.hwnd().map(|h| (h, o.ui.window().scale_factor())));
+        let (Some((owner, s)), Some(file)) = (at, self.file.clone()) else {
+            return self.preview.hide();
+        };
+        if t < 0.0 || !self.player_visible || self.failed || self.torrents.streaming(&file).is_some() {
+            return self.preview.hide();
+        }
+        self.preview.hover(owner, &file, t, x * s, bar_top * s, s);
     }
 
     fn current_show(&self) -> Option<library::Show> {
@@ -4330,6 +4678,11 @@ impl App {
 
     fn render_tracks_panel(&self, ui: &MainWindow) {
         let t = &self.tracks;
+        // The show's remembered picks, marked where this file has them.
+        let kept = self.kept_tracks();
+        let kept_audio = kept.as_ref().and_then(|m| m.audio.as_ref()).and_then(|c| matching_track(c, &t.audio, false));
+        let kept_sub = kept.as_ref().and_then(|m| m.subtitle.as_ref()).map(|c| if c.off { None } else { matching_track(c, &t.subs, true).or(Some(usize::MAX)) });
+        let show_tag = |on: bool| model(if on { vec![ss("This show")] } else { Vec::new() });
         let audio: Vec<TrackItem> = t
             .audio
             .iter()
@@ -4340,12 +4693,15 @@ impl App {
                 sub: ss([a.codec.to_uppercase(), chan_name(a.channels)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")),
                 on: Some(a.stream_index) == t.audio_sel,
                 enabled: true,
-                tags: model(Vec::new()),
+                tags: show_tag(kept_audio == Some(i)),
             })
             .collect();
-        let mut subs = vec![TrackItem { id: -1, title: ss("Off"), sub: ss(""), on: t.sub_sel.is_none(), enabled: true, tags: model(Vec::new()) }];
+        let mut subs = vec![TrackItem { id: -1, title: ss("Off"), sub: ss(""), on: t.sub_sel.is_none(), enabled: true, tags: show_tag(kept_sub == Some(None)) }];
         for (i, s) in t.subs.iter().enumerate() {
-            let tags: Vec<SharedString> = [(!s.embedded, "File"), (s.ass, "ASS"), (s.bitmap, "Image")].into_iter().filter(|x| x.0).map(|x| ss(x.1)).collect();
+            let mut tags: Vec<SharedString> = [(!s.embedded, "File"), (s.ass, "ASS"), (s.bitmap, "Image")].into_iter().filter(|x| x.0).map(|x| ss(x.1)).collect();
+            if kept_sub == Some(Some(i)) {
+                tags.push(ss("This show"));
+            }
             subs.push(TrackItem {
                 id: i as i32,
                 title: ss(track_title(s, i, "Subtitle")),
@@ -4369,6 +4725,7 @@ impl App {
             second_enabled: !choices.is_empty(),
             second_opts: model(choices.iter().map(|&i| Opt { value: ss(i.to_string()), label: ss(track_title(&t.subs[i], i, "Subtitle")) }).collect::<Vec<_>>()),
             second_index: t.sub2.and_then(|s| choices.iter().position(|&i| i == s)).map(|p| p as i32).unwrap_or(-1),
+            kept: kept.is_some(),
         });
     }
 
@@ -4406,6 +4763,19 @@ impl App {
                 self.render_drawer();
             }
             "fMute" => self.set_volume(self.volume, !on),
+            "fTrackForget" => {
+                if let Some(k) = self.track_key.clone() {
+                    if self.store.show_tracks.remove(&k).is_some() {
+                        self.store.save();
+                        self.toast("This show's track picks are forgotten");
+                    }
+                }
+                self.audio_pick_pending = false;
+                self.sub_pick_pending = false;
+                if let Some(ui) = self.ui() {
+                    self.render_tracks_panel(&ui);
+                }
+            }
             "fSubBg" => self.sub_view(None, Some(on), None),
             "fVrr" => {
                 self.store.playback.variable_refresh = on;
@@ -4551,8 +4921,8 @@ impl App {
         }
         let p = self.store.subtitles.clone();
         self.store.save();
+        self.push_subtitle_view();
         if let Some(e) = &self.engine {
-            let _ = e.set_subtitle_view(p.scale, p.background, p.bottom_margin);
             let _ = e.set_subtitle_language(&p.language);
         }
         if let Some(ui) = self.ui() {
@@ -4569,6 +4939,43 @@ impl App {
         let (audio, audio_sel) = e.audio_tracks().unwrap_or_default();
         let subs = e.subtitle_tracks().ok();
         let sub2 = e.secondary_subtitle();
+        // The show's remembered audio, once this file's tracks are in.
+        if self.audio_pick_pending && !audio.is_empty() {
+            self.audio_pick_pending = false;
+            let kept = self.kept_tracks().and_then(|m| m.audio);
+            if let Some(i) = kept.and_then(|c| matching_track(&c, &audio, false)).filter(|&i| Some(audio[i].stream_index) != audio_sel) {
+                let session = e.snapshot().map(|s| s.session_id).unwrap_or(0);
+                tlog(&format!("show's audio pick: track {i} ({})", track_title(&audio[i], i, "Track")));
+                if e.select_audio_track(session, audio[i].stream_index).is_ok() {
+                    self.tell_track_pick(&format!("Audio: {}", track_title(&audio[i], i, "Track")));
+                    return self.send_tracks(true);
+                }
+            }
+        }
+        // The show's remembered subtitle: looked for again as tracks get
+        // listed (files beside the video come before the ones inside it),
+        // until the viewer picks one themselves.
+        if self.sub_pick_pending {
+            if let Some(list) = subs.as_ref().filter(|l| !l.tracks.is_empty()) {
+                match self.kept_tracks().and_then(|m| m.subtitle) {
+                    Some(c) => {
+                        let want = if c.off { Some(None) } else { matching_track(&c, &list.tracks, true).map(Some) };
+                        if let Some(w) = want.filter(|w| *w != list.selected) {
+                            tlog(&format!("show's subtitle pick: {w:?} of {}", list.tracks.len()));
+                            if e.select_subtitle(w).is_ok() {
+                                self.tell_track_pick(&match w {
+                                    Some(i) => format!("Subtitles: {}", track_title(&list.tracks[i], i, "Subtitle")),
+                                    None => "Subtitles off".into(),
+                                });
+                                return self.send_tracks(true);
+                            }
+                            self.sub_pick_pending = false;
+                        }
+                    }
+                    None => self.sub_pick_pending = false,
+                }
+            }
+        }
         // The saved second-track preference, once this file's tracks are in.
         if self.sub2_auto && sub2.is_none() {
             if let Some(list) = &subs {
@@ -4629,11 +5036,48 @@ impl App {
         ui.set_subs_on(s.is_some());
     }
 
+    /// The viewer picked a subtitle track (list or key): used now and kept
+    /// for the show's other episodes.
     fn select_sub(&mut self, i: i32) {
         if let Some(e) = &self.engine {
             let _ = e.select_subtitle((i >= 0).then_some(i as usize));
         }
+        self.sub_pick_pending = false;
+        let choice = if i < 0 { Some(library::TrackChoice { off: true, ..Default::default() }) } else { track_choice(&self.tracks.subs, i as usize, true) };
+        self.remember_track(choice, true);
         self.send_tracks(true);
+    }
+
+    /// The viewer picked an audio track (list or key): kept for the show.
+    fn audio_picked(&mut self, stream: i32) {
+        self.audio_pick_pending = false;
+        let i = self.tracks.audio.iter().position(|t| t.stream_index == stream);
+        let choice = i.and_then(|i| track_choice(&self.tracks.audio, i, false));
+        self.remember_track(choice, false);
+    }
+
+    /// The show's remembered track picks (Store::show_tracks).
+    fn kept_tracks(&self) -> Option<library::ShowTracks> {
+        self.track_key.as_ref().and_then(|k| self.store.show_tracks.get(k)).cloned()
+    }
+
+    fn remember_track(&mut self, choice: Option<library::TrackChoice>, sub: bool) {
+        let (Some(key), Some(c)) = (self.track_key.clone(), choice) else { return };
+        let kept = self.store.show_tracks.entry(key).or_default();
+        let slot = if sub { &mut kept.subtitle } else { &mut kept.audio };
+        if slot.as_ref() != Some(&c) {
+            tlog(&format!("kept for the show: {} {c:?}", if sub { "subtitle" } else { "audio" }));
+            *slot = Some(c);
+            self.store.save();
+        }
+    }
+
+    /// Once per file: the show's remembered pick was used.
+    fn tell_track_pick(&mut self, what: &str) {
+        if !self.track_pick_told {
+            self.track_pick_told = true;
+            self.toast(&format!("{what} (as picked for this show)"));
+        }
     }
 
     fn cycle_audio(&mut self) {
@@ -4648,6 +5092,7 @@ impl App {
             let session = e.snapshot().map(|s| s.session_id).unwrap_or(0);
             let _ = e.select_audio_track(session, a[n].stream_index);
         }
+        self.audio_picked(a[n].stream_index);
         self.send_tracks(true);
         self.toast(&format!("Audio: {}", track_title(&a[n], n, "Track")));
     }
@@ -4673,7 +5118,17 @@ impl App {
 
     // ---------------------------------------------------------------- keyboard
 
+    /// A key pressed in the main window: its action, then the cursor (and
+    /// in fullscreen the controls) show again for a while.
     fn key(&mut self, text: &str, modded: bool) -> bool {
+        let used = self.key_action(text, modded);
+        if self.player_visible && self.file.is_some() {
+            self.peek_controls();
+        }
+        used
+    }
+
+    fn key_action(&mut self, text: &str, modded: bool) -> bool {
         use slint::platform::Key;
         tlog(&format!("key {text:?} modded={modded}"));
         if self.find.is_some() {
@@ -5018,6 +5473,9 @@ impl App {
 // ---------------------------------------------------------------- chapters, Up next, speed, screenshots
 
 const RATES: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// No mouse movement or key this long: the fullscreen controls and the
+/// cursor over the picture go.
+const PEEK_IDLE: Duration = Duration::from_secs(5);
 /// Seconds of "Up next" countdown before the next episode plays.
 const UPNEXT_SECONDS: i32 = 8;
 /// Bytes of the next episode read ahead so it opens without waiting on the disk.
@@ -5284,10 +5742,19 @@ impl App {
     fn test_hover(&mut self, frac: f64) {
         let Some(ui) = self.ui() else { return };
         let dur = self.stats.as_ref().map(|s| s.duration_s).unwrap_or(0.0);
-        let (bx, by, bw) = (ui.get_seek_bar_x(), ui.get_seek_bar_y(), ui.get_seek_bar_w());
-        tlog(&format!("test hover {frac} bar=({bx},{by},{bw}) duration={dur:.1}"));
+        // In fullscreen the seek bar is the controls' window's.
+        if self.fullscreen {
+            self.peek_controls();
+        }
+        let overlay_bar = self.overlay.as_ref().filter(|o| o.shown()).map(|o| (o.ui.get_seek_x(), o.ui.get_seek_y(), o.ui.get_seek_w()));
+        let (bx, by, bw) = overlay_bar.unwrap_or((ui.get_seek_bar_x(), ui.get_seek_bar_y(), ui.get_seek_bar_w()));
+        tlog(&format!("test hover {frac} bar=({bx},{by},{bw}) duration={dur:.1} overlay={}", overlay_bar.is_some()));
         self.preview.test_keep = true;
-        self.seek_hover(frac * dur, bx + frac as f32 * bw, by);
+        if overlay_bar.is_some() {
+            self.overlay_seek_hover(frac * dur, bx + frac as f32 * bw, by);
+        } else {
+            self.seek_hover(frac * dur, bx + frac as f32 * bw, by);
+        }
         Timer::single_shot(Duration::from_millis(2500), || with_app(|a| a.test_hover_report()));
     }
 
@@ -5315,6 +5782,66 @@ impl App {
         let path = library::data_dir().join("preview-test.png");
         let saved = image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8).is_ok();
         tlog(&format!("test hover popup={},{} {}x{} window={},{} saved={saved}", r.left, r.top, w, h, win.left, win.top));
+    }
+}
+
+#[cfg(test)]
+mod track_memory_tests {
+    use super::{matching_track, track_choice};
+
+    fn t(lang: &str, name: &str, codec: &str, embedded: bool) -> player::Track {
+        player::Track {
+            stream_index: 0,
+            language: lang.into(),
+            name: name.into(),
+            codec: codec.into(),
+            channels: 0,
+            embedded,
+            usable: true,
+            ass: codec == "ass",
+            bitmap: false,
+        }
+    }
+
+    #[test]
+    fn the_same_track_is_found_in_another_episode() {
+        // Episode 1: Signs first, the full track second; the viewer took the full one.
+        let ep1 = [t("jpn", "Japanese", "ass", true), t("eng", "Signs & Songs", "ass", true), t("eng", "Full Subtitles", "ass", true)];
+        let c = track_choice(&ep1, 2, true).unwrap();
+        assert_eq!((c.language.as_str(), c.nth, c.embedded), ("English", 1, true));
+        // Episode 2 lists them the other way round: the title decides.
+        let ep2 = [t("eng", "Full Subtitles", "ass", true), t("eng", "Signs & Songs", "ass", true)];
+        assert_eq!(matching_track(&c, &ep2, true), Some(0));
+        // Titles that change per episode: the second English track again.
+        let ep3 = [t("eng", "Signs [Group]", "ass", true), t("eng", "Dialogue [Group]", "ass", true)];
+        assert_eq!(matching_track(&c, &ep3, true), Some(1));
+        // One English track: that one.
+        assert_eq!(matching_track(&c, &[t("jpn", "", "ass", true), t("eng", "", "ass", true)], true), Some(1));
+        // No English at all: none (the default pick stays).
+        assert_eq!(matching_track(&c, &[t("jpn", "", "ass", true)], true), None);
+    }
+
+    #[test]
+    fn a_track_inside_the_file_never_matches_a_file_beside_it() {
+        let c = track_choice(&[t("eng", "English", "subrip", true)], 0, true).unwrap();
+        // Sidecar files are listed before the tracks inside the video: wait for those.
+        let sidecar_only = [t("", "Show - 02.en.srt", "subrip", false)];
+        assert_eq!(matching_track(&c, &sidecar_only, true), None);
+        let listed = [t("", "Show - 02.en.srt", "subrip", false), t("eng", "English", "subrip", true)];
+        assert_eq!(matching_track(&c, &listed, true), Some(1));
+        // And a picked file beside the video finds the next episode's file.
+        let f = track_choice(&listed, 0, true).unwrap();
+        assert_eq!((f.language.as_str(), f.embedded), ("English", false));
+        assert_eq!(matching_track(&f, &[t("eng", "English", "subrip", true), t("", "Show - 03.en.srt", "subrip", false)], true), Some(1));
+    }
+
+    #[test]
+    fn audio_by_language_then_title() {
+        let ep1 = [t("jpn", "Japanese 2.0", "flac", true), t("eng", "English 5.1", "eac3", true)];
+        let c = track_choice(&ep1, 0, false).unwrap();
+        assert_eq!(c.language, "Japanese");
+        let ep2 = [t("eng", "English 5.1", "eac3", true), t("jpn", "Japanese 2.0", "flac", true)];
+        assert_eq!(matching_track(&c, &ep2, false), Some(1));
     }
 }
 

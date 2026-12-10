@@ -11,6 +11,8 @@ import { Drawer } from "drawer.slint";
 import { MatchModal } from "modal.slint";
 import { RenameModal } from "rename.slint";
 import { Splash } from "splash.slint";
+// The fullscreen controls' own window (src/overlay.rs).
+export { ControlsWindow } from "bar.slint";
 // For the Rust side: Theme.custom-bg follows Settings > Appearance.
 export { Theme }
 
@@ -75,7 +77,6 @@ export component MainWindow inherits Window {
     // ---- player ----
     in property <bool> player-visible;
     in property <bool> fullscreen;
-    in property <bool> peek;
     in property <string> now-show;
     in property <string> now-title;
     in property <string> video-hint;
@@ -234,6 +235,8 @@ export component MainWindow inherits Window {
     callback set-volume(float);
     callback toggle-fullscreen();
     callback controls-hover(bool);
+    // The mouse wheel over the video or its controls (PlayerPage): volume.
+    callback wheel(float);
     callback skip();
     callback rate-click();
     callback screenshot();
@@ -778,7 +781,6 @@ export component MainWindow inherits Window {
         player := PlayerPage {
             visible: player-visible;
             fs: fullscreen;
-            peek: peek;
             now-show: now-show;
             now-title: now-title;
             video-hint: video-hint;
@@ -850,6 +852,9 @@ export component MainWindow inherits Window {
             }
             controls-hover(h) => {
                 root.controls-hover(h);
+            }
+            wheel(n) => {
+                root.wheel(n);
             }
             skip => {
                 root.skip();

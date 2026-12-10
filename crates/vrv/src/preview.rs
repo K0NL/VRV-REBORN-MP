@@ -180,14 +180,15 @@ impl Popup {
             }
             let _ = DeleteDC(mem);
             ReleaseDC(None, screen);
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            // On top: in fullscreen the controls' own window is under it.
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         keep.then_some(px)
     }
 
     fn move_to(&self, x: i32, y: i32) {
         unsafe {
-            let _ = SetWindowPos(self.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
 
@@ -262,7 +263,8 @@ pub struct Preview {
 
 impl Preview {
     /// The mouse is over the seek bar at `t` seconds; `x` and `bar_top` are
-    /// physical client pixels of the main window.
+    /// physical client pixels of `owner`: the main window, or in fullscreen
+    /// the controls' own window (the popup belongs to the main window).
     pub fn hover(&mut self, owner: HWND, file: &str, t: f64, x: f32, bar_top: f32, scale: f32) {
         if self.file != file {
             self.reset();
@@ -270,7 +272,7 @@ impl Preview {
             self.generation += 1;
         }
         if self.popup.is_none() {
-            self.popup = Popup::create(owner);
+            self.popup = Popup::create(unsafe { GetAncestor(owner, GA_ROOTOWNER) });
         }
         self.owner = owner;
         self.hovering = true;

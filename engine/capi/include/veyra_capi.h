@@ -267,8 +267,8 @@ VEYRA_API int veyra_sub_set_language(veyra_engine* e, const char* lang);
 VEYRA_API int veyra_sub_set_view(veyra_engine* e, double scale, int background, int bottom_margin);
 VEYRA_API int veyra_sub_set_offset(veyra_engine* e, int32_t offset_ms);
 /* Call on the UI thread ~30x/s while playing: collects loaded tracks and
- * draws the current subtitles in a layered window over the video window.
- * Requires the exe manifest to declare Windows 8+ (layered child windows). */
+ * draws the current subtitles into the video's swap chain (Veyra 2.2.5's
+ * in-swapchain compositor; no window sits over the video). */
 VEYRA_API int veyra_sub_tick(veyra_engine* e);
 
 /* ---- Presentation and G-SYNC (v5) ------------------------------------- */

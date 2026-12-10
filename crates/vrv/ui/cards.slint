@@ -13,6 +13,10 @@ export component Art inherits Rectangle {
     in property <string> initials;
     in property <bool> show-initials: true;
     in property <length> initials-size: 34px;
+    // Set here, not only where Art is used: Slint's compiler gives the clip
+    // the corner radius of a binding in this element, and without one the
+    // picture is clipped square and its corners stick out of the card.
+    border-radius: 0px;
     clip: true;
     background: @linear-gradient(160deg, c2 0%, #0b1222 75%);
     if !has-img: Rectangle {

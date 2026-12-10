@@ -1,15 +1,20 @@
 //! Online show metadata from AniList (graphql.anilist.co): titles, cover,
 //! banner, description, genres, year, score, total episodes, and per-episode
 //! titles/thumbnails where AniList has them (its `streamingEpisodes`).
+//! Episode details come from MyAnimeList (through Jikan, api.jikan.moe) and
+//! Kitsu (kitsu.io) too: their titles fill AniList's gaps and tell whether
+//! AniList's list is the entry's own (see list_is_own).
 //!
 //! Privacy: the only thing sent is a show name to search for (or an AniList
-//! id). No paths, files or watch history. Off switch in Settings.
+//! id), and the show's AniList / MyAnimeList ids to Kitsu and Jikan. No
+//! paths, files or watch history. Off switch in Settings.
 //!
 //! Stored in %APPDATA%\VRV-REBORN\metadata.json; images are cached once in
 //! %APPDATA%\VRV-REBORN\meta\<anilist id>\ (ShowMeta holds "<id>/<file>").
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -27,9 +32,26 @@ const KITSU: &str = "https://kitsu.io/api/edge";
 const KITSU_GAP: Duration = Duration::from_millis(400);
 /// Kitsu pages hold at most 20 episodes; long shows stop after this many pages.
 const KITSU_MAX_PAGES: usize = 15;
+const JIKAN: &str = "https://api.jikan.moe/v4";
+/// Jikan allows 3 requests a second and 60 a minute (its API docs, read
+/// 2026-12-10): one a second keeps under both.
+const JIKAN_GAP: Duration = Duration::from_millis(1100);
+/// Jikan pages hold 100 episodes; long shows stop after this many pages.
+const JIKAN_MAX_PAGES: u32 = 15;
+/// After Jikan couldn't be reached it's left alone this long (seconds),
+/// twice as long after each further failure, up to JIKAN_PAUSE_MAX.
+const JIKAN_PAUSE: u64 = 600;
+const JIKAN_PAUSE_MAX: u64 = 6 * 3600;
+/// A show whose MyAnimeList episodes were missed is tried again (one show at
+/// a time) once its details are this old (seconds).
+const MAL_RETRY: u64 = 6 * 3600;
+/// What episode details hold. 2: MyAnimeList's episodes, and AniList's list
+/// checked against them and Kitsu's. Older details are rebuilt once.
+const DETAILS_VERSION: u32 = 2;
+const USER_AGENT: &str = "VRV-REBORN-MP (personal media player)";
 
-/// Per-episode details from Kitsu (synopsis, Japanese title, air date,
-/// length) and AniList's airing schedule.
+/// Per-episode details from Kitsu and MyAnimeList (synopsis, Japanese title,
+/// air date, length, filler/recap) and AniList's airing schedule.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EpisodeInfo {
     #[serde(default)]
@@ -43,6 +65,11 @@ pub struct EpisodeInfo {
     pub length_min: Option<u32>,
     #[serde(default)]
     pub synopsis: String,
+    /// MyAnimeList marks the episode filler / a recap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filler: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recap: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -77,6 +104,13 @@ pub struct ShowMeta {
     /// Episode details were looked up (older metadata.json files lack them).
     #[serde(default)]
     pub details_checked: bool,
+    /// DETAILS_VERSION when they were.
+    #[serde(default)]
+    pub details_version: u32,
+    /// The entry is on MyAnimeList but Jikan couldn't be reached: tried again
+    /// later (MAL_RETRY).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mal_missed: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -91,6 +125,10 @@ pub struct MetaStore {
     pub cache_dir: PathBuf,
     #[serde(skip)]
     pending: HashSet<String>,
+    /// The show being tried again for its MyAnimeList episodes (while it's
+    /// pending, no other is).
+    #[serde(skip)]
+    mal_probe: Option<String>,
 }
 
 fn yes() -> bool {
@@ -159,21 +197,32 @@ impl MetaStore {
         }
         let now = crate::library::now();
         let mut n = 0;
+        // One show at a time is tried again for MyAnimeList's episodes, and
+        // none while Jikan is known to be down.
+        let mut probing = self.mal_probe.as_ref().is_some_and(|k| self.pending.contains(k)) || jikan_paused();
         for (key, query) in shows {
             if self.pending.contains(key) {
                 continue;
             }
+            let fetch = |m: &ShowMeta| Some(Job::Fetch { key: key.clone(), id: m.id.unwrap_or_default(), manual: m.manual, query: m.query.clone() });
+            let mut probe = false;
             let job = match self.shows.get(key) {
                 None if !query.trim().is_empty() => Some(Job::Lookup { key: key.clone(), query: query.clone() }),
                 Some(m) if m.not_found && !m.manual && now.saturating_sub(m.fetched) > 86_400 && !query.trim().is_empty() => {
                     Some(Job::Lookup { key: key.clone(), query: query.clone() })
                 }
-                // Matched before episode details existed: load them once.
-                Some(m) if m.id.is_some() && !m.details_checked => {
-                    Some(Job::Fetch { key: key.clone(), id: m.id.unwrap(), manual: m.manual, query: m.query.clone() })
+                // Matched before these episode details existed: load them once.
+                Some(m) if m.id.is_some() && (!m.details_checked || m.details_version < DETAILS_VERSION) => fetch(m),
+                Some(m) if m.id.is_some() && m.mal_missed && !probing && now.saturating_sub(m.fetched) > MAL_RETRY => {
+                    probe = true;
+                    fetch(m)
                 }
                 _ => None,
             };
+            if probe {
+                probing = true;
+                self.mal_probe = Some(key.clone());
+            }
             if let Some(job) = job {
                 self.pending.insert(key.clone());
                 let _ = jobs.send(job);
@@ -233,10 +282,7 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + Sync
     let (tx, rx): (Sender<Job>, Receiver<Job>) = channel();
     let (build_tx, build_rx): (Sender<Build>, Receiver<Build>) = channel();
     let notify = std::sync::Arc::new(notify);
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(20))
-        .user_agent("VRV-REBORN-MP (personal media player)")
-        .build();
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).user_agent(USER_AGENT).build();
     {
         let (notify, agent) = (notify.clone(), agent.clone());
         std::thread::Builder::new()
@@ -473,38 +519,101 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
     let cover = img(m.pointer("/coverImage/extraLarge").and_then(Value::as_str), "cover");
     let banner = img(m.get("bannerImage").and_then(Value::as_str), "banner");
 
-    let mut episode_titles = BTreeMap::new();
-    let mut episode_thumbs = BTreeMap::new();
+    // AniList's episode list (Crunchyroll's, through AniList): number, title
+    // when it's a real one (not "Untitled" or "Episode 5"), thumbnail.
+    let mut listed: Vec<(u32, Option<String>, Option<String>)> = Vec::new();
     for e in m.get("streamingEpisodes").and_then(Value::as_array).into_iter().flatten() {
         let raw = e.get("title").and_then(Value::as_str).unwrap_or("");
-        if let Some((n, t)) = parse_episode_title(raw) {
-            episode_titles.entry(n).or_insert(t);
-            if !episode_thumbs.contains_key(&n) {
-                if let Some(f) = img(e.get("thumbnail").and_then(Value::as_str), &format!("ep{n}")) {
-                    episode_thumbs.insert(n, f);
-                }
-            }
+        if let Some((n, t)) = parse_episode_title(raw).filter(|(n, _)| !listed.iter().any(|(x, ..)| x == n)) {
+            let thumb = e.get("thumbnail").and_then(Value::as_str).map(String::from);
+            listed.push((n, Some(t).filter(|t| crate::rename::real_title(t)), thumb));
         }
     }
 
-    // Episode details: Kitsu (found through the AniList or MyAnimeList id),
-    // plus air dates from AniList's schedule for episodes Kitsu lacks.
-    let mut episode_info: BTreeMap<u32, EpisodeInfo> = BTreeMap::new();
-    let kitsu_id = id.and_then(|i| kitsu_anime_id(agent, "anilist/anime", i))
-        .or_else(|| m.get("idMal").and_then(Value::as_i64).and_then(|i| kitsu_anime_id(agent, "myanimelist/anime", i)));
-    if let Some(kid) = kitsu_id {
-        for (n, info, thumb) in kitsu_episodes(agent, &kid) {
-            if !episode_thumbs.contains_key(&n) && n <= 200 {
-                if let Some(f) = img(thumb.as_deref(), &format!("ep{n}")) {
-                    episode_thumbs.insert(n, f);
-                }
+    // Episode details: Kitsu (found through the AniList or MyAnimeList id)
+    // and MyAnimeList (through Jikan).
+    let mal_id = m.get("idMal").and_then(Value::as_i64).filter(|i| *i > 0);
+    let kitsu_id = id.and_then(|i| kitsu_anime_id(agent, "anilist/anime", i)).or_else(|| mal_id.and_then(|i| kitsu_anime_id(agent, "myanimelist/anime", i)));
+    let kitsu = kitsu_id.map(|kid| kitsu_episodes(agent, &kid)).unwrap_or_default();
+    let mal = mal_id.and_then(mal_episodes);
+    let mal_missed = mal_id.is_some() && mal.is_none();
+    let mal = mal.unwrap_or_default();
+
+    // Crunchyroll's listing sometimes puts another season's episodes under
+    // an entry (Tokyo Ghoul √A carried Tokyo Ghoul's, The Apothecary Diaries
+    // its second season's): AniList's list is left out when MyAnimeList's
+    // and Kitsu's names for the entry's episodes say it isn't its own.
+    let mut names: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for k in &kitsu {
+        names.entry(k.n).or_default().extend(k.names.iter().cloned());
+    }
+    for e in &mal {
+        names.entry(e.n).or_default().extend([&e.title, &e.title_romaji].into_iter().filter(|t| crate::rename::real_title(t)).cloned());
+    }
+    let ours: Vec<(u32, &str)> = listed.iter().filter_map(|(n, t, _)| t.as_deref().map(|t| (*n, t))).collect();
+    let check = list_check(&ours, &names);
+    let own = list_is_own(check);
+    if let Some((matched, of, offset)) = check {
+        let what = if own == Some(true) { "kept" } else { "left out: another season's" };
+        crate::app::tlog(&format!("meta: {title}: AniList's episode list matches {matched} of {of} by MyAnimeList's and Kitsu's (offset {offset}): {what}"));
+    }
+    if own == Some(false) {
+        // Its thumbnails were saved as ep<n>; Kitsu's go to kitsu-ep<n> instead.
+        for (n, ..) in &listed {
+            for ext in ["jpg", "png"] {
+                let _ = std::fs::remove_file(dir.join(format!("ep{n}.{ext}")));
             }
-            if !info.title.is_empty() {
-                episode_titles.entry(n).or_insert_with(|| info.title.clone());
+        }
+        listed.clear();
+    }
+
+    // Titles: AniList's, then MyAnimeList's, then Kitsu's. Thumbnails:
+    // AniList's, then Kitsu's (MyAnimeList has none).
+    let mut episode_titles = BTreeMap::new();
+    let mut episode_thumbs = BTreeMap::new();
+    for (n, t, thumb) in &listed {
+        if let Some(t) = t {
+            episode_titles.entry(*n).or_insert_with(|| t.clone());
+        }
+        if !episode_thumbs.contains_key(n) {
+            if let Some(f) = img(thumb.as_deref(), &format!("ep{n}")) {
+                episode_thumbs.insert(*n, f);
             }
-            episode_info.insert(n, info);
         }
     }
+    for e in &mal {
+        if crate::rename::real_title(&e.title) {
+            episode_titles.entry(e.n).or_insert_with(|| e.title.clone());
+        }
+    }
+    let kitsu_thumb = if own == Some(false) { "kitsu-ep" } else { "ep" };
+    let mut episode_info: BTreeMap<u32, EpisodeInfo> = BTreeMap::new();
+    for k in kitsu {
+        if !episode_thumbs.contains_key(&k.n) && k.n <= 200 {
+            if let Some(f) = img(k.thumb.as_deref(), &format!("{kitsu_thumb}{}", k.n)) {
+                episode_thumbs.insert(k.n, f);
+            }
+        }
+        if !k.info.title.is_empty() {
+            episode_titles.entry(k.n).or_insert_with(|| k.info.title.clone());
+        }
+        episode_info.insert(k.n, k.info);
+    }
+    for e in mal {
+        let i = episode_info.entry(e.n).or_default();
+        if i.title.is_empty() && crate::rename::real_title(&e.title) {
+            i.title = e.title;
+        }
+        if i.title_ja.is_empty() {
+            i.title_ja = e.title_ja;
+        }
+        if i.aired.is_empty() {
+            i.aired = e.aired;
+        }
+        i.filler = e.filler;
+        i.recap = e.recap;
+    }
+    // Air dates from AniList's schedule for episodes the others lack.
     for node in m.pointer("/airingSchedule/nodes").and_then(Value::as_array).into_iter().flatten() {
         let (Some(n), Some(at)) = (node.get("episode").and_then(Value::as_u64), node.get("airingAt").and_then(Value::as_i64)) else { continue };
         let e = episode_info.entry(n as u32).or_default();
@@ -533,6 +642,8 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
         episode_thumbs,
         episode_info,
         details_checked: true,
+        details_version: DETAILS_VERSION,
+        mal_missed,
     }
 }
 
@@ -549,8 +660,17 @@ fn kitsu_anime_id(agent: &ureq::Agent, site: &str, id: i64) -> Option<String> {
     v.get("included")?.as_array()?.iter().find(|i| i.get("type").and_then(Value::as_str) == Some("anime"))?.get("id")?.as_str().map(String::from)
 }
 
-/// (number, details, thumbnail url) for each episode Kitsu lists.
-fn kitsu_episodes(agent: &ureq::Agent, kitsu_id: &str) -> Vec<(u32, EpisodeInfo, Option<String>)> {
+/// One episode Kitsu lists.
+struct KitsuEpisode {
+    n: u32,
+    info: EpisodeInfo,
+    thumb: Option<String>,
+    /// All its real names (English, romaji): for list_is_own.
+    names: Vec<String>,
+}
+
+/// Each episode Kitsu lists, by number.
+fn kitsu_episodes(agent: &ureq::Agent, kitsu_id: &str) -> Vec<KitsuEpisode> {
     let mut out = Vec::new();
     for page in 0..KITSU_MAX_PAGES {
         let url = format!("{KITSU}/anime/{kitsu_id}/episodes?page[limit]=20&page[offset]={}&sort=number", page * 20);
@@ -564,9 +684,12 @@ fn kitsu_episodes(agent: &ureq::Agent, kitsu_id: &str) -> Vec<(u32, EpisodeInfo,
             let t = |k: &str| titles.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
             let mut title = s("canonicalTitle");
             // Kitsu fills missing titles with "Episode 12": not a real title.
-            if title.to_ascii_lowercase().starts_with("episode ") && title[8..].trim().chars().all(|c| c.is_ascii_digit()) {
+            if !crate::rename::real_title(&title) {
                 title.clear();
             }
+            let mut names: Vec<String> = [title.clone(), t("en"), t("en_us"), t("en_jp")].into_iter().filter(|n| crate::rename::real_title(n)).collect();
+            names.sort();
+            names.dedup();
             let synopsis = if s("synopsis").is_empty() { s("description") } else { s("synopsis") };
             let info = EpisodeInfo {
                 title,
@@ -574,15 +697,132 @@ fn kitsu_episodes(agent: &ureq::Agent, kitsu_id: &str) -> Vec<(u32, EpisodeInfo,
                 aired: s("airdate"),
                 length_min: a.get("length").and_then(Value::as_u64).map(|l| l as u32).filter(|l| *l > 0),
                 synopsis: synopsis.replace("\r\n", "\n"),
+                ..EpisodeInfo::default()
             };
             let thumb = a.pointer("/thumbnail/original").and_then(Value::as_str).map(String::from);
-            out.push((n as u32, info, thumb));
+            out.push(KitsuEpisode { n: n as u32, info, thumb, names });
         }
         if items.len() < 20 || v.pointer("/links/next").is_none() {
             break;
         }
     }
     out
+}
+
+/// One episode MyAnimeList lists (Jikan's /anime/{id}/episodes).
+#[derive(Debug, Default, PartialEq)]
+struct MalEpisode {
+    n: u32,
+    title: String,
+    title_romaji: String,
+    title_ja: String,
+    /// YYYY-MM-DD
+    aired: String,
+    filler: bool,
+    recap: bool,
+}
+
+/// Jikan isn't tried again before this (unix seconds); JIKAN_FAILS failures
+/// in a row so far.
+static JIKAN_PAUSED_UNTIL: AtomicU64 = AtomicU64::new(0);
+static JIKAN_FAILS: AtomicU32 = AtomicU32::new(0);
+
+/// Jikan couldn't be reached lately: it's left alone a while (JIKAN_PAUSE).
+pub fn jikan_paused() -> bool {
+    JIKAN_PAUSED_UNTIL.load(Ordering::Relaxed) > crate::library::now()
+}
+
+fn jikan_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    // A short wait to connect: while Jikan is down, a show's details
+    // shouldn't wait long on it.
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(20)).user_agent(USER_AGENT).build())
+}
+
+/// MyAnimeList's episode list for an entry, through Jikan (api.jikan.moe,
+/// which reads MyAnimeList's pages; no key needed). None when Jikan can't be
+/// reached or fails: it's then paused, and the show tried again later.
+fn mal_episodes(mal_id: i64) -> Option<Vec<MalEpisode>> {
+    if jikan_paused() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for page in 1..=JIKAN_MAX_PAGES {
+        match jikan_get(&format!("{JIKAN}/anime/{mal_id}/episodes?page={page}")) {
+            Ok(Some(v)) => {
+                out.extend(mal_page(&v));
+                if v.pointer("/pagination/has_next_page").and_then(Value::as_bool) != Some(true) {
+                    break;
+                }
+            }
+            // Not on MyAnimeList (404) or refused: nothing to add.
+            Ok(None) => break,
+            Err(e) => {
+                let fails = JIKAN_FAILS.fetch_add(1, Ordering::Relaxed).min(8);
+                let pause = (JIKAN_PAUSE << fails).min(JIKAN_PAUSE_MAX);
+                JIKAN_PAUSED_UNTIL.store(crate::library::now() + pause, Ordering::Relaxed);
+                crate::app::tlog(&format!("meta: MyAnimeList (Jikan) failed: {e}; left alone for {} min", pause / 60));
+                return None;
+            }
+        }
+    }
+    JIKAN_FAILS.store(0, Ordering::Relaxed);
+    Some(out)
+}
+
+/// One Jikan request, JIKAN_GAP after the last (builds run one at a time).
+/// Ok(None): Jikan answered that it has nothing (404 and the like).
+fn jikan_get(url: &str) -> Result<Option<Value>, String> {
+    for attempt in 0..3 {
+        std::thread::sleep(JIKAN_GAP);
+        match jikan_agent().get(url).set("Accept", "application/json").call() {
+            Ok(r) => {
+                let text = r.into_string().map_err(|e| e.to_string())?;
+                return serde_json::from_str(&text).map(Some).map_err(|e| format!("unreadable answer: {e}"));
+            }
+            Err(ureq::Error::Status(429, r)) if attempt < 2 => {
+                let secs = r.header("Retry-After").and_then(|s| s.parse::<u64>().ok()).unwrap_or(2).clamp(1, 30);
+                std::thread::sleep(Duration::from_secs(secs));
+            }
+            Err(ureq::Error::Status(code, _)) if code == 429 || code >= 500 => return Err(format!("HTTP {code}")),
+            Err(ureq::Error::Status(_, _)) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("rate limited".into())
+}
+
+/// The episodes on one page of Jikan's answer: {"data": [...], "pagination": ...}.
+fn mal_page(v: &Value) -> Vec<MalEpisode> {
+    let mut out = Vec::new();
+    for e in v.get("data").and_then(Value::as_array).into_iter().flatten() {
+        // An episode's "mal_id" is its number on MyAnimeList (Jikan reads it
+        // from the page's episode-number column).
+        let Some(n) = e.get("mal_id").and_then(Value::as_u64).filter(|n| (1..=10_000).contains(n)) else { continue };
+        let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let yes = |k: &str| e.get(k).and_then(Value::as_bool).unwrap_or(false);
+        out.push(MalEpisode {
+            n: n as u32,
+            title: s("title"),
+            title_romaji: s("title_romanji"),
+            title_ja: s("title_japanese"),
+            aired: iso_date(&s("aired")),
+            filler: yes("filler"),
+            recap: yes("recap"),
+        });
+    }
+    out
+}
+
+/// "2015-01-09T00:00:00+00:00" -> "2015-01-09" (anything else: "").
+fn iso_date(s: &str) -> String {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b.get(r).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
+    if digits(0..4) && b.get(4) == Some(&b'-') && digits(5..7) && b.get(7) == Some(&b'-') && digits(8..10) {
+        s[..10].to_string()
+    } else {
+        String::new()
+    }
 }
 
 /// Unix seconds -> "YYYY-MM-DD" (UTC).
@@ -621,10 +861,98 @@ mod details_tests {
         let kid = kitsu_anime_id(&agent, "anilist/anime", 154587).expect("mapping");
         let eps = kitsu_episodes(&agent, &kid);
         assert!(eps.len() >= 28, "got {}", eps.len());
-        let (n, e1, _) = &eps[0];
-        assert_eq!(*n, 1);
-        assert_eq!(e1.aired, "2023-09-29");
-        assert!(!e1.synopsis.is_empty());
+        let e1 = &eps[0];
+        assert_eq!(e1.n, 1);
+        assert_eq!(e1.info.aired, "2023-09-29");
+        assert!(!e1.info.synopsis.is_empty() && !e1.names.is_empty());
+    }
+
+    fn names_of(list: &[(u32, &str)]) -> BTreeMap<u32, Vec<String>> {
+        list.iter().map(|(n, t)| (*n, vec![t.to_string()])).collect()
+    }
+
+    #[test]
+    fn another_seasons_list_is_left_out() {
+        // Tokyo Ghoul √A on AniList carries Tokyo Ghoul's titles; Kitsu has √A's.
+        let ours = [(1, "Tragedy"), (2, "Incubation"), (3, "Dove"), (4, "Supper"), (5, "Scars"), (6, "Cloudburst")];
+        let kitsu = names_of(&[(1, "New Surge"), (2, "Dancing Flowers"), (3, "Hangman"), (4, "Deeper Layers"), (5, "Rift"), (6, "Thousand Paths")]);
+        assert_eq!(list_check(&ours, &kitsu).map(|c| c.0), Some(0));
+        assert_eq!(list_is_own(list_check(&ours, &kitsu)), Some(false));
+        // Tokyo Ghoul itself: Kitsu names it in romaji and English.
+        let mut own = names_of(&[(1, "Tragedy"), (2, "Incubation"), (3, "Dove"), (4, "Supper"), (5, "Scars")]);
+        own.get_mut(&1).unwrap().insert(0, "Higeki".into());
+        assert_eq!(list_is_own(list_check(&ours, &own)), Some(true));
+    }
+
+    #[test]
+    fn a_shows_names_in_every_title_dont_make_a_match() {
+        // Kaguya-sama's third season on AniList carries the first's titles.
+        let ours = [
+            (1, "I Will Make You Invite Me to a Movie / Kaguya Wants to Be Stopped / Kaguya Wants It"),
+            (2, "Kaguya Wants to Trade / Chika Wants to Go Somewhere / Miyuki Wants to Hide His Ignorance"),
+            (3, "Miyuki Shirogane Still Hasn't Done It / Kaguya Wants to Be Figured Out / Kaguya Wants to Walk"),
+            (4, "Kaguya Wants Affection / The Student Council Wants It to Be Said / Kaguya Wants Him to Send It / Miyuki Shirogane Wants to Talk"),
+            (5, "Kaguya Wants to Handle It / Miyuki Shirogane Wants to Show Off / Kaguya Wants to Be Covered"),
+            (6, "Yu Ishigami Wants to Live / Chika Fujiwara Wants to Test You / Kaguya Wants to Be Noticed"),
+        ];
+        let third = names_of(&[
+            (1, "Miko Iino Wants to Be Soothed / Kaguya Doesn’t Realize / Chika Fujiwara Wants to Battle"),
+            (2, "Miyuki Shirogane Wants to Mediate / Kaguya Wants to Distract Him / Kaguya Preemptively Strikes"),
+            (3, "Nagisa Kashiwagi Wants to Kill / Maki Shijo Wants to Take Action / Miyuki Shirogane Wants to Be Believed"),
+            (4, "Kaguya Shinomiya's Impossible Demand: \"A Cowrie a Swallow Gave Birth To\" Part 1 / Yu Ishigami Wants to Prove Himself Worthy / Chika Fujiwara Wants to Stay Over"),
+            (5, "Chika Fujiwara Wants to Beat a Rhythm / Ai Hayasaka Wants to Talk / Maki Shijo Wants Some Help"),
+            (6, "The Student Council Wants to Move Forward / Miyuki Shirogane Wants to Make Her Confess, Part 2 / Miyuki Shirogane Wants to Make Her Confess, Part 3"),
+        ]);
+        let check = list_check(&ours, &third);
+        assert_eq!(list_is_own(check), Some(false), "{check:?}");
+        // The first season's own names: every one.
+        assert_eq!(list_check(&ours, &names_of(&ours)), Some((6, 6, 0)));
+    }
+
+    #[test]
+    fn a_list_numbered_on_from_the_last_season_still_lines_up() {
+        // AniList numbers a second season 26-50, MyAnimeList 1-25 (made-up titles).
+        let ours = [(26, "Birdman in Golem Paradise"), (27, "Clouds Over the Harbor"), (28, "Lanterns at Midnight")];
+        let mal = names_of(&[(1, "Birdman in Golem Paradise"), (2, "Clouds Over the Harbor"), (3, "Lanterns at Midnight"), (4, "Quiet Rivers")]);
+        assert_eq!(list_check(&ours, &mal), Some((3, 3, -25)));
+        // Too few on either side to tell.
+        assert_eq!(list_check(&ours[..2], &mal), None);
+        assert_eq!(list_check(&ours, &names_of(&[(1, "Birdman in Golem Paradise")])), None);
+    }
+
+    /// Hits api.jikan.moe. Run: cargo test -p vrv jikan_live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn jikan_live() {
+        // Tokyo Ghoul √A on MyAnimeList: its own titles, not Tokyo Ghoul's.
+        let eps = mal_episodes(27899).expect("Jikan answers");
+        println!("{} episodes, first {:?}", eps.len(), eps.first());
+        assert_eq!(eps.len(), 12);
+        assert_eq!(eps[0].n, 1);
+        assert!(eps[0].aired.starts_with("2015-01"), "{}", eps[0].aired);
+        assert!(!crate::rename::alike(&eps[0].title, "Tragedy"), "{}", eps[0].title);
+    }
+
+    /// Jikan's answer as its published API spec describes it (api-docs.json:
+    /// anime_episodes + pagination).
+    #[test]
+    fn jikan_page_reads() {
+        let v: Value = serde_json::from_str(
+            r#"{"pagination":{"last_visible_page":2,"has_next_page":true},"data":[
+                {"mal_id":1,"url":null,"title":"New Surge","title_japanese":"新章","title_romanji":"Shinshou","aired":"2015-01-09T00:00:00+00:00","score":4.1,"filler":false,"recap":false,"forum_url":null},
+                {"mal_id":2,"url":null,"title":"Dancing Flowers","title_japanese":null,"title_romanji":null,"aired":null,"score":null,"filler":true,"recap":true,"forum_url":null},
+                {"mal_id":0,"title":"not an episode"},
+                {"title":"no number"}]}"#,
+        )
+        .unwrap();
+        let eps = mal_page(&v);
+        assert_eq!(eps.len(), 2);
+        assert_eq!(eps[0], MalEpisode { n: 1, title: "New Surge".into(), title_romaji: "Shinshou".into(), title_ja: "新章".into(), aired: "2015-01-09".into(), filler: false, recap: false });
+        assert_eq!((eps[1].n, eps[1].title_ja.as_str(), eps[1].aired.as_str(), eps[1].filler, eps[1].recap), (2, "", "", true, true));
+        assert_eq!(v.pointer("/pagination/has_next_page").and_then(Value::as_bool), Some(true));
+        for (s, want) in [("2015-01-09", "2015-01-09"), ("2015-1-9", ""), ("", ""), ("２０１５-01-09", ""), ("2015-01-09T00:00:00+00:00", "2015-01-09")] {
+            assert_eq!(iso_date(s), want, "{s}");
+        }
     }
 }
 
@@ -647,6 +975,67 @@ pub fn parse_episode_title(raw: &str) -> Option<(u32, String)> {
     Some((n, title))
 }
 
+/// How well AniList's episode titles for an entry (`ours`, by number) match
+/// MyAnimeList's and Kitsu's names for its episodes (`names`; any of an
+/// episode's names counts): (episodes alike, out of how many, at what
+/// offset). Episode n is compared with episode n + offset, the offset that
+/// lines up most: the lists can number from different starts (Shangri-La
+/// Frontier's second season is 26-50 on AniList, 1-25 on MyAnimeList).
+/// None when either side has too few titles to tell.
+fn list_check(ours: &[(u32, &str)], names: &BTreeMap<u32, Vec<String>>) -> Option<(usize, usize, i64)> {
+    let theirs: Vec<(u32, Vec<(HashSet<String>, &str)>)> =
+        names.iter().filter(|(_, v)| !v.is_empty()).map(|(n, v)| (*n, v.iter().map(|x| (name_words(x), x.as_str())).collect())).collect();
+    if ours.len() < 3 || theirs.len() < 3 {
+        return None;
+    }
+    let mut by_offset: BTreeMap<i64, usize> = BTreeMap::new();
+    for &(a, t) in ours {
+        let w = name_words(t);
+        for (r, variants) in &theirs {
+            if variants.iter().any(|(x, n)| names_alike(&w, x, t, n)) {
+                *by_offset.entry(i64::from(*r) - i64::from(a)).or_default() += 1;
+            }
+        }
+    }
+    let (offset, matched) = by_offset.into_iter().max_by_key(|&(k, m)| (m, std::cmp::Reverse(k.abs()))).unwrap_or((0, 0));
+    Some((matched, ours.len().min(theirs.len()), offset))
+}
+
+/// AniList's list is the entry's own when two in five of its episodes match
+/// (list_check). Checked against Kitsu on 68 of AniList's lists on
+/// 2026-12-10, 35 of them another season's (Tokyo Ghoul √A, Attack on
+/// Titan, Demon Slayer and My Hero Academia sequels carrying their first
+/// season's titles; Rurouni Kenshin (1996) the 2023 remake's): the entry's
+/// own matched 68-100%, the others 0-25% (Kaguya-sama's formulaic titles,
+/// all "Kaguya Wants to...", the most).
+fn list_is_own(check: Option<(usize, usize, i64)>) -> Option<bool> {
+    check.map(|(matched, of, _)| matched * 5 >= of * 2)
+}
+
+/// A name's words for list_is_own: lowercase, three letters or more (or a
+/// number), the most common ones aside.
+fn name_words(t: &str) -> HashSet<String> {
+    const COMMON: &[&str] = &["the", "and", "for", "with", "from", "you", "your", "are", "was", "his", "her", "its", "that", "this", "not", "but", "into"];
+    t.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 || (!w.is_empty() && w.bytes().all(|b| b.is_ascii_digit())))
+        .map(str::to_lowercase)
+        .filter(|w| !COMMON.contains(&w.as_str()))
+        .collect()
+}
+
+/// Two names of an episode read alike: half the words of the shorter are the
+/// other's too, and two at least when both have two or more (a character's
+/// name in common, "Kenshin", doesn't make it the same episode).
+fn names_alike(x: &HashSet<String>, y: &HashSet<String>, a: &str, b: &str) -> bool {
+    if x.is_empty() || y.is_empty() {
+        let squash = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        return squash(a) == squash(b);
+    }
+    let both = x.intersection(y).count();
+    let small = x.len().min(y.len());
+    both * 2 >= small && (both >= 2 || small == 1)
+}
+
 /// AniList descriptions carry a little HTML (<i>, <br>, <b>) and entities.
 pub fn strip_html(s: &str) -> String {
     let s = s.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n");
@@ -666,10 +1055,51 @@ pub fn strip_html(s: &str) -> String {
     lines.join("\n").trim().to_string()
 }
 
+/// "S01E05 - The Raid", "E252 - Byakuya": a name that starts with the
+/// episode's number (as VRV's renamer names episodes) carries no show.
+fn leads_with_episode(title: &str) -> bool {
+    let b = title.trim_start().as_bytes();
+    let digits = |from: usize| b.get(from..).map_or(0, |r| r.iter().take_while(|c| c.is_ascii_digit()).count());
+    let at = match b.first().map(u8::to_ascii_lowercase) {
+        Some(b's') => {
+            let s = digits(1);
+            if s == 0 || !b.get(1 + s).is_some_and(|c| c.eq_ignore_ascii_case(&b'e')) {
+                return false;
+            }
+            2 + s
+        }
+        Some(b'e') => 1,
+        _ => return false,
+    };
+    let n = digits(at);
+    n > 0 && !b.get(at + n).is_some_and(u8::is_ascii_alphanumeric)
+}
+
+/// The show a folder's name gives: its own, or for a season's folder
+/// ("Season 02", "Season 1 - The Substitute") the folder above it with the
+/// season, as a season's name alone isn't the show's:
+/// "Shangri-La Frontier (2023)\Season 02" -> "Shangri-La Frontier Season 2".
+pub fn folder_show_name(key: &str, folder_title: &str) -> String {
+    let path = std::path::Path::new(key);
+    let name_of = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let own = name_of(path);
+    let Some(season) = crate::series::season_named(&own).filter(|_| crate::series::is_generic(&own)) else {
+        return folder_title.to_string();
+    };
+    let up = path.parent().map(name_of).unwrap_or_default();
+    let show = crate::series::series_name(&up);
+    if show.trim().is_empty() || crate::series::is_generic(&up) {
+        return folder_title.to_string();
+    }
+    if season > 1 { format!("{show} Season {season}") } else { show }
+}
+
 /// What to search AniList for: the common name of the episode files when
 /// they agree ("[SubsPlease] Frieren - 03" -> "Frieren"), else the folder.
 /// Generic folder names ("anime", "videos") never become the search.
 pub fn search_name(folder_title: &str, episode_titles: &[&str]) -> String {
+    let named: Vec<&str> = episode_titles.iter().copied().filter(|t| !leads_with_episode(t)).collect();
+    let episode_titles = named.as_slice();
     let strip_tail = |s: &str| -> String {
         let t = s.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-' || c == '.' || c == '_' || c == '#');
         let t = t.trim();
@@ -841,6 +1271,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Live (AniList, Kitsu, and MyAnimeList when Jikan answers): each
+    /// entry's AniList list kept or left out, by its titles in the result.
+    /// cargo test -p vrv live_list_check -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_list_check() {
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
+        let dir = std::env::temp_dir().join(format!("vrv-list-test-{}", std::process::id()));
+        let q = format!("query($id:Int){{Media(id:$id,type:ANIME){{{MEDIA_FIELDS}}}}}");
+        // (AniList id, a title from its AniList list, whether the list is its own)
+        let cases = [
+            (20605, "Tragedy", true),            // Tokyo Ghoul
+            (20850, "Tragedy", false),           // Tokyo Ghoul √A: Tokyo Ghoul's titles
+            (100240, "Tragedy", false),          // Tokyo Ghoul:re: the same
+            (161645, "Maomao and Maomao", false), // The Apothecary Diaries: season 2's (25-48)
+            (45, "Kenshin - Himura Battosai", false), // Rurouni Kenshin (1996): the 2023 remake's titles
+        ];
+        for (id, title, own) in cases {
+            std::thread::sleep(MIN_GAP);
+            let v = graphql(&agent, &q, json!({ "id": id })).expect("AniList answers");
+            let meta = build(&agent, &dir, &v["data"]["Media"], "", false);
+            let first: Vec<_> = meta.episode_titles.iter().take(3).collect();
+            println!("{id} {}: {} titles, mal_missed={}, first {first:?}", meta.title, meta.episode_titles.len(), meta.mal_missed);
+            assert_eq!(meta.episode_titles.values().any(|t| t == title), own, "{id} {}", meta.title);
+            // The others' titles fill in (Kitsu has 9 of Tokyo Ghoul:re's 12).
+            assert!(meta.episode_titles.len() >= 9, "{id}: the others fill the titles");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn search_names() {
         // Your D:\anime case: the folder name is generic, the files carry the show.
@@ -849,5 +1309,21 @@ mod tests {
         assert_eq!(search_name("Solo Leveling", &["Solo Leveling S01E01", "Solo Leveling S01E02"]), "Solo Leveling");
         assert_eq!(search_name("Frieren", &["01", "02"]), "Frieren");
         assert_eq!(search_name("anime", &["01", "02"]), "");
+        // Files named by the renamer ("S01E01 - Title") carry no show: the
+        // folder names it, and a season's folder by the one above it.
+        let s1 = ["S01E01 - What Do You Play Games For", "S01E02 - Sword Saint and Black Wolf", "S01E14 - Squish"];
+        let up = |key: &str| folder_show_name(key, &crate::library::clean_title(std::path::Path::new(key).file_name().unwrap().to_str().unwrap()));
+        assert_eq!(search_name(&up("E:\\Tv\\Shangri-La Frontier (2023)\\Season 01"), &s1), "Shangri-La Frontier");
+        assert_eq!(search_name(&up("E:\\Tv\\Shangri-La Frontier (2023)\\Season 02"), &["S02E26 - Half-Naked Birdman and the Gang in Golem Paradise"]), "Shangri-La Frontier Season 2");
+        assert_eq!(search_name(&up("E:\\Tv\\Bleach (2004)"), &["E001 - A Shinigami Is Born!", "E002 - A Shinigami's Work"]), "Bleach");
+        assert_eq!(search_name(&up("E:\\Tv\\Call of the Night (2022) - Season 2"), &["S02E01"]), "Call of the Night - Season 2");
+        // A folder named for itself stays; files that name the show still win.
+        assert_eq!(up("E:\\Tv\\Frieren"), "Frieren");
+        assert_eq!(search_name(&up("E:\\Tv\\Show\\Season 03"), &["Dandadan - 01", "Dandadan - 02"]), "Dandadan");
+        // A season folder right in the library: no show to take.
+        assert_eq!(search_name(&up("E:\\Tv\\Season 01"), &s1), "");
+        for (t, yes) in [("S01E05 - The Raid", true), ("E252 - Byakuya", true), ("s2e3", true), ("Episode 5", false), ("86 - Eighty Six - 05", false), ("Solo Leveling S01E01", false), ("Steins;Gate 0 - 01", false), ("Eighty Six - 05", false)] {
+            assert_eq!(leads_with_episode(t), yes, "{t}");
+        }
     }
 }

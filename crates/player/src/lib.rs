@@ -636,7 +636,10 @@ impl Engine {
             check(n)?;
         }
         buf.truncate((n as usize).min(buf.len()));
-        Ok((buf.iter().map(Track::from_raw).collect(), (sel >= 0).then_some(sel)))
+        // The bridge fills `embedded` for subtitles only; audio tracks are
+        // always the video file's own streams.
+        let tracks = buf.iter().map(|r| Track { embedded: true, ..Track::from_raw(r) }).collect();
+        Ok((tracks, (sel >= 0).then_some(sel)))
     }
 
     pub fn subtitle_tracks(&self) -> Result<SubtitleList, Error> {
