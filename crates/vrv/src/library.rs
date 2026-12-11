@@ -7,7 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-const VIDEO_EXT: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv"];
+/// What VRV calls a video: the library, Open file, files from Explorer or
+/// dropped on VRV, and the types the installer registers VRV for
+/// (packaging/vrv.iss VideoTypes, kept the same by a test in shell.rs).
+pub const VIDEO_EXT: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv"];
 const POSTER_NAMES: &[&str] = &["poster.jpg", "poster.png", "folder.jpg", "folder.png", "cover.jpg", "cover.png"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

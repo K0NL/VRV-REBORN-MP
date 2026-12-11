@@ -25,6 +25,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    # WM_COPYDATA: a second VRV hands its files to the one open (src/shell.rs).
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_Shell",

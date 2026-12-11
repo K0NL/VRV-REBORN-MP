@@ -47,6 +47,11 @@ pub fn with_app(f: impl FnOnce(&mut App) + 'static) {
     })
 }
 
+/// Files came from outside VRV (shell.rs): read on the UI thread.
+pub fn on_shell_request() {
+    with_app(|a| a.shell_requests());
+}
+
 pub fn on_video_event(e: VideoEvent) {
     with_app(move |a| match e {
         // With the Enhance panel open, a click on the picture closes it
@@ -580,11 +585,15 @@ fn rename_recover(store: &mut Store, meta: &mut MetaStore, data_dir: &Path) {
 
 /// Starts the app and runs until the window closes.
 pub fn run() {
+    let data_dir = library::data_dir();
+    // Files from Explorer ("Open with", a double click) or typed after the
+    // program's name. When a VRV with this data folder is already open, it
+    // takes them and this one ends here (shell.rs).
+    let Some(_instance) = crate::shell::claim(&data_dir, crate::shell::files_from_args()) else { return };
     unsafe {
         // Veyra's own UI thread is apartment-threaded COM; match it.
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
-    let data_dir = library::data_dir();
     let logs = data_dir.join("logs");
     let _ = std::fs::create_dir_all(&logs);
     // Veyra opens its log write-locked, so a second (or still-closing) VRV
@@ -603,6 +612,7 @@ pub fn run() {
         tlog(&format!("backend: {e}"));
     }
     let ui = MainWindow::new().expect("main window");
+    crate::shell::accept_drops(ui.window());
     let store = Store::load();
     let placement = store.ui.window;
     if let Some(p) = placement {
@@ -851,7 +861,7 @@ fn wire(ui: &MainWindow) {
         })
     });
     ui.on_open_file(|| {
-        if let Some(f) = rfd::FileDialog::new().add_filter("Video", &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts"]).pick_file() {
+        if let Some(f) = rfd::FileDialog::new().add_filter("Video", library::VIDEO_EXT).pick_file() {
             with_app(move |a| a.play(&f.to_string_lossy()));
         }
     });
@@ -1130,13 +1140,7 @@ fn wire(ui: &MainWindow) {
             dlg = dlg.set_directory(dir);
         }
         if let Some(f) = dlg.pick_file() {
-            with_app(move |a| {
-                if let Some(e) = &a.engine {
-                    let _ = e.add_subtitle_file(&f.to_string_lossy());
-                    let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    a.toast(&format!("Loading {name}"));
-                }
-            });
+            with_app(move |a| a.load_subtitle_file(&f));
         }
     });
     ui.on_skip(|| with_app(|a| a.skip()));
@@ -1274,6 +1278,7 @@ fn wire_overlay(b: &ControlsWindow) {
     b.on_stirred(|| with_app(|a| a.peek_controls()));
     b.on_wheel(|n| with_app(move |a| a.wheel_volume(n)));
     b.on_seek_hover(|t, x, y| with_app(move |a| a.overlay_seek_hover(t as f64, x, y)));
+    crate::shell::accept_drops(b.window());
 }
 
 /// Test runs (VRV_TEST_PAGE set) note what happened in <data dir>\test.log.
@@ -1389,8 +1394,10 @@ impl App {
                 ui.set_boot_progress(1.0);
                 ui.set_boot_status(ss("Ready"));
                 // The intro animation takes about 2.4 s; startup is often
-                // faster, so the splash stays at least 2.9 s.
-                let wait = 2900u64.saturating_sub(self.boot_start.elapsed().as_millis() as u64).max(450);
+                // faster, so the splash stays at least 2.9 s. Not when a
+                // video waits to play (opened from Explorer).
+                let intro = if crate::shell::pending() { 0 } else { 2900u64 };
+                let wait = intro.saturating_sub(self.boot_start.elapsed().as_millis() as u64).max(450);
                 Timer::single_shot(Duration::from_millis(wait), || {
                     with_app(|a| {
                         a.booted = true;
@@ -1405,6 +1412,9 @@ impl App {
                             a.torrent_start();
                         }
                         a.test_hook();
+                        // A video from Explorer or the command line, or one
+                        // handed over or dropped while VRV was starting.
+                        a.shell_requests();
                         // Settings > Updates: installers from earlier updates go;
                         // GitHub is asked once VRV has settled.
                         std::thread::spawn(crate::update::clean_downloads);
@@ -1662,6 +1672,8 @@ impl App {
             return;
         }
         self.shut_down = true;
+        // A VRV started from now on waits for this one to end.
+        crate::shell::closing();
         if let Some(o) = self.overlay.as_mut() {
             o.hide();
         }
@@ -3528,6 +3540,97 @@ impl App {
 
     fn find_episode(&self, file: &str) -> Option<(library::Show, library::Episode)> {
         self.view.shows.iter().find_map(|s| s.episodes.iter().find(|e| e.file == file).map(|e| (s.clone(), e.clone())))
+    }
+
+    // ------------------------------------------------- from outside VRV
+
+    /// Videos and subtitle files from Explorer, the command line, another
+    /// VRV or a drop (shell.rs), once startup is done.
+    fn shell_requests(&mut self) {
+        if !self.booted {
+            return;
+        }
+        for r in crate::shell::take() {
+            if r.via == crate::shell::Via::OtherVrv {
+                self.bring_to_front();
+            }
+            self.open_files(&r.files, r.via);
+        }
+    }
+
+    /// Plays the first video of `files` and loads their subtitle files onto
+    /// it (or onto the video playing).
+    fn open_files(&mut self, files: &[PathBuf], via: crate::shell::Via) {
+        use crate::shell::Kind;
+        if files.is_empty() {
+            return;
+        }
+        tlog(&format!("open: {} file(s) ({via:?})", files.len()));
+        let (mut video, mut subs, mut not_opened) = (None, Vec::new(), Vec::new());
+        for f in files {
+            match crate::shell::kind(f) {
+                Kind::Video if video.is_none() && f.is_file() => video = Some(f),
+                Kind::Subtitle if f.is_file() => subs.push(f),
+                _ => not_opened.push(f),
+            }
+        }
+        if let Some(v) = video {
+            let v = v.to_string_lossy().into_owned();
+            tlog(&format!("open: playing {v}"));
+            self.play(&v);
+        }
+        if !subs.is_empty() {
+            if self.file.is_some() && self.player_visible {
+                for s in subs {
+                    self.load_subtitle_file(s);
+                }
+            } else {
+                self.toast("Play a video first, then drop subtitle files on it");
+            }
+        }
+        // One message for what wasn't opened.
+        if let Some(f) = not_opened.first() {
+            tlog(&format!("open: not opened {}", f.display()));
+            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.to_string_lossy().into_owned());
+            let mut text = if !f.exists() {
+                format!("Can't find {name}")
+            } else if f.is_dir() {
+                format!("{name} is a folder: to add it to your library, use Add folder")
+            } else if crate::shell::kind(f) == Kind::Video {
+                format!("VRV plays one video at a time, so {name} wasn't opened")
+            } else {
+                format!("{name} isn't a video or subtitle file")
+            };
+            if not_opened.len() > 1 {
+                text.push_str(&format!(" (and {} more)", not_opened.len() - 1));
+            }
+            self.toast(&text);
+        }
+    }
+
+    /// Another VRV handed over a file: this window comes forward (the
+    /// handing VRV allowed it, as Explorer had started it).
+    fn bring_to_front(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+        let Some(h) = self.hwnd else { return };
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let front = SetForegroundWindow(h).as_bool();
+            tlog(&format!("handoff: window to the front: {front}"));
+        }
+    }
+
+    /// Loads a subtitle file onto the video playing (Load subtitle file, or
+    /// one dropped on VRV).
+    fn load_subtitle_file(&mut self, f: &Path) {
+        if let Some(e) = &self.engine {
+            let _ = e.add_subtitle_file(&f.to_string_lossy());
+            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            tlog(&format!("open: subtitle file {name}"));
+            self.toast(&format!("Loading {name}"));
+        }
     }
 
     fn play(&mut self, file: &str) {

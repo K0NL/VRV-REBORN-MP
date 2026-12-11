@@ -76,6 +76,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             post(VideoEvent::Wheel(f32::from(delta) / 120.0));
             LRESULT(0)
         }
+        // Files dragged onto the picture (shell.rs). VRV's other windows
+        // take drops through winit; this one is VRV's own.
+        WM_DROPFILES => {
+            let files = unsafe { crate::shell::hdrop_files(windows::Win32::UI::Shell::HDROP(wp.0 as *mut _)) };
+            crate::shell::dropped(files);
+            LRESULT(0)
+        }
         // Hidden: no cursor over the picture until the mouse moves or a key
         // is pressed (the app shows it again).
         WM_SETCURSOR if CURSOR_HIDDEN.load(Ordering::Relaxed) && (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
@@ -132,6 +139,8 @@ impl VideoWindow {
                 Some(hinstance.into()),
                 None,
             )?;
+            // Takes files dragged onto the picture (WM_DROPFILES).
+            windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
             Ok(Self { hwnd })
         }
     }

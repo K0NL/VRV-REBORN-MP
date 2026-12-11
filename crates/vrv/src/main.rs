@@ -23,6 +23,7 @@ mod presets;
 mod preview;
 mod rename;
 mod series;
+mod shell;
 mod status;
 mod subs;
 mod torrents;

@@ -96,6 +96,13 @@ of what an RTX 5070 does for 24 fps video.
    download or delete show up about two seconds later. Settings -> Library
    has the switch ("Watch the folders for new episodes") and "Rescan now",
    which checks the folders right away.
+5. A video that isn't in your library: "Open file" (top right) plays it, and
+   so does dragging it onto VRV. Subtitle files dragged onto a playing video
+   load too.
+6. From File Explorer: right-click a video > Open with > Choose another app
+   > VRV (REBORN MP), and choose "Always" so a double click plays videos of
+   that type in VRV (or set it in Windows Settings > Apps > Default apps >
+   VRV (REBORN MP)). If VRV is already open, the video plays there.
 
 
 4. Pick a look

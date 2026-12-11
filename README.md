@@ -84,6 +84,8 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
 ### Player features modelled on mpv
 - **Fullscreen keeps the whole screen for the picture.** The controls appear over its bottom when the mouse moves and go after 5 seconds without the mouse or a key, and so does the cursor. They stay while the video is paused or the mouse is on them. ASS dialogue moves up above them while they show; signs stay where they are.
 - **Mouse:** the wheel over the picture or the controls changes the volume (5% a notch), a click pauses, a double click is fullscreen.
+- **Videos from File Explorer:** VRV is in **Open with** for video files. Choose **Always** there (or pick VRV in Windows' **Default apps**) and a double click plays the video in VRV. With VRV already open, the video plays in that window, which comes to the front.
+- **Drag and drop:** drop a video on VRV to play it, or a subtitle file on a playing video to load it.
 - **Chapters** are marked on the seek bar. **Skip opening / ending** (`S`) works from chapters, by name or by length and position.
 - **Up next:** at the end of an episode, an 8-second countdown plays the next one (with read-ahead so it starts fast). `Enter` plays it now, `Esc` cancels.
 - **Seek-bar previews:** hover the bar and a frame from that point appears above it.
@@ -255,10 +257,12 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | **Discover** | ✅ Works | Live from AniList: the five rows in one request (20 shows each), search, and a show's page with its 28 episode titles and thumbnails |
 | **Find: search, rank, play** | ✅ On the test PC | A real search with a user's plugin over the ProtonVPN adapter: 48 results for one episode. A sequel's releases with more seeders came first, so the ranking now reads seasons (a test is built from that search). Play on a three-episode batch from a local seeder downloaded only episode 2 and streamed it |
 | **Rename to AniList names** | ✅ On a copy of a library's names | A copy of the test PC's library as empty files with the real folder and file names (21 shows, 1,084 files). The 15 shows without a warning: 561 renames, each checked on disk, and a second look offered nothing more for them. The 6 with a wrong or missing match came unticked and were left alone. Watch progress, show settings and matches followed the files. **Undo** put all 561 names back: the folder tree was identical to before. Also checked: **Rename…** on one show; an episode a torrent (from a seeder on this PC) had saved into a show's folder kept its name, as did the folders it is in; and the state VRV is left in when it's closed during a rename, set up by hand (at the next start its records moved to the new names) |
+| **Videos from File Explorer, drag and drop** | ✅ On a test copy | Started with a video named on the command line, from the video's folder as Explorer does: it played 1.2–2.3 s after starting. A second start with another video handed it over in 0.14 s and ended without a window; the open VRV played it and came to the front. A start while the open VRV was closing waited for it to end, then played. A VRV with another data folder ran alongside. Drops onto the picture, sent the way Windows sends them: a subtitle file loaded and was picked, a video with a subtitle played with it, a text file got a message. Tests cover the handoff, the closing case and the installer's list of video types |
 | Proton port forwarding (NAT-PMP) | ⚠️ Protocol only | Tested against a stand-in gateway on the test PC |
 
 ### Not tested yet
 - **Any GPU other than the RTX 5070** (RTX 20 / 30 / 40, laptops). The card table above is NVIDIA's and Veyra's requirements.
+- **VRV in Explorer's Open with** after installing: the installer's entries were checked by compiling it, not by installing it. Dragging from Explorer onto VRV's controls or library pages: Windows' drop target is in place there, but only drops onto the picture were tested.
 - DLSS Frame Generation at 2X, 3X, 5X and 6X (4X was checked), DLSS Super Resolution, DLAA, and the Standard RTX Video SR tiers.
 - Intel XeSS and AMD FSR frame generation.
 - HDR10 / Dolby Vision source files with debanding on.

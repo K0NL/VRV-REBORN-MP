@@ -47,6 +47,8 @@ LZMANumBlockThreads=1
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
+; Explorer re-reads "Open with" after install and uninstall ([Registry]).
+ChangesAssociations=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
@@ -58,6 +60,34 @@ Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs crea
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
+
+; File Explorer: VRV in "Open with" for video files, and in Settings > Apps >
+; Default apps. Nothing becomes VRV's on its own: you choose that (Open with >
+; Always, or Default apps). Explorer starts VRV with the file; a VRV already
+; open takes it from there (src/shell.rs). The types are the ones VRV calls
+; video (src/library.rs VIDEO_EXT; a test in src/shell.rs keeps them the same).
+#dim VideoTypes[10] {"mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv"}
+#define RegKey "Software\VRV REBORN MP"
+#define TypeIndex 0
+#sub RegisterVideoType
+Root: HKA; Subkey: "Software\Classes\VRVREBORNMP.{#VideoTypes[TypeIndex]}"; ValueType: string; ValueName: ""; ValueData: "{#UpperCase(VideoTypes[TypeIndex])} video"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\VRVREBORNMP.{#VideoTypes[TypeIndex]}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\VRVREBORNMP.{#VideoTypes[TypeIndex]}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\.{#VideoTypes[TypeIndex]}\OpenWithProgids"; ValueType: string; ValueName: "VRVREBORNMP.{#VideoTypes[TypeIndex]}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".{#VideoTypes[TypeIndex]}"; ValueData: ""
+Root: HKA; Subkey: "{#RegKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".{#VideoTypes[TypeIndex]}"; ValueData: "VRVREBORNMP.{#VideoTypes[TypeIndex]}"
+#endsub
+
+[Registry]
+#for {TypeIndex = 0; TypeIndex < DimOf(VideoTypes); TypeIndex++} RegisterVideoType
+; "Open with" lists VRV by this name, for the types above (SupportedTypes).
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+; Settings > Apps > Default apps.
+Root: HKA; Subkey: "{#RegKey}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "{#RegKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "{#RegKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Plays your anime and other videos with Veyra's video engine."
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "{#RegKey}\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
