@@ -1,7 +1,13 @@
 // Library cards and page headings (web UI: .wide-card, .poster, .grid, h1/h2).
 import { Theme, Icons } from "theme.slint";
-import { ContinueCard, ShowCard } from "structs.slint";
+import { ContinueCard, ShowCard, Spotlight } from "structs.slint";
 import { T, Icon, ProgressBar, Badge, Btn } from "widgets.slint";
+
+// Sizes cards share with the rows and grids that place them.
+export global CardSize {
+    // Under a poster: a gap, a title of up to two lines and the line under it.
+    out property <length> poster-text: 76px;
+}
 
 // Poster / banner art: the image when there is one, else generated art
 // (a soft glow from the top-left over a dark diagonal gradient) with initials.
@@ -107,6 +113,25 @@ export component WideCard inherits Rectangle {
         Rectangle {
             background: @linear-gradient(180deg, #05080f00 30%, #05080feb 100%);
         }
+        // The next episode, not one you're part way through.
+        if item.next: Rectangle {
+            x: 12px;
+            y: 12px;
+            width: next-label.preferred-width + 18px;
+            height: 22px;
+            border-radius: 11px;
+            background: #070a12d9;
+            border-width: 1px;
+            border-color: #4cb8ff66;
+            next-label := T {
+                x: 9px;
+                height: parent.height;
+                text: "Up next";
+                font-size: 11.5px;
+                font-weight: 700;
+                color: Theme.blue;
+            }
+        }
         Rectangle {
             x: parent.width - 48px;
             y: 12px;
@@ -139,10 +164,12 @@ export component WideCard inherits Rectangle {
                 color: Theme.muted;
                 overflow: elide;
             }
-            if item.pct > 0: VerticalLayout {
+            // The bar's room is kept on every card, so their text lines up.
+            VerticalLayout {
                 padding-top: 8px;
                 ProgressBar {
                     pct: item.pct;
+                    opacity: item.pct > 0 && !item.next ? 1 : 0;
                 }
             }
         }
@@ -157,6 +184,130 @@ export component WideCard inherits Rectangle {
         clicked => {
             root.clicked();
         }
+    }
+}
+
+// Home's spotlight: the show you watched last, over its banner, with where
+// you are and a button to go on. A click elsewhere on it opens the show.
+export component SpotlightCard inherits Rectangle {
+    in property <Spotlight> item;
+    callback play();
+    callback open();
+    height: 300px;
+    border-radius: 16px;
+    clip: true;
+    background: Theme.panel;
+    // A wide banner fills the card; with a poster, the show's colours do.
+    Art {
+        width: parent.width;
+        height: parent.height;
+        img: item.img;
+        has-img: item.has-img && item.wide;
+        c1: item.c1;
+        c2: item.c2;
+        show-initials: false;
+    }
+    // Dark behind the text (left) and at the bottom edge.
+    Rectangle {
+        background: @linear-gradient(90deg, #070a12f5 0%, #070a12c4 36%, #070a1240 70%, #070a1200 100%);
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, #070a1200 55%, #070a1299 100%);
+    }
+    // A poster (not wide) stands at the right, uncropped.
+    if item.has-img && !item.wide: Rectangle {
+        y: 24px;
+        height: parent.height - 48px;
+        width: self.height / 1.5;
+        x: parent.width - self.width - 40px;
+        border-radius: 12px;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: item.img;
+            image-fit: cover;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.open();
+        }
+    }
+    VerticalLayout {
+        x: 36px;
+        width: Math.min(parent.width * 0.56, 660px);
+        height: self.preferred-height;
+        y: (parent.height - self.height) / 2;
+        spacing: 6px;
+        T {
+            text: item.next ? "UP NEXT" : "CONTINUE WATCHING";
+            font-size: 11.5px;
+            font-weight: 800;
+            letter-spacing: 1.2px;
+            color: Theme.blue;
+        }
+        T {
+            text: item.show;
+            font-size: 30px;
+            font-weight: 800;
+            wrap: word-wrap;
+            overflow: elide;
+            vertical-alignment: top;
+            // Wrapped text asks for all its lines as its minimum: 0 lets it stop
+            // at two (the second ends in "…").
+            min-height: 0px;
+            max-height: 84px;
+        }
+        T {
+            text: item.ep;
+            color: #c9d4ea;
+            overflow: elide;
+        }
+        if item.left != "": HorizontalLayout {
+            padding-top: 6px;
+            spacing: 10px;
+            alignment: start;
+            if item.pct > 0 && !item.next: VerticalLayout {
+                alignment: center;
+                ProgressBar {
+                    width: 220px;
+                    pct: item.pct;
+                }
+            }
+            T {
+                text: item.left;
+                font-size: 12.5px;
+                color: Theme.muted;
+            }
+        }
+        HorizontalLayout {
+            padding-top: 14px;
+            spacing: 10px;
+            alignment: start;
+            Btn {
+                text: item.label;
+                kind: "primary";
+                icon: Icons.play;
+                icon-filled: true;
+                clicked => {
+                    root.play();
+                }
+            }
+            Btn {
+                text: "Show";
+                kind: "ghost";
+                clicked => {
+                    root.open();
+                }
+            }
+        }
+    }
+    Rectangle {
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Theme.line;
     }
 }
 
@@ -186,29 +337,38 @@ export component PosterCard inherits Rectangle {
             border-color: ta.has-hover ? #4cb8ff8c : Theme.line;
         }
     }
-    T {
+    // The title takes two lines when it needs them, then ends in "…".
+    VerticalLayout {
         x: 0;
         y: art-h + 10px;
         width: parent.width;
-        text: show.title;
-        font-weight: 650;
-        overflow: elide;
-    }
-    HorizontalLayout {
-        x: 0;
-        y: art-h + 31px;
-        width: parent.width;
-        height: 20px;
-        spacing: 6px;
+        height: parent.height - art-h - 10px;
+        spacing: 2px;
         alignment: start;
         T {
-            text: show.sub;
-            font-size: 12.5px;
-            color: Theme.faint;
+            text: show.title;
+            font-weight: 650;
+            wrap: word-wrap;
             overflow: elide;
+            vertical-alignment: top;
+            // Wrapped text asks for all its lines as its minimum: 0 lets it stop
+            // at two (the second ends in "…").
+            min-height: 0px;
+            max-height: 40px;
         }
-        if show.preset: Badge {
-            text: "preset";
+        HorizontalLayout {
+            height: 20px;
+            spacing: 6px;
+            alignment: start;
+            T {
+                text: show.sub;
+                font-size: 12.5px;
+                color: Theme.faint;
+                overflow: elide;
+            }
+            if show.preset: Badge {
+                text: "preset";
+            }
         }
     }
     ta := TouchArea {
@@ -225,7 +385,7 @@ export component PosterGrid inherits Rectangle {
     callback open(string);
     property <int> cols: Math.max(1, Math.floor((self.width + 20px) / 190px));
     property <length> cw: (self.width - 20px * (cols - 1)) / cols;
-    property <length> ch: cw * 1.5 + 54px;
+    property <length> ch: cw * 1.5 + CardSize.poster-text;
     height: shows.length == 0 ? 0px : Math.ceil(shows.length / cols) * (ch + 20px) - 20px;
     for s[i] in shows: PosterCard {
         x: Math.mod(i, cols) * (cw + 20px);

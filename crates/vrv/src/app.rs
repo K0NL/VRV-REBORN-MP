@@ -3,6 +3,7 @@
 //! shell's main.rs, see archive\webview-ui-2026-11-28.zip; here it is one
 //! Rust module driving the Slint window.)
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -26,7 +27,7 @@ use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
     AudioOut, BgView, ChainNode, ChainRow, ChipItem, ContinueCard, ControlsWindow, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
-    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, SubView, TrackItem, UpdateView,
+    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, Spotlight, SubView, TrackItem, UpdateView,
     VrrView,
 };
 
@@ -362,6 +363,46 @@ enum Page {
     Settings,
 }
 
+/// A show on the Library page, with what its search, sort and filter read.
+#[derive(Clone)]
+struct LibCard {
+    card: ShowCard,
+    /// The show's folders (a series has one a season).
+    keys: Vec<String>,
+    /// Its titles (AniList's and the folders'), lowercase: the search.
+    names: String,
+    /// When an episode was last watched, and when the newest one came in.
+    watched_at: u64,
+    added: u64,
+    /// AniList's year, 0 when unknown.
+    year: i64,
+    state: ShowState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShowState {
+    NotStarted,
+    InProgress,
+    Finished,
+}
+
+/// How long before `now` a time was, in words: "just now", "5 hours ago",
+/// "1 day ago", "3 days ago", "2 weeks ago", "4 months ago" (both seconds
+/// since 1970). Elapsed time, not calendar days: it needs no time zone.
+fn ago(now: u64, then: u64) -> String {
+    let secs = now.saturating_sub(then);
+    let (hours, days) = (secs / 3_600, secs / 86_400);
+    match days {
+        0 if hours == 0 => "just now".into(),
+        0 if hours == 1 => "1 hour ago".into(),
+        0 => format!("{hours} hours ago"),
+        1 => "1 day ago".into(),
+        2..=13 => format!("{days} days ago"),
+        14..=59 => format!("{} weeks ago", days / 7),
+        _ => format!("{} months ago", days / 30),
+    }
+}
+
 /// The "Rename to AniList names" window.
 #[derive(Default)]
 struct Renamer {
@@ -462,6 +503,9 @@ pub struct App {
     match_status: (String, bool),
     placement: Option<library::WindowPlacement>,
     shut_down: bool,
+    // The Library page: its cards (render_library) and its search text.
+    lib_cards: Vec<LibCard>,
+    lib_query: String,
     // G-SYNC driver profile (read on a worker thread: NVAPI calls can stall)
     vrr_profile: Option<player::VrrProfile>,
     vrr_checking: bool,
@@ -708,6 +752,8 @@ pub fn run() {
             match_status: (String::new(), false),
             placement,
             shut_down: false,
+            lib_cards: Vec::new(),
+            lib_query: String::new(),
             vrr_profile: None,
             vrr_checking: false,
             vrr_busy: false,
@@ -1190,6 +1236,28 @@ fn wire(ui: &MainWindow) {
         })
     });
     ui.on_nv_restart(|| with_app(|a| a.restart_app()));
+    // The Library page: its search box, sort menu and filter chips.
+    ui.on_library_query_edited(|t| {
+        with_app(move |a| {
+            a.lib_query = t.to_string();
+            a.render_library_grid();
+        })
+    });
+    ui.on_library_sort_changed(|i| {
+        with_app(move |a| {
+            a.store.ui.library_sort = i.clamp(0, 3) as u32;
+            a.store.save();
+            a.render_library_grid();
+        })
+    });
+    ui.on_library_filter_changed(|i| {
+        with_app(move |a| {
+            a.store.ui.library_filter = i.clamp(0, 3) as u32;
+            a.store.save();
+            a.render_library_grid();
+        })
+    });
+    ui.on_stats_toggle(|| with_app(|a| a.toggle_stats()));
     ui.on_autoplay_changed(|on| {
         with_app(move |a| {
             a.store.playback.autoplay_next = on;
@@ -1338,6 +1406,7 @@ impl App {
         ui.set_volume(self.volume * 100.0);
         ui.set_muted(self.muted);
         ui.set_autoplay(self.store.playback.autoplay_next);
+        ui.set_player_stats(self.store.ui.player_stats);
         ui.set_auto_subs(self.store.playback.auto_subs);
         ui.set_watch_folders(self.store.library.watch);
         self.render_update();
@@ -1881,6 +1950,88 @@ impl App {
 
     /// A card for a series of several folders: its title, poster, and the
     /// season you watched last (it opens that one).
+    /// A show's poster card: its title, episodes, how many are watched, year.
+    fn show_card(&mut self, s: &library::Show) -> ShowCard {
+        let title = self.show_title(s);
+        let n = s.episodes.len();
+        let watched = s.episodes.iter().filter(|e| e.watched).count();
+        let mut sub = format!("{n} episode{}", if n == 1 { "" } else { "s" });
+        if watched > 0 {
+            sub.push_str(&format!(" · {watched} watched"));
+        }
+        if let Some(y) = self.matched(&s.key).and_then(|m| m.year) {
+            sub.push_str(&format!(" · {y}"));
+        }
+        let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
+        ShowCard { key: ss(&s.key), title: ss(&title), sub: ss(sub), preset: s.has_settings, img, has_img, c1, c2, initials: ss(art::initials(&title)) }
+    }
+
+    /// The Library page's grid: the cards its search, filter and sort pick.
+    fn render_library_grid(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let words: Vec<String> = self.lib_query.to_lowercase().split_whitespace().map(str::to_string).collect();
+        let filter = self.store.ui.library_filter;
+        let mut picked: Vec<&LibCard> = self
+            .lib_cards
+            .iter()
+            .filter(|c| words.iter().all(|w| c.names.contains(w.as_str())))
+            .filter(|c| match filter {
+                1 => c.state == ShowState::InProgress,
+                2 => c.state == ShowState::NotStarted,
+                3 => c.state == ShowState::Finished,
+                _ => true,
+            })
+            .collect();
+        // lib_cards are A to Z already: the stable sorts keep that for ties.
+        match self.store.ui.library_sort {
+            1 => picked.sort_by_key(|c| Reverse(c.watched_at)),
+            2 => picked.sort_by_key(|c| Reverse(c.added)),
+            3 => picked.sort_by_key(|c| Reverse(c.year)),
+            _ => {}
+        }
+        ui.set_library_shows(model(picked.into_iter().map(|c| c.card.clone()).collect()));
+        ui.set_library_sort(self.store.ui.library_sort as i32);
+        ui.set_library_filter(self.store.ui.library_filter as i32);
+    }
+
+    /// Home's spotlight picture: AniList's wide banner first (it fills the
+    /// card), else the show's poster or cover (it stands at the card's
+    /// right). Returns the picture, whether there is one, whether it is
+    /// wide enough to fill the card, and the show's two colours.
+    fn spotlight_art(&mut self, s: &library::Show) -> (Image, bool, bool, slint::Color, slint::Color) {
+        let (c1, c2) = art::colors(&self.show_title(s));
+        let wide = |img: &Image| {
+            let size = img.size();
+            size.width as f32 >= size.height as f32 * 1.4
+        };
+        let banner = self.matched(&s.key).and_then(|m| self.meta_file(&m.banner));
+        if let Some(img) = banner.and_then(|p| self.art.file(&p, Kind::Banner)) {
+            let w = wide(&img);
+            return (img, true, w, c1, c2);
+        }
+        let (img, has_img, ..) = self.show_art(s, Kind::Cover);
+        if has_img && wide(&img) {
+            // A wide picture of the folder's own: at the banner's size, so
+            // it stays sharp across the card.
+            let (big, has_big, ..) = self.show_art(s, Kind::Banner);
+            if has_big {
+                return (big, true, true, c1, c2);
+            }
+        }
+        let w = has_img && wide(&img);
+        (img, has_img, w, c1, c2)
+    }
+
+    /// The player's bars button and key I: the boxes under the video.
+    fn toggle_stats(&mut self) {
+        self.store.ui.player_stats = !self.store.ui.player_stats;
+        self.store.save();
+        if let Some(ui) = self.ui() {
+            ui.set_player_stats(self.store.ui.player_stats);
+        }
+        self.toast(if self.store.ui.player_stats { "Stats shown (I hides them)" } else { "Stats hidden (I shows them)" });
+    }
+
     fn series_card(&mut self, g: &series::Series, shows: &[library::Show]) -> ShowCard {
         let members: Vec<&library::Show> = g.members.iter().map(|&i| &shows[i]).collect();
         let lead = members[0];
@@ -2043,9 +2194,10 @@ impl App {
         let Some(ui) = self.ui() else { return };
         let view = self.view.clone();
         let today = meta::ymd(library::now() as i64);
-        // Continue watching
+        // Continue watching: the first is Home's spotlight, the rest its row.
         let mut cont = Vec::new();
-        for c in &view.continue_watching {
+        let mut spot = Spotlight::default();
+        for (i, c) in view.continue_watching.iter().enumerate() {
             let show = view.shows.iter().find(|s| s.key == c.show_key);
             let pct = if c.dur > 0.0 { (c.pos / c.dur * 100.0).min(100.0) } else { 0.0 };
             let show_name = show.map(|s| self.show_title(s)).unwrap_or_else(|| c.show.clone());
@@ -2060,8 +2212,38 @@ impl App {
                 (None, None) => ep.push_str(&c.title),
                 _ => {}
             }
-            if c.dur > 0.0 && c.pos > 0.0 {
-                ep.push_str(&format!(" · {} left", fmt_time(c.dur - c.pos)));
+            // The next episode, or one you stopped part way through.
+            let next = c.pos <= 20.0;
+            let left = if !next && c.dur > 0.0 { format!("{} left", fmt_time(c.dur - c.pos)) } else { String::new() };
+            if i == 0 {
+                let (img, has_img, wide, c1, c2) = match show {
+                    Some(s) => self.spotlight_art(s),
+                    None => {
+                        let (c1, c2) = art::colors(&show_name);
+                        (Image::default(), false, false, c1, c2)
+                    }
+                };
+                let label = if next { c.number.map_or_else(|| "Play".to_string(), |n| format!("Play episode {n}")) } else { "Resume".to_string() };
+                spot = Spotlight {
+                    on: true,
+                    file: ss(&c.file),
+                    key: ss(&c.show_key),
+                    show: ss(&show_name),
+                    ep: ss(&ep),
+                    label: ss(label),
+                    left: ss(&left),
+                    pct: pct as f32,
+                    next,
+                    img,
+                    has_img,
+                    wide,
+                    c1,
+                    c2,
+                };
+                continue;
+            }
+            if !left.is_empty() {
+                ep.push_str(&format!(" · {left}"));
             }
             let (img, has_img, c1, c2) = match show {
                 Some(s) => {
@@ -2076,35 +2258,110 @@ impl App {
                     (Image::default(), false, c1, c2)
                 }
             };
-            cont.push(ContinueCard { file: ss(&c.file), show: ss(&show_name), ep: ss(ep), pct: pct as f32, img, has_img, c1, c2 });
+            cont.push(ContinueCard { file: ss(&c.file), show: ss(&show_name), ep: ss(ep), pct: pct as f32, img, has_img, c1, c2, next, key: ss(&c.show_key) });
         }
+        ui.set_spotlight(spot);
         ui.set_continue_items(model(cont));
-        // Show posters: one a series (a show's seasons in folders of their own
-        // share a card), in the order of the titles they show.
+        // Recently added: shows (a series counts once, as in the library) not
+        // in Continue watching whose newest unwatched episode came into its
+        // folder in the last 30 days.
+        let now = library::now();
+        let in_cont: std::collections::HashSet<&str> = view.continue_watching.iter().map(|c| c.show_key.as_str()).collect();
         let series = self.series();
-        let mut cards = Vec::new();
+        let mut recent: Vec<(u64, ShowCard, Vec<&str>)> = Vec::new();
         for g in &series {
-            if g.members.len() > 1 {
-                cards.push(self.series_card(g, &view.shows));
+            let members: Vec<&library::Show> = g.members.iter().map(|&i| &view.shows[i]).collect();
+            if members.iter().any(|s| in_cont.contains(s.key.as_str())) {
                 continue;
             }
-            let s = &view.shows[g.members[0]];
-            let title = self.show_title(s);
-            let n = s.episodes.len();
-            let watched = s.episodes.iter().filter(|e| e.watched).count();
-            let mut sub = format!("{n} episode{}", if n == 1 { "" } else { "s" });
-            if watched > 0 {
-                sub.push_str(&format!(" · {watched} watched"));
+            // Each unwatched episode (not extras) with its folder.
+            let new: Vec<(&library::Show, &library::Episode)> = members
+                .iter()
+                .zip(&g.extras)
+                .filter(|(_, x)| !**x)
+                .flat_map(|(s, _)| s.episodes.iter().map(move |e| (*s, e)))
+                .filter(|(_, e)| !e.watched && e.added > 0 && !self.torrents.hidden(&e.file))
+                .collect();
+            let Some(newest) = new.iter().map(|(_, e)| e.added).max() else { continue };
+            if now.saturating_sub(newest) > 30 * 86_400 {
+                continue;
             }
-            if let Some(y) = self.matched(&s.key).and_then(|m| m.year) {
-                sub.push_str(&format!(" · {y}"));
-            }
-            let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
-            cards.push(ShowCard { key: ss(&s.key), title: ss(&title), sub: ss(sub), preset: s.has_settings, img, has_img, c1, c2, initials: ss(art::initials(&title)) });
+            // The episodes that came in with the newest (within two days).
+            let batch: Vec<&(&library::Show, &library::Episode)> = new.iter().filter(|(_, e)| e.added + 2 * 86_400 >= newest).collect();
+            let what = match batch.as_slice() {
+                [(_, e)] => e.number.map_or_else(|| "New episode".to_string(), |n| format!("Episode {n}")),
+                b => format!("{} new episodes", b.len()),
+            };
+            // All from one folder: that folder's card (a new season opens at
+            // that season). From several: the series' card.
+            let first = batch[0].0;
+            let mut card = if batch.iter().all(|(s, _)| s.key == first.key) { self.show_card(first) } else { self.series_card(g, &view.shows) };
+            card.sub = ss(format!("{what} · {}", ago(now, newest)));
+            recent.push((newest, card, members.iter().map(|s| s.key.as_str()).collect()));
         }
-        cards.sort_by(|a, b| library::natural_cmp(&a.title.to_lowercase(), &b.title.to_lowercase()));
-        ui.set_shows(model(cards));
+        recent.sort_by_key(|r| Reverse(r.0));
+        recent.truncate(18);
+        // Show posters: one a series (a show's seasons in folders of their own
+        // share a card), in the order of the titles they show.
+        let mut lib: Vec<LibCard> = Vec::new();
+        for g in &series {
+            let card = if g.members.len() > 1 { self.series_card(g, &view.shows) } else { self.show_card(&view.shows[g.members[0]]) };
+            // What the Library's search, sort and filter read: the series'
+            // episodes (not its folders of extras), titles and year.
+            let eps: Vec<&library::Episode> = g
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| !g.extras.get(*k).copied().unwrap_or(false))
+                .flat_map(|(_, &i)| view.shows[i].episodes.iter())
+                .collect();
+            let watched = eps.iter().filter(|e| e.watched).count();
+            let state = if !eps.is_empty() && watched == eps.len() {
+                ShowState::Finished
+            } else if eps.iter().any(|e| e.watched || e.pos > 0.0) {
+                ShowState::InProgress
+            } else {
+                ShowState::NotStarted
+            };
+            let mut names = card.title.to_lowercase();
+            let mut year = 0;
+            for &i in &g.members {
+                let s = &view.shows[i];
+                names.push('\n');
+                names.push_str(&s.title.to_lowercase());
+                if let Some(m) = self.matched(&s.key) {
+                    names.push('\n');
+                    names.push_str(&m.title.to_lowercase());
+                    names.push('\n');
+                    names.push_str(&m.romaji.to_lowercase());
+                    if year == 0 {
+                        year = m.year.unwrap_or(0);
+                    }
+                }
+            }
+            lib.push(LibCard {
+                keys: g.members.iter().map(|&i| view.shows[i].key.clone()).collect(),
+                names,
+                watched_at: eps.iter().filter_map(|e| self.store.progress.get(&e.file).map(|p| p.updated)).max().unwrap_or(0),
+                added: eps.iter().map(|e| e.added).max().unwrap_or(0),
+                year,
+                state,
+                card,
+            });
+        }
+        lib.sort_by(|a, b| library::natural_cmp(&a.card.title.to_lowercase(), &b.card.title.to_lowercase()));
+        ui.set_shows(model(lib.iter().map(|c| c.card.clone()).collect()));
+        // Not started yet: nothing of it watched, the newest arrivals first
+        // (shows in Recently added are there already).
+        let in_recent: std::collections::HashSet<&str> = recent.iter().flat_map(|(_, _, keys)| keys.iter().copied()).collect();
+        let mut fresh: Vec<&LibCard> = lib.iter().filter(|c| c.state == ShowState::NotStarted && !c.keys.iter().any(|k| in_recent.contains(k.as_str()))).collect();
+        fresh.sort_by_key(|c| Reverse(c.added));
+        ui.set_fresh_items(model(fresh.iter().take(18).map(|c| c.card.clone()).collect()));
+        ui.set_recent_items(model(recent.into_iter().map(|(_, c, _)| c).collect()));
+        self.lib_cards = lib;
+        self.render_library_grid();
         ui.set_folders(model(view.folders.iter().map(ss).collect()));
+
         // Show page
         if let Page::Show(key) = self.page.clone() {
             match view.shows.iter().find(|s| s.key == key) {
@@ -5308,6 +5565,8 @@ impl App {
             self.toggle_episodes();
         } else if lower == "n" {
             self.play_next();
+        } else if lower == "i" {
+            self.toggle_stats();
         } else if is_key(text, Key::Escape) {
             if self.drawer_open {
                 self.set_drawer(false);
@@ -6623,5 +6882,25 @@ mod vrr_tests {
         let (text, _) = vrr_screen_line(3, true, None, true, true, "", &screens);
         assert!(text.starts_with("Main Monitor supports G-SYNC, but the NVIDIA driver has it switched off for this screen. It’s on for Side Monitor instead."), "{text}");
         assert!(text.contains("select Main Monitor, tick"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::ago;
+
+    #[test]
+    fn how_long_ago_in_words() {
+        let now = 1_765_000_000;
+        assert_eq!(ago(now, now), "just now");
+        assert_eq!(ago(now, now - 59 * 60), "just now");
+        assert_eq!(ago(now, now - 3_600), "1 hour ago");
+        assert_eq!(ago(now, now - 5 * 3_600), "5 hours ago");
+        assert_eq!(ago(now, now - 86_400), "1 day ago");
+        assert_eq!(ago(now, now - 3 * 86_400), "3 days ago");
+        assert_eq!(ago(now, now - 15 * 86_400), "2 weeks ago");
+        assert_eq!(ago(now, now - 90 * 86_400), "3 months ago");
+        // A file dated after now (the clock was changed): just now.
+        assert_eq!(ago(now, now + 500), "just now");
     }
 }

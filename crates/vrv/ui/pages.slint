@@ -1,17 +1,28 @@
 // Home, Library, Show and Settings pages (web UI: homePage/libraryPage/
 // showPage/settingsPage in app.js).
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView } from "structs.slint";
-import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb, Select, Slider } from "widgets.slint";
-import { Art, H1, H2, Lede, WideCard, PosterGrid, EmptyBox, ListItem } from "cards.slint";
+import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, Spotlight } from "structs.slint";
+import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu } from "widgets.slint";
+import { Art, H1, H2, Lede, WideCard, PosterCard, PosterGrid, EmptyBox, ListItem, SpotlightCard, CardSize } from "cards.slint";
 
+// What to watch: the show you watched last, the rest you're part way
+// through, what came into your folders lately and shows you haven't
+// started. Every show, sorted and searchable, is on the Library page.
 export component HomePage inherits Rectangle {
+    in property <Spotlight> spotlight;
     in property <[ContinueCard]> continue-items;
-    in property <[ShowCard]> shows;
+    in property <[ShowCard]> recent;
+    in property <[ShowCard]> fresh;
+    in property <int> show-count;
+    in property <int> folder-count;
     in-out property <length> scroll <=> fl.content-y;
     callback play(string);
     callback open-show(string);
     callback add-folder();
+    callback library();
+    // Posters in the rows: Discover's size.
+    property <length> pw: 168px;
+    property <length> ph: pw * 1.5 + CardSize.poster-text;
     fl := Flickable {
         content-width: self.width;
         content-height: lay.preferred-height;
@@ -19,49 +30,93 @@ export component HomePage inherits Rectangle {
             width: fl.width;
             padding-left: 34px;
             padding-right: 34px;
-            padding-top: 28px;
+            padding-top: 24px;
             padding-bottom: 60px;
-            H1 {
-                text: "Welcome back";
-            }
-            Lede {
-                text: "Everything plays through Veyra’s engine on your RTX 5070: upscaling, RTX HDR and frame generation.";
+            if spotlight.on: SpotlightCard {
+                item: spotlight;
+                play => {
+                    root.play(spotlight.file);
+                }
+                open => {
+                    root.open-show(spotlight.key);
+                }
             }
             if continue-items.length > 0: H2 {
                 text: "Continue watching";
                 count: continue-items.length;
             }
-            if continue-items.length > 0: row := Flickable {
+            if continue-items.length > 0: SideRow {
                 height: 190px;
-                content-width: cards.preferred-width;
-                content-height: self.height;
-                cards := HorizontalLayout {
-                    padding-top: 4px;
-                    spacing: 16px;
-                    alignment: start;
-                    for c in continue-items: WideCard {
-                        item: c;
-                        clicked => {
-                            root.play(c.file);
-                        }
+                // The middle of the 180 px cards, under the row's 4 px top.
+                arrow-y: 74px;
+                for c in continue-items: WideCard {
+                    item: c;
+                    clicked => {
+                        root.play(c.file);
                     }
                 }
             }
-            if shows.length > 0: H2 {
-                text: "Your shows";
-                count: shows.length;
+            if recent.length > 0: H2 {
+                text: "Recently added";
             }
-            if shows.length > 0: PosterGrid {
-                shows: shows;
-                open(k) => {
-                    root.open-show(k);
+            if recent.length > 0: SideRow {
+                height: root.ph + 6px;
+                spacing: 18px;
+                arrow-y: root.pw * 0.75 - 20px;
+                for s in recent: PosterCard {
+                    width: root.pw;
+                    height: root.ph;
+                    show: s;
+                    clicked => {
+                        root.open-show(s.key);
+                    }
                 }
             }
-            if shows.length == 0: VerticalLayout {
+            if fresh.length > 0: H2 {
+                text: "Not started yet";
+            }
+            if fresh.length > 0: SideRow {
+                height: root.ph + 6px;
+                spacing: 18px;
+                arrow-y: root.pw * 0.75 - 20px;
+                for s in fresh: PosterCard {
+                    width: root.pw;
+                    height: root.ph;
+                    show: s;
+                    clicked => {
+                        root.open-show(s.key);
+                    }
+                }
+            }
+            // Shows, but nothing in progress, new or unstarted.
+            if show-count > 0 && !spotlight.on && recent.length == 0 && fresh.length == 0: VerticalLayout {
                 padding-top: 40px;
                 EmptyBox {
-                    title: "Your library is empty";
-                    body: "Add the folders where you keep anime and shows. VRV groups files into shows by folder and remembers where you stopped.";
+                    title: "You’re all caught up";
+                    body: "You’ve watched every show in your library. Pick one to watch again, or add more to your folders.";
+                    action: "Open your library";
+                    act => {
+                        root.library();
+                    }
+                }
+            }
+            if show-count > 0: HorizontalLayout {
+                padding-top: 30px;
+                alignment: start;
+                Btn {
+                    text: show-count == 1 ? "Your show in the library" : "All \{show-count} shows in your library";
+                    kind: "ghost";
+                    icon: Icons.chevron-right;
+                    clicked => {
+                        root.library();
+                    }
+                }
+            }
+            if show-count == 0: VerticalLayout {
+                padding-top: 40px;
+                EmptyBox {
+                    title: folder-count == 0 ? "Your library is empty" : "No videos in your folders yet";
+                    body: folder-count == 0 ? "Add the folders where you keep anime and shows. VRV groups files into shows by folder and remembers where you stopped." : "VRV found no video files in the folders you added. Add a folder that has some; Settings › Library lists them.";
                     action: "Add a folder";
                     act => {
                         root.add-folder();
@@ -103,13 +158,26 @@ component FolderRow inherits ListItem {
     }
 }
 
+// Every show, searchable, sorted and filtered (the Rust side does those and
+// fills `shows`). The folders it reads are in Settings › Library.
 export component LibraryPage inherits Rectangle {
-    in property <[string]> folders;
+    // The shows to show (after the search and the filter) and how many the
+    // library has; sort: 0 A to Z, 1 recently watched, 2 recently added,
+    // 3 release year (newest first); filter: 0 all, 1 in progress, 2 not
+    // started, 3 finished.
     in property <[ShowCard]> shows;
+    in property <int> total;
+    in property <int> folder-count;
+    in property <int> sort;
+    in property <int> filter;
+    in-out property <string> query;
     in-out property <length> scroll <=> fl.content-y;
     callback open-show(string);
     callback add-folder();
-    callback remove-folder(string);
+    callback folders();
+    callback query-edited(string);
+    callback sort-changed(int);
+    callback filter-changed(int);
     fl := Flickable {
         content-width: self.width;
         content-height: lay.preferred-height;
@@ -119,45 +187,133 @@ export component LibraryPage inherits Rectangle {
             padding-right: 34px;
             padding-top: 28px;
             padding-bottom: 60px;
-            H1 {
-                text: "Library";
-            }
-            Lede {
-                text: "Folders VRV scans for video files. Each folder of episodes becomes a show.";
-            }
-            H2 {
-                text: "Folders";
-                count: folders.length;
-            }
-            VerticalLayout {
-                spacing: 8px;
-                max-width: 900px;
+            HorizontalLayout {
+                spacing: 12px;
                 alignment: start;
-                for f in folders: FolderRow {
-                    folder: f;
-                    remove => {
-                        root.remove-folder(f);
+                H1 {
+                    text: "Library";
+                }
+                if total > 0: T {
+                    text: total == 1 ? "1 show" : "\{total} shows";
+                    color: Theme.faint;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                }
+            }
+            if total > 0: HorizontalLayout {
+                padding-top: 8px;
+                spacing: 8px;
+                SearchBox {
+                    width: Math.max(200px, Math.min(440px, root.width - 560px));
+                    placeholder: "Search your shows";
+                    text <=> root.query;
+                    edited(t) => {
+                        root.query-edited(t);
+                    }
+                    accepted(t) => {
+                        root.query-edited(t);
                     }
                 }
-                HorizontalLayout {
-                    alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    Select {
+                        width: 190px;
+                        options: [
+                            { value: "az", label: "A to Z" },
+                            { value: "watched", label: "Recently watched" },
+                            { value: "added", label: "Recently added" },
+                            { value: "year", label: "Release year" },
+                        ];
+                        index: root.sort;
+                        selected(i) => {
+                            root.sort-changed(i);
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
                     Btn {
-                        text: "Add folder";
-                        icon: Icons.plus;
+                        text: "Folders…";
+                        kind: "ghost";
+                        icon: Icons.folder;
                         clicked => {
-                            root.add-folder();
+                            root.folders();
                         }
                     }
                 }
             }
-            if shows.length > 0: H2 {
-                text: "All shows";
-                count: shows.length;
+            if total > 0: HorizontalLayout {
+                padding-top: 12px;
+                spacing: 6px;
+                alignment: start;
+                Chip {
+                    text: "All";
+                    on: root.filter == 0;
+                    clicked => {
+                        root.filter-changed(0);
+                    }
+                }
+                Chip {
+                    text: "In progress";
+                    on: root.filter == 1;
+                    clicked => {
+                        root.filter-changed(1);
+                    }
+                }
+                Chip {
+                    text: "Not started";
+                    on: root.filter == 2;
+                    clicked => {
+                        root.filter-changed(2);
+                    }
+                }
+                Chip {
+                    text: "Finished";
+                    on: root.filter == 3;
+                    clicked => {
+                        root.filter-changed(3);
+                    }
+                }
+                if shows.length != total: T {
+                    text: "  \{shows.length} of \{total}";
+                    color: Theme.faint;
+                    font-size: 12.5px;
+                }
             }
-            if shows.length > 0: PosterGrid {
-                shows: shows;
-                open(k) => {
-                    root.open-show(k);
+            if shows.length > 0: VerticalLayout {
+                padding-top: 22px;
+                PosterGrid {
+                    shows: shows;
+                    open(k) => {
+                        root.open-show(k);
+                    }
+                }
+            }
+            if total > 0 && shows.length == 0: VerticalLayout {
+                padding-top: 40px;
+                EmptyBox {
+                    title: "No shows match";
+                    body: root.query != "" ? "No show in your library has that in its name." : "None of your shows are in this group yet.";
+                    action: "Show all";
+                    act => {
+                        root.query = "";
+                        root.query-edited("");
+                        root.filter-changed(0);
+                    }
+                }
+            }
+            if total == 0: VerticalLayout {
+                padding-top: 40px;
+                EmptyBox {
+                    title: folder-count == 0 ? "Your library is empty" : "No videos in your folders yet";
+                    body: folder-count == 0 ? "Add the folders where you keep anime and shows. VRV groups files into shows by folder and remembers where you stopped." : "VRV found no video files in the folders you added. Add a folder that has some; Settings › Library lists them.";
+                    action: "Add a folder";
+                    act => {
+                        root.add-folder();
+                    }
                 }
             }
         }
@@ -524,18 +680,12 @@ export component ShowPage inherits Rectangle {
                                     root.play(show.play-file);
                                 }
                             }
-                            Btn {
-                                text: show.matched ? "Fix match" : "Find on AniList";
+                            // Unmatched, finding it on AniList is what it needs.
+                            if !show.matched: Btn {
+                                text: "Find on AniList";
                                 kind: "ghost";
                                 clicked => {
                                     root.fix-match(show.key);
-                                }
-                            }
-                            Btn {
-                                text: "Rename…";
-                                kind: "ghost";
-                                clicked => {
-                                    root.rename(show.key);
                                 }
                             }
                             Btn {
@@ -543,6 +693,19 @@ export component ShowPage inherits Rectangle {
                                 kind: "ghost";
                                 clicked => {
                                     root.library();
+                                }
+                            }
+                            MoreMenu {
+                                menu-width: 230px;
+                                items: show.matched
+                                    ? [{ value: "match", label: "Fix the AniList match…" }, { value: "rename", label: "Rename to AniList names…" }]
+                                    : [{ value: "rename", label: "Rename to AniList names…" }];
+                                chosen(v) => {
+                                    if v == "match" {
+                                        root.fix-match(show.key);
+                                    } else if v == "rename" {
+                                        root.rename(show.key);
+                                    }
                                 }
                             }
                         }
@@ -673,14 +836,73 @@ export component SettingsPage inherits Rectangle {
     callback nv-nr-file();
     callback nv-cancel();
     callback nv-restart();
+    // A section to open at ("library": the Library page's Folders…); ""
+    // for the top. The page clears it once it has gone there.
+    in-out property <string> jump;
+    // The jump bar over the page, and the section its chips light: the last
+    // whose heading is near the top. At the end of the page the last
+    // sections can't reach the top: a chip picked there stays lit.
+    property <length> bar-h: 56px;
+    property <string> picked;
+    property <length> at: -fl.content-y + 60px;
+    property <bool> at-end: fl.content-y <= fl.height - fl.content-height + 2px;
+    property <string> scrolled-to: at >= sec-about.y ? "about"
+        : at >= sec-updates.y ? "updates"
+        : at >= sec-library.y ? "library"
+        : at >= sec-info.y ? "info"
+        : at >= sec-appearance.y ? "appearance"
+        : at >= sec-playback.y ? "playback"
+        : at >= sec-nvidia.y ? "nvidia"
+        : "video";
+    property <string> current: at-end && picked != "" && root.y-of(picked) > root.y-of(scrolled-to) ? picked : scrolled-to;
+    pure function y-of(id: string) -> length {
+        id == "nvidia" ? sec-nvidia.y
+            : id == "playback" ? sec-playback.y
+            : id == "appearance" ? sec-appearance.y
+            : id == "info" ? sec-info.y
+            : id == "library" ? sec-library.y
+            : id == "updates" ? sec-updates.y
+            : id == "about" ? sec-about.y
+            : 0px
+    }
+    function pick(id: string) {
+        root.picked = id;
+        fl.content-y = Math.max(fl.height - fl.content-height, Math.min(0px, 10px - root.y-of(id)));
+    }
+    // Opening at a section: the page's lists (the feature cards, NVIDIA's
+    // components) fill in after it opens and push the headings down, so
+    // for a moment it follows the section's heading wherever it moves.
+    property <string> pending;
+    property <length> pending-y: root.y-of(root.pending);
+    init => {
+        if root.jump != "" {
+            root.pending = root.jump;
+            root.jump = "";
+            root.pick(root.pending);
+        }
+    }
+    changed pending-y => {
+        if root.pending != "" {
+            root.pick(root.pending);
+        }
+    }
+    Timer {
+        interval: 1500ms;
+        running: root.pending != "";
+        triggered => {
+            root.pending = "";
+        }
+    }
     fl := Flickable {
+        y: root.bar-h;
+        height: root.height - root.bar-h;
         content-width: self.width;
         content-height: lay.preferred-height;
         lay := VerticalLayout {
             width: fl.width;
             padding-left: 34px;
             padding-right: 34px;
-            padding-top: 28px;
+            padding-top: 18px;
             padding-bottom: 60px;
             H1 {
                 text: "Settings";
@@ -688,7 +910,7 @@ export component SettingsPage inherits Rectangle {
             Lede {
                 text: "What VRV found on this PC. Everything stays on your machine.";
             }
-            H2 {
+            sec-video := H2 {
                 text: "Video engine";
             }
             // .feature-grid: auto-fill columns of at least 260 px, max 1100 px wide.
@@ -705,7 +927,7 @@ export component SettingsPage inherits Rectangle {
                     height: 64px;
                 }
             }
-            H2 {
+            sec-nvidia := H2 {
                 text: "NVIDIA features";
             }
             VerticalLayout {
@@ -863,7 +1085,7 @@ export component SettingsPage inherits Rectangle {
                     wrap: word-wrap;
                 }
             }
-            H2 {
+            sec-playback := H2 {
                 text: "Playback";
             }
             VerticalLayout {
@@ -948,7 +1170,7 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
             }
-            H2 {
+            sec-appearance := H2 {
                 text: "Appearance";
             }
             VerticalLayout {
@@ -1051,7 +1273,7 @@ export component SettingsPage inherits Rectangle {
                 font-size: 12px;
                 wrap: word-wrap;
             }
-            H2 {
+            sec-info := H2 {
                 text: "Show info from AniList, MyAnimeList and Kitsu";
             }
             VerticalLayout {
@@ -1103,7 +1325,7 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
             }
-            H2 {
+            sec-library := H2 {
                 text: "Library";
             }
             VerticalLayout {
@@ -1188,7 +1410,7 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
             }
-            H2 {
+            sec-updates := H2 {
                 text: "Updates";
             }
             VerticalLayout {
@@ -1280,7 +1502,7 @@ export component SettingsPage inherits Rectangle {
                     wrap: word-wrap;
                 }
             }
-            H2 {
+            sec-about := H2 {
                 text: "About";
             }
             Lede {
@@ -1288,10 +1510,50 @@ export component SettingsPage inherits Rectangle {
             }
         }
     }
-    ScrollThumb {
-        x: parent.width - 10px;
-        content-y: fl.content-y;
-        content-height: fl.content-height;
-        view-height: fl.height;
+    // The jump bar: a chip a section.
+    Rectangle {
+        y: 0;
+        height: root.bar-h;
+        background: Theme.bg.transparentize(0.12);
+        HorizontalLayout {
+            padding-left: 34px;
+            padding-right: 34px;
+            spacing: 6px;
+            alignment: start;
+            for c in [
+                { value: "video", label: "Video engine" },
+                { value: "nvidia", label: "NVIDIA" },
+                { value: "playback", label: "Playback" },
+                { value: "appearance", label: "Appearance" },
+                { value: "info", label: "Show info" },
+                { value: "library", label: "Library" },
+                { value: "updates", label: "Updates" },
+                { value: "about", label: "About" },
+            ]: VerticalLayout {
+                alignment: center;
+                Chip {
+                    text: c.label;
+                    on: root.current == c.value;
+                    clicked => {
+                        root.pick(c.value);
+                    }
+                }
+            }
+        }
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Theme.line;
+        }
+    }
+    Rectangle {
+        y: root.bar-h;
+        height: root.height - root.bar-h;
+        ScrollThumb {
+            x: parent.width - 10px;
+            content-y: fl.content-y;
+            content-height: fl.content-height;
+            view-height: fl.height;
+        }
     }
 }

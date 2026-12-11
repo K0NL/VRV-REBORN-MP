@@ -259,6 +259,17 @@ pub struct UiPrefs {
     pub background_name: String,
     #[serde(default = "background_dim")]
     pub background_dim: f32,
+    /// The player's Signal / Effects / Frame rate boxes under the video
+    /// (the bars button, key I). Off: more room for the picture.
+    #[serde(default)]
+    pub player_stats: bool,
+    /// The Library page: how its shows are sorted (0 A to Z, 1 recently
+    /// watched, 2 recently added, 3 release year) and which it shows (0 all,
+    /// 1 in progress, 2 not started, 3 finished).
+    #[serde(default)]
+    pub library_sort: u32,
+    #[serde(default)]
+    pub library_filter: u32,
 }
 
 fn background_dim() -> f32 {
@@ -267,7 +278,17 @@ fn background_dim() -> f32 {
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { volume: 1.0, muted: false, window: None, background: false, background_name: String::new(), background_dim: background_dim() }
+        Self {
+            volume: 1.0,
+            muted: false,
+            window: None,
+            background: false,
+            background_name: String::new(),
+            background_dim: background_dim(),
+            player_stats: false,
+            library_sort: 0,
+            library_filter: 0,
+        }
     }
 }
 
@@ -291,6 +312,9 @@ pub struct Episode {
     /// From AniList when it has this episode: its title and cached thumbnail URL.
     pub meta_title: Option<String>,
     pub thumb: Option<String>,
+    /// When the file came into its folder (created there; else last
+    /// changed), seconds since 1970; 0 when Windows didn't say.
+    pub added: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -404,7 +428,7 @@ impl Store {
         for root in &self.folders {
             let mut files = Vec::new();
             walk(Path::new(root), 0, &mut files);
-            for f in files {
+            for (f, added) in files {
                 let dir = f.parent().unwrap_or(Path::new(root)).to_path_buf();
                 let key = dir.to_string_lossy().into_owned();
                 let show = shows.entry(key.clone()).or_insert_with(|| Show {
@@ -428,6 +452,7 @@ impl Store {
                     watched: p.watched,
                     meta_title: None,
                     thumb: None,
+                    added,
                 });
             }
         }
@@ -473,7 +498,7 @@ impl Store {
             }
         }
         cont.sort_by(|a, b| b.0.cmp(&a.0));
-        View { folders: self.folders.clone(), shows, continue_watching: cont.into_iter().map(|c| c.1).take(12).collect() }
+        View { folders: self.folders.clone(), shows, continue_watching: cont.into_iter().map(|c| c.1).take(20).collect() }
     }
 
     pub fn show_key_of(file: &str) -> String {
@@ -492,7 +517,10 @@ impl Store {
     }
 }
 
-fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+/// The video files under `dir`, with when each came into its folder
+/// (`Episode::added`). On Windows the times come with the folder listing,
+/// so they cost no extra disk reads.
+fn walk(dir: &Path, depth: u32, out: &mut Vec<(PathBuf, u64)>) {
     if depth > 6 {
         return;
     }
@@ -506,7 +534,13 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
                 walk(&p, depth + 1, out);
             }
         } else if p.extension().is_some_and(|x| VIDEO_EXT.contains(&x.to_string_lossy().to_lowercase().as_str())) {
-            out.push(p);
+            let added = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            out.push((p, added));
         }
     }
 }
@@ -749,6 +783,9 @@ mod tests {
             background: true,
             background_name: "wallpaper.jpg".into(),
             background_dim: 0.35,
+            player_stats: true,
+            library_sort: 2,
+            library_filter: 1,
         };
         st.save();
 
@@ -759,9 +796,12 @@ mod tests {
         let w = back.ui.window.expect("window placement saved");
         assert_eq!((w.x, w.y, w.width, w.height, w.maximized), (40, 50, 1600, 900, true));
         assert_eq!((back.ui.background, back.ui.background_name.as_str(), back.ui.background_dim), (true, "wallpaper.jpg", 0.35));
+        assert_eq!((back.ui.player_stats, back.ui.library_sort, back.ui.library_filter), (true, 2, 1));
         // Settings saved before the background existed: VRV's own, dimmed 60% once you set one.
         let old: UiPrefs = serde_json::from_str(r#"{"volume":1.0,"muted":false,"window":null}"#).unwrap();
         assert_eq!((old.background, old.background_name.as_str(), old.background_dim), (false, "", 0.6));
+        // ...and from before the UI rework: stats hidden, the library A to Z, all shows.
+        assert_eq!((old.player_stats, old.library_sort, old.library_filter), (false, 0, 0));
         // A show's own settings win over the global ones when its episode opens.
         assert_eq!(back.settings_for(r"D:\anime\ep 01.mkv"), Some(own));
         assert_eq!(back.settings_for(r"D:\other\ep 01.mkv").map(|s| s.multiplier), Some(3));
@@ -771,5 +811,20 @@ mod tests {
     #[test]
     fn natural_order() {
         assert_eq!(natural_cmp("ep 2", "ep 10"), std::cmp::Ordering::Less);
+    }
+
+    /// Home's Recently added: each episode knows when it came into its folder.
+    #[test]
+    fn episodes_know_when_they_came_in() {
+        let dir = std::env::temp_dir().join(format!("vrv-added-test-{}", std::process::id()));
+        let show = dir.join("Test Show");
+        std::fs::create_dir_all(&show).unwrap();
+        std::fs::write(show.join("Test Show - 01.mkv"), b"x").unwrap();
+        let st = Store { path: dir.join("library.json"), folders: vec![dir.to_string_lossy().into_owned()], ..Default::default() };
+        let v = st.view();
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = v.shows.iter().find(|s| s.title.contains("Test Show")).expect("the show");
+        let (added, now) = (s.episodes[0].added, now());
+        assert!(added + 600 > now && added <= now + 5, "added {added}, now {now}");
     }
 }

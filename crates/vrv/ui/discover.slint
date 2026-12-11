@@ -3,57 +3,8 @@
 // (src/discover.rs, src/app.rs) fills everything in and does every action.
 import { Theme, Icons } from "theme.slint";
 import { Opt, ShowCard, DiscoverRow, DiscoverGenre, DiscoverView, DiscoverDetail, DiscoverEp, FindHit, FindView } from "structs.slint";
-import { T, Icon, Btn, IconBtn, Select, ScrollThumb } from "widgets.slint";
-import { Art, H1, H2, Lede, PosterCard, PosterGrid, EmptyBox } from "cards.slint";
-
-// A text box with a magnifier and a placeholder.
-component SearchBox inherits Rectangle {
-    in property <string> placeholder;
-    in-out property <string> text;
-    callback accepted(string);
-    height: 40px;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: input.has-focus ? Theme.blue : Theme.line;
-    background: Theme.panel;
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 8px;
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                d: Icons.search;
-                width: 16px;
-                height: 16px;
-                color: Theme.muted;
-            }
-        }
-        Rectangle {
-            horizontal-stretch: 1;
-            input := TextInput {
-                width: parent.width;
-                height: parent.height;
-                vertical-alignment: center;
-                text <=> root.text;
-                color: Theme.text;
-                font-size: 14px;
-                selection-background-color: #2f8bff80;
-                single-line: true;
-                accepted => {
-                    root.accepted(self.text);
-                }
-            }
-            if root.text == "": T {
-                x: 0;
-                height: parent.height;
-                vertical-alignment: center;
-                text: root.placeholder;
-                color: Theme.faint;
-            }
-        }
-    }
-}
+import { T, Icon, Btn, IconBtn, Select, ScrollThumb, SideRow, SearchBox } from "widgets.slint";
+import { Art, H1, H2, Lede, PosterCard, PosterGrid, EmptyBox, CardSize } from "cards.slint";
 
 // The genre filter: a button like Select's that opens a grid of genres to
 // tick. The grid stays open while you pick (a click outside closes it).
@@ -214,72 +165,21 @@ component YearBox inherits Rectangle {
     }
 }
 
-// Round arrow button over a row's edge.
-component Arrow inherits Rectangle {
-    in property <string> icon;
-    callback clicked();
-    width: 40px;
-    height: 40px;
-    border-radius: 20px;
-    background: ta.has-hover ? #1a2540f2 : #0c1120d9;
-    border-width: 1px;
-    border-color: Theme.line-hover;
-    drop-shadow-blur: 16px;
-    drop-shadow-color: #00000080;
-    Icon {
-        d: root.icon;
-        width: 20px;
-        height: 20px;
-        color: Theme.text;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
-// A row of posters that scrolls sideways: drag it, or use the arrows.
-component PosterRow inherits Rectangle {
+// A row of posters that scrolls sideways (SideRow: arrows, drag, Shift+wheel).
+component PosterRow inherits SideRow {
     in property <[ShowCard]> shows;
     callback open(string);
     property <length> cw: 168px;
-    property <length> ch: cw * 1.5 + 54px;
+    property <length> ch: cw * 1.5 + CardSize.poster-text;
     height: ch + 6px;
-    fl := Flickable {
-        width: parent.width;
-        height: parent.height;
-        content-width: lay.preferred-width;
-        content-height: self.height;
-        lay := HorizontalLayout {
-            padding-top: 4px;
-            spacing: 18px;
-            alignment: start;
-            for s in root.shows: PosterCard {
-                width: root.cw;
-                height: root.ch;
-                show: s;
-                clicked => {
-                    root.open(s.key);
-                }
-            }
-        }
-    }
-    if fl.content-x < 0px: Arrow {
-        x: 6px;
-        y: root.cw * 0.75 - self.height / 2;
-        icon: Icons.chevron-left;
+    spacing: 18px;
+    arrow-y: cw * 0.75 - 20px;
+    for s in root.shows: PosterCard {
+        width: root.cw;
+        height: root.ch;
+        show: s;
         clicked => {
-            fl.content-x = Math.min(0px, fl.content-x + fl.width * 0.8);
-        }
-    }
-    if fl.content-x > fl.width - fl.content-width + 1px: Arrow {
-        x: root.width - self.width - 6px;
-        y: root.cw * 0.75 - self.height / 2;
-        icon: Icons.chevron-right;
-        clicked => {
-            fl.content-x = Math.max(fl.width - fl.content-width, fl.content-x - fl.width * 0.8);
+            root.open(s.key);
         }
     }
 }

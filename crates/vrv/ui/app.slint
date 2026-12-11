@@ -1,7 +1,7 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView } from "structs.slint";
+import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView } from "structs.slint";
 import { T, Icon, Btn } from "widgets.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
 import { DownloadsPage } from "downloads.slint";
@@ -16,7 +16,7 @@ export { ControlsWindow } from "bar.slint";
 // For the Rust side: Theme.custom-bg follows Settings > Appearance.
 export { Theme }
 
-export { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView }
+export { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView }
 
 component Tab inherits Rectangle {
     in property <string> text;
@@ -64,9 +64,21 @@ export component MainWindow inherits Window {
     in property <bool> app-visible;
     // ---- pages ----
     in property <string> page: "home";
+    // Home: the spotlight (the show watched last), the rest you're part way
+    // through, shows with new episodes and shows not started yet.
+    in property <Spotlight> spotlight;
     in property <[ContinueCard]> continue-items;
+    in property <[ShowCard]> recent-items;
+    in property <[ShowCard]> fresh-items;
+    // Every show (cards); the Library page's, after its search and filter.
     in property <[ShowCard]> shows;
+    in property <[ShowCard]> library-shows;
+    in property <int> library-sort;
+    in property <int> library-filter;
+    in-out property <string> library-query;
     in property <[string]> folders;
+    // Settings opens at this section ("library"); "" for the top.
+    in-out property <string> settings-jump;
     in property <ShowDetail> detail;
     in property <[EpRow]> detail-eps;
     in-out property <length> show-scroll;
@@ -77,6 +89,8 @@ export component MainWindow inherits Window {
     // ---- player ----
     in property <bool> player-visible;
     in property <bool> fullscreen;
+    // The Signal / Effects / Frame rate boxes under the video (key I).
+    in property <bool> player-stats;
     in property <string> now-show;
     in property <string> now-title;
     in property <string> video-hint;
@@ -179,6 +193,7 @@ export component MainWindow inherits Window {
     in property <bool> dl-any-done;
     in-out property <string> dl-link;
     in-out property <string> dl-query;
+    in-out property <bool> dl-settings-open;
     // ---- your own picture behind the pages (Settings > Appearance) ----
     in property <BgView> bg;
     in property <image> bg-image;
@@ -216,6 +231,9 @@ export component MainWindow inherits Window {
     callback add-folder();
     callback remove-folder(string);
     callback open-file();
+    callback library-query-edited(string);
+    callback library-sort-changed(int);
+    callback library-filter-changed(int);
     callback set-watched(string, bool);
     callback fix-match(string);
     callback meta-enabled(bool);
@@ -234,6 +252,7 @@ export component MainWindow inherits Window {
     callback mute();
     callback set-volume(float);
     callback toggle-fullscreen();
+    callback stats-toggle();
     callback controls-hover(bool);
     // The mouse wheel over the video or its controls (PlayerPage): volume.
     callback wheel(float);
@@ -455,6 +474,7 @@ export component MainWindow inherits Window {
                                 text: "Settings";
                                 on: page == "settings";
                                 clicked => {
+                                    root.settings-jump = "";
                                     root.navigate("settings");
                                 }
                             }
@@ -473,14 +493,6 @@ export component MainWindow inherits Window {
                                     root.open-file();
                                 }
                             }
-                            Btn {
-                                text: "Add folder";
-                                kind: "primary";
-                                icon: Icons.plus;
-                                clicked => {
-                                    root.add-folder();
-                                }
-                            }
                         }
                     }
                     Rectangle {
@@ -493,8 +505,12 @@ export component MainWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     if page == "home": HomePage {
+                        spotlight: spotlight;
                         continue-items: continue-items;
-                        shows: shows;
+                        recent: recent-items;
+                        fresh: fresh-items;
+                        show-count: shows.length;
+                        folder-count: folders.length;
                         play(f) => {
                             root.play(f);
                         }
@@ -504,18 +520,35 @@ export component MainWindow inherits Window {
                         add-folder => {
                             root.add-folder();
                         }
+                        library => {
+                            root.navigate("library");
+                        }
                     }
                     if page == "library": LibraryPage {
-                        folders: folders;
-                        shows: shows;
+                        shows: library-shows;
+                        total: shows.length;
+                        folder-count: folders.length;
+                        sort: library-sort;
+                        filter: library-filter;
+                        query <=> root.library-query;
                         open-show(k) => {
                             root.open-show(k);
                         }
                         add-folder => {
                             root.add-folder();
                         }
-                        remove-folder(f) => {
-                            root.remove-folder(f);
+                        folders => {
+                            root.settings-jump = "library";
+                            root.navigate("settings");
+                        }
+                        query-edited(t) => {
+                            root.library-query-edited(t);
+                        }
+                        sort-changed(i) => {
+                            root.library-sort-changed(i);
+                        }
+                        filter-changed(i) => {
+                            root.library-filter-changed(i);
                         }
                     }
                     if page == "show": ShowPage {
@@ -594,6 +627,7 @@ export component MainWindow inherits Window {
                         search: dl-search;
                         link <=> root.dl-link;
                         query <=> root.dl-query;
+                        settings-open <=> root.dl-settings-open;
                         find(q) => {
                             root.dl-find(q);
                         }
@@ -687,6 +721,7 @@ export component MainWindow inherits Window {
                         }
                     }
                     if page == "settings": SettingsPage {
+                        jump <=> root.settings-jump;
                         features: features;
                         meta: meta;
                         folders: folders;
@@ -781,6 +816,10 @@ export component MainWindow inherits Window {
         player := PlayerPage {
             visible: player-visible;
             fs: fullscreen;
+            stats: player-stats;
+            stats-toggle => {
+                root.stats-toggle();
+            }
             now-show: now-show;
             now-title: now-title;
             video-hint: video-hint;

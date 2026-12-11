@@ -5,6 +5,17 @@ export struct Opt { value: string, label: string }
 export struct ContinueCard {
     file: string, show: string, ep: string, pct: float,
     img: image, has-img: bool, c1: color, c2: color,
+    // The next episode (not one you're part way through); its show's folder.
+    next: bool, key: string,
+}
+
+// Home's spotlight: the show watched last. label: its button ("Resume",
+// "Play episode 3"); left: "7:43 left" ("" for none); wide: the picture is
+// a wide banner that fills the card (else a poster, shown at its right).
+export struct Spotlight {
+    on: bool, file: string, key: string, show: string, ep: string,
+    label: string, left: string, pct: float, next: bool,
+    img: image, has-img: bool, wide: bool, c1: color, c2: color,
 }
 
 export struct ShowCard {

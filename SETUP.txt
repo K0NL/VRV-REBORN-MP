@@ -81,25 +81,37 @@ of what an RTX 5070 does for 24 fps video.
 
 3. Add your shows
 -----------------
-1. Click "Add folder" (top right) and pick the folder with your anime or TV
-   episodes. Each folder of episodes becomes a show, and seasons are sorted
-   S01, S02, ... A show whose seasons, specials or extras are in folders of
-   their own (Show\Season 2, Show\Specials, or Show.S01 and Show.S02 side
-   by side) is one card: the "Season" menu on its page switches between
-   them.
+1. Click "Add a folder" on the Home page and pick the folder with your
+   anime or TV episodes. Your folders are listed in Settings > Library
+   ("Folders..." on the Library page goes there): "Add folder" adds more,
+   "Remove" takes one off the list (its files stay where they are).
+   Each folder of episodes becomes a show, and seasons are sorted S01, S02,
+   ... A show whose seasons, specials or extras are in folders of their own
+   (Show\Season 2, Show\Specials, or Show.S01 and Show.S02 side by side) is
+   one card: the "Season" menu on its page switches between them.
 2. VRV looks up covers and episode details on AniList and Kitsu. Only the
    show names are sent, and you can turn it off in Settings. If a show is
-   matched wrongly, open it and click "Fix match".
+   matched wrongly, open it and pick "Fix the AniList match..." in its
+   "..." menu (a show VRV couldn't match has a "Find on AniList" button).
 3. Open a show and press Play.
-4. New episodes appear by themselves: VRV reads your folders every time it
+4. Home is what to watch: the show you watched last at the top ("Resume"),
+   the other shows you're part way through under "Continue watching" (the
+   arrows at its ends slide it along; "Up next" marks a show whose next
+   episode is waiting), shows with episodes that came in during the last
+   30 days, and shows you haven't started. The Library page has every
+   show: a search box (English or Japanese title, or the folder's name), a
+   sort menu (A to Z, recently watched, recently added, release year) and
+   filters (In progress, Not started, Finished). VRV remembers the sort and
+   the filter.
+5. New episodes appear by themselves: VRV reads your folders every time it
    starts, and while it is open it watches them, so episodes you add,
    download or delete show up about two seconds later. Settings -> Library
    has the switch ("Watch the folders for new episodes") and "Rescan now",
    which checks the folders right away.
-5. A video that isn't in your library: "Open file" (top right) plays it, and
+6. A video that isn't in your library: "Open file" (top right) plays it, and
    so does dragging it onto VRV. Subtitle files dragged onto a playing video
    load too.
-6. From File Explorer: right-click a video > Open with > Choose another app
+7. From File Explorer: right-click a video > Open with > Choose another app
    > VRV (REBORN MP), and choose "Always" so a double click plays videos of
    that type in VRV (or set it in Windows Settings > Apps > Default apps >
    VRV (REBORN MP)). If VRV is already open, the video plays there.
@@ -140,10 +152,10 @@ Downloads (torrents)
    episodes ("Clear finished" does it for all finished ones). On a torrent
    still downloading the button says "Cancel": it stops the download and
    deletes the unfinished files.
-Settings at the bottom of the page: download folder (for example the drive
-your shows are on), whether episodes of shows you have go in their
-folders, speed limits, sharing finished torrents, and port forwarding
-(Proton VPN's P2P servers).
+"Download settings" at the bottom of the page (click it to open them):
+download folder (for example the drive your shows are on), whether
+episodes of shows you have go in their folders, speed limits, sharing
+finished torrents, and port forwarding (Proton VPN's P2P servers).
 
 Search plugins: VRV comes with none. To add one, put its file in
 %APPDATA%\VRV-REBORN\plugins (Downloads > Search > "Open the plugins
@@ -175,8 +187,9 @@ Discover
 
 Rename to AniList names
 -----------------------
-Settings > Library > "Rename..." (or "Rename..." on a show's page) gives
-your shows' folders and episode files the names AniList has for them:
+Settings > Library > "Rename..." (or "Rename to AniList names..." in the
+"..." menu on a show's page) gives your shows' folders and episode files
+the names AniList has for them:
   a show's folder      Title (Year)
   its season folders   Season 02
   its episodes         Title - S02E05 - Episode title.mkv
@@ -185,7 +198,8 @@ another folder.
 1. The window lists every change first. Tick the shows you want, then click
    "Rename". A show whose match looks wrong starts unticked and says why
    (more episodes than AniList lists, another year in the folder's name,
-   episode titles that don't fit): use "Fix match" on it first.
+   episode titles that don't fit): fix its match first ("..." menu on
+   its page > "Fix the AniList match...").
 2. An episode keeps the title its file has when AniList has none. Specials
    and extras, files named for another show, files a torrent is using and
    names that are right already are left alone.
@@ -213,6 +227,8 @@ Keyboard
   N             next episode          S             skip opening / ending
   P             screenshot            [ and ]       slower / faster
   Backspace     normal speed          1-5           presets
+  I             stats under the picture: source and screen, effects, frame
+                rate (also the bars button next to the camera)
   - and =       smaller / bigger subtitles (also the A- / A+ buttons next
                 to the subtitle button; 10% a step)
   Enter / Esc   on the "Up next" card: play now / cancel

@@ -42,16 +42,21 @@ DLSS multi-frame generation (3X–6X, the "DLSS FG 4X" preset) needs an RTX 50 c
 ## What it does
 
 ### A library that looks like a streaming app, for your own files
-- **Folders become shows.** Add a folder (`E:\Anime`, for example) and each folder of episodes becomes a show. Seasons sort in order (S01, S02…), and loose files are grouped by name.
+- **Folders become shows.** Add a folder (`E:\Anime`, for example) and each folder of episodes becomes a show. Seasons sort in order (S01, S02…), and loose files are grouped by name. Your folders are listed in **Settings → Library**, where you add and remove them.
+- **Home is what to watch next:**
+  - The show you watched last fills the top, over its banner: the episode, the time left and a **Resume** (or **Play episode 3**) button.
+  - **Continue watching** has the other shows you're part way through. Arrows at its ends slide it along, and **Up next** marks a show whose next episode is waiting.
+  - **Recently added**: shows with episodes that came into your folders in the last 30 days ("11 new episodes · 2 days ago"). **Not started yet**: shows you haven't watched any of.
+- **Library is every show:** a search box (English or Japanese title, or the folder's name), sorting (A to Z, recently watched, recently added, release year) and filters (in progress, not started, finished). VRV remembers the sort and the filter, and **Folders…** opens **Settings → Library**.
 - **A show's seasons share one card.** Seasons, specials, OVAs and extras in folders of their own (`Show\Season 2`, `Show\Specials`, or `Show.S01…` and `Show.S02…` side by side) are one show: its card counts the seasons, and the **Season** menu on its page switches between them ("Season 2", "Season 2 · Openings & endings", "OVA").
-- **Rename to AniList's names.** **Settings → Library → Rename…** (or **Rename…** on a show's page) gives your shows' folders and episode files the names AniList has for them:
+- **Rename to AniList's names.** **Settings → Library → Rename…** (or **⋯ → Rename to AniList names…** on a show's page) gives your shows' folders and episode files the names AniList has for them:
   - A show's folder becomes `Title (Year)`, its season folders `Season 02`, its episodes `S02E05 - Episode title.mkv` (the folders already name the show; an episode loose in a library folder keeps it in front, `Title - S02E05 - Episode title.mkv`). Subtitle files named after an episode follow it. Nothing is moved to another folder.
-  - You see every change first and tick the shows you want. A show whose match looks wrong starts unticked and says why: more episodes than AniList lists, another year in the folder's name, or episode titles that don't read like AniList's. Use **Fix match** on it first.
+  - You see every change first and tick the shows you want. A show whose match looks wrong starts unticked and says why: more episodes than AniList lists, another year in the folder's name, or episode titles that don't read like AniList's. Fix its match first (**⋯ → Fix the AniList match…** on its page).
   - An episode keeps the title its file already has when AniList has none. Specials and extras, files named for another show, files a torrent is using and names that are right already are left alone. A show numbered straight through its seasons (`Bleach - 252`) keeps those numbers.
   - Your watch progress, per-show settings and matches stay with the renamed files, and **Undo last rename** puts every name back.
 - **New episodes show up by themselves.** VRV reads your folders every time it starts, and while it's open it watches them: episodes you add, download or delete appear about two seconds later. **Settings → Library** has the switch and a **Rescan now** button.
 - **Your own background.** **Settings → Appearance** puts a picture of yours (JPEG, PNG or WebP) behind the pages, with a slider for how much it's dimmed so text stays readable. VRV keeps its own copy, so it stays if you move or delete the original; **Reset** brings VRV's background back.
-- **Show info from AniList, MyAnimeList and Kitsu:** cover, banner, title (English and Japanese), synopsis, genres, score and year. For each episode: title, synopsis, Japanese title, air date, length, and a **Filler** or **Recap** tag where MyAnimeList marks one. Episode titles come from AniList first, then MyAnimeList, then Kitsu; when AniList's list for a season turns out to be another season's (its titles match none of MyAnimeList's and Kitsu's), VRV leaves it out. VRV only sends show names to AniList, and the show's ids to Kitsu and to Jikan (which reads MyAnimeList), and keeps the images on your PC. A wrong match is one click away from **Fix match**.
+- **Show info from AniList, MyAnimeList and Kitsu:** cover, banner, title (English and Japanese), synopsis, genres, score and year. For each episode: title, synopsis, Japanese title, air date, length, and a **Filler** or **Recap** tag where MyAnimeList marks one. Episode titles come from AniList first, then MyAnimeList, then Kitsu; when AniList's list for a season turns out to be another season's (its titles match none of MyAnimeList's and Kitsu's), VRV leaves it out. VRV only sends show names to AniList, and the show's ids to Kitsu and to Jikan (which reads MyAnimeList), and keeps the images on your PC. A wrong match is fixed from the **⋯** menu on the show's page (**Fix the AniList match…**); a show VRV couldn't match has a **Find on AniList** button.
 - **Continue watching:**
   - VRV remembers where you stopped in every episode.
   - Episodes show watched progress, and you can mark them watched yourself.
@@ -75,7 +80,8 @@ VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engin
   - **Methods:** NVIDIA VFG (2X–8X, quality tiers, motion detail), DLSS Frame Generation with optical flow (2X–6X), Intel XeSS FG and AMD FSR FG.
   - **Timing tools:** adaptive multiplier, frame-pacing repair, duplicate-frame removal, motion refinement, subtitle hold.
   - **Generated-frame fixes** (Veyra 2.2.3): screen-edge repair and anti-flicker.
-- **Presets** for one-click looks (keys 1–5), and a **live view** of the processing chain, the source and screen, and frame rate and pacing.
+- **Presets** for one-click looks (keys 1–5), and a **live view** of the processing chain.
+- **Stats** under the picture (the bars button or `I`): the source and screen, the effects at work, and frame rate and pacing. They start hidden, so the picture gets the room.
 - **Closing the Enhance panel:** its ✕ button, a click on the picture, or `Esc`. All three work in fullscreen.
 - **G-SYNC / variable refresh switch**, including NVIDIA's "G-SYNC in a window" driver-profile step (with backup and restore).
 - **While a video plays**, the screen and the PC stay awake and Windows doesn't slow VRV down when its window is in the background, as in Veyra. Paused or stopped, Windows decides again.
@@ -143,8 +149,8 @@ NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in
 
 | | |
 |---|---|
-| ![Home page with Continue watching and the show grid](docs/screenshots/03-home.jpg) | ![Library page with folders and every show](docs/screenshots/04-library.jpg) |
-| **Home**: continue watching and your shows | **Library**: folders and every show |
+| ![Home page with the last-watched show over its banner, Continue watching and Recently added](docs/screenshots/03-home.jpg) | ![Library page with a search box, sorting, filters and every show](docs/screenshots/04-library.jpg) |
+| **Home**: your last show, continue watching, recently added | **Library**: every show, with search, sorting and filters |
 | ![Show page for Call of the Night with banner, cover, synopsis and episode list](docs/screenshots/05-show-page.jpg) | ![The Enhance drawer, Picture tab, during playback](docs/screenshots/02-enhance-drawer.jpg) |
 | **Show page**: info from AniList, episodes | **Enhance → Picture**: upscaling, double SR, denoise… |
 | ![Discover page with AniList's trending now and popular this season rows](docs/screenshots/06-discover.jpg) | ![Discover's genre picker open over Action and Fantasy TV shows sorted by rating](docs/screenshots/09-discover-filters.jpg) |
@@ -205,7 +211,7 @@ Anything can be changed in the **Enhance** panel (`E`). A preset is a starting p
    - **DLSS** (110 MB) and **NVIDIA Video Effects** (416 MB) download straight from NVIDIA.
    - **RTX Video SDK** (61 MB): your browser opens **<https://developer.nvidia.com/rtx-video-sdk/getting-started>**. NVIDIA asks you to **sign in or create a free NVIDIA Developer account** before the download starts. Press **Download**, and VRV installs the zip from your Downloads folder by itself. If you saved it elsewhere, use **Add SDK zip…**.
 3. Click **Restart VRV now**. The cards under **Video engine** turn green.
-4. **Add folder** → pick your anime folder → open a show → Play.
+4. **Add a folder** (on the Home page) → pick your anime folder → open a show → Play.
 
 The RTX Video SDK is optional: without it you still get DLSS, NVIDIA VFG and RTX Video SR High bitrate/Streaming. It adds RTX Video HDR, the Standard SR tiers and Smart SR.
 
@@ -258,6 +264,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | **Find: search, rank, play** | ✅ On the test PC | A real search with a user's plugin over the ProtonVPN adapter: 48 results for one episode. A sequel's releases with more seeders came first, so the ranking now reads seasons (a test is built from that search). Play on a three-episode batch from a local seeder downloaded only episode 2 and streamed it |
 | **Rename to AniList names** | ✅ On a copy of a library's names | A copy of the test PC's library as empty files with the real folder and file names (21 shows, 1,084 files). The 15 shows without a warning: 561 renames, each checked on disk, and a second look offered nothing more for them. The 6 with a wrong or missing match came unticked and were left alone. Watch progress, show settings and matches followed the files. **Undo** put all 561 names back: the folder tree was identical to before. Also checked: **Rename…** on one show; an episode a torrent (from a seeder on this PC) had saved into a show's folder kept its name, as did the folders it is in; and the state VRV is left in when it's closed during a rename, set up by hand (at the next start its records moved to the new names) |
 | **Videos from File Explorer, drag and drop** | ✅ On a test copy | Started with a video named on the command line, from the video's folder as Explorer does: it played 1.2–2.3 s after starting. A second start with another video handed it over in 0.14 s and ended without a window; the open VRV played it and came to the front. A start while the open VRV was closing waited for it to end, then played. A VRV with another data folder ran alongside. Drops onto the picture, sent the way Windows sends them: a subtitle file loaded and was picked, a video with a subtitle played with it, a text file got a message. Tests cover the handoff, the closing case and the installer's list of video types |
+| **Home and Library pages** | ✅ On a test copy | A copy of the test PC's library as 1-byte stand-ins with the real names and dates (1,030 files, 25 shows) and its watch progress. Home: the last show on top with **Resume** and the time left, Continue watching moved by its arrows, **Up next** on a show's next episode, Recently added from the files' dates (Overgeared: 11 new episodes, 2 days ago), Not started yet. Library: the search finds shows by English or romaji title (5 of 25 for "tok"), **In progress** kept 13 of 25, and the sort and filter picked are saved. **Folders…** opens Settings at Library. Stats are hidden at start and **I** shows them. Tests: when an episode came in, "how long ago" in words, the new settings saved and read back |
 | Proton port forwarding (NAT-PMP) | ⚠️ Protocol only | Tested against a stand-in gateway on the test PC |
 
 ### Not tested yet

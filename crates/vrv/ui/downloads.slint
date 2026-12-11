@@ -168,6 +168,8 @@ export component DownloadsPage inherits Rectangle {
     in-out property <string> link;
     in-out property <string> query;
     in-out property <length> scroll <=> fl.content-y;
+    // Download settings are open (folded away at first).
+    in-out property <bool> settings-open;
     callback add(string);
     callback open-file();
     callback cancel();
@@ -659,10 +661,46 @@ export component DownloadsPage inherits Rectangle {
                     root.want(r.id, i);
                 }
             }
-            H2 {
-                text: "Settings";
+            // Download settings: folded away until you open them.
+            HorizontalLayout {
+                padding-top: 30px;
+                padding-bottom: 14px;
+                alignment: start;
+                Rectangle {
+                    width: fold.preferred-width;
+                    height: 30px;
+                    fold := HorizontalLayout {
+                        spacing: 10px;
+                        T {
+                            text: "Download settings";
+                            font-size: 18px;
+                            font-weight: 700;
+                            color: fold-ta.has-hover ? Theme.blue : Theme.text;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                d: root.settings-open ? Icons.chevron-down : Icons.chevron-right;
+                                width: 16px;
+                                height: 16px;
+                                color: Theme.muted;
+                            }
+                        }
+                        if !root.settings-open: T {
+                            text: "Folder, speed limits, sharing and port forwarding";
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                        }
+                    }
+                    fold-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.settings-open = !root.settings-open;
+                        }
+                    }
+                }
             }
-            VerticalLayout {
+            if root.settings-open: VerticalLayout {
                 max-width: 1000px;
                 spacing: 8px;
                 ListItem {
