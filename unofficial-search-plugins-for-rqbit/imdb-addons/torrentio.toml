@@ -1,0 +1,28 @@
+# Torrentio (a Stremio addon), for VRV (REBORN MP) 2026.12.15.2 or later
+# (older versions can't search by IMDb id). To use it, put this file in
+# %APPDATA%\VRV-REBORN\plugins (in VRV: Downloads > Search > Plugins folder).
+#
+# A site description: it has no code. Torrentio finds torrents by IMDb id, so
+# VRV first looks the title up in Stremio's catalog (Cinemeta). Search for
+# "Dune", "Breaking Bad S01E01", "Frieren 05" or an id: "tt0903747 S01E01".
+
+name = "Torrentio"
+url = "https://torrentio.strem.fun/stream/movie/{imdb}.json"
+episode_url = "https://torrentio.strem.fun/stream/series/{imdb}:{season}:{episode}.json"
+
+# The answer: { "streams": [ { "title": "...", "infoHash": "...", "sources": [...] } ] }
+results = "streams"
+trackers = "sources"            # "tracker:udp://..." items go into the magnet
+
+[lookup]                        # title -> IMDb id
+url = "https://v3-cinemeta.strem.io/catalog/{kind}/top/search={query}.json"
+results = "metas"
+id = ["imdb_id", "id"]
+name = "name"
+
+[result]
+# title: the torrent's name, [the episode's file,] "👤 1630 💾 28.65 GB ⚙ 1337x"
+name = [{ from = "title", find = '^([^\n]+)' }, "behaviorHints.filename"]
+infohash = "infoHash"
+size = { from = "title", find = '💾 ([\d.,]+ ?[KMGT]?i?B)' }
+seeds = { from = "title", find = '👤 (\d+)' }

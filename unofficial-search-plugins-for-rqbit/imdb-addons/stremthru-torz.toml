@@ -1,0 +1,32 @@
+# StremThru Torz (a Stremio addon, peer-to-peer store), for VRV (REBORN MP)
+# 2026.12.15.2 or later (older versions can't search by IMDb id). To use it,
+# put this file in %APPDATA%\VRV-REBORN\plugins (in VRV: Downloads > Search >
+# Plugins folder).
+#
+# A site description: it has no code. Torz finds torrents by IMDb id, so VRV
+# first looks the title up in Stremio's catalog (Cinemeta). Search for
+# "Dune", "Breaking Bad S01E01", "Frieren 05" or an id: "tt0903747 S01E01".
+#
+# The long part of the address is the addon's settings, base64 JSON:
+# {"indexers":null,"stores":[{"c":"p2p","t":""}]} (no debrid service, no token).
+
+name = "StremThru Torz"
+url = "https://stremthru.13377001.xyz/stremio/torz/eyJpbmRleGVycyI6bnVsbCwic3RvcmVzIjpbeyJjIjoicDJwIiwidCI6IiJ9XX0=/stream/movie/{imdb}.json"
+episode_url = "https://stremthru.13377001.xyz/stremio/torz/eyJpbmRleGVycyI6bnVsbCwic3RvcmVzIjpbeyJjIjoicDJwIiwidCI6IiJ9XX0=/stream/series/{imdb}:{season}:{episode}.json"
+
+# The answer: { "streams": [ { "infoHash": "...", "description": "...",
+#   "behaviorHints": { "filename": "...", "videoSize": 97921926465 } } ] }
+results = "streams"
+
+[lookup]                        # title -> IMDb id
+url = "https://v3-cinemeta.strem.io/catalog/{kind}/top/search={query}.json"
+results = "metas"
+id = ["imdb_id", "id"]
+name = "name"
+
+[result]
+# description: ... "📦 91 GB 〽 9.2 MB/s 👤 718" ... "📄 <file>"
+name = ["behaviorHints.filename", { from = "description", find = '📄 ([^\n]+)' }]
+infohash = "infoHash"
+size = ["behaviorHints.videoSize", { from = "description", find = '📦 ([\d.,]+ ?[KMGT]?i?B)' }]
+seeds = { from = "description", find = '👤 (\d+)' }

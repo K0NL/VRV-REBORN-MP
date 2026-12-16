@@ -40,6 +40,9 @@ pub struct Finder {
     /// The plugins folder as it was when they were listed.
     seen: Folder,
     plugin: usize,
+    /// The file name of the plugin chosen last (kept in library.json): a new
+    /// start, or a plugin put in the folder, doesn't change the choice.
+    pub chosen: String,
     category: Option<String>,
     pub busy: bool,
     status: Option<(String, bool)>,
@@ -47,15 +50,20 @@ pub struct Finder {
 }
 
 impl Finder {
+    /// `chosen`: the file name of the plugin chosen last.
+    pub fn new(chosen: String) -> Self {
+        Self { chosen, ..Default::default() }
+    }
+
     /// Reads the plugins folder again (when the page opens, and when a file
     /// in it changes).
     pub fn reload(&mut self) {
         self.seen = folder();
         let (plugins, broken) = search::plugins(&plugins_dir());
-        let keep = self.plugin().map(|p| p.path.clone());
+        let shown = self.plugin().map(|p| p.path.clone());
         self.plugins = plugins;
         self.broken = broken;
-        self.plugin = keep.and_then(|k| self.plugins.iter().position(|p| p.path == k)).unwrap_or(0);
+        self.plugin = which(&self.plugins, shown.as_deref(), &self.chosen);
     }
 
     /// A plugin was added, changed or removed since they were listed. Then
@@ -75,7 +83,8 @@ impl Finder {
     }
 
     pub fn choose_plugin(&mut self, i: i32) {
-        if (i as usize) < self.plugins.len() {
+        if let Some(p) = usize::try_from(i).ok().and_then(|i| self.plugins.get(i)) {
+            self.chosen = p.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             self.plugin = i as usize;
             self.category = None;
         }
@@ -155,6 +164,13 @@ impl Finder {
     }
 }
 
+/// The plugin to show after listing them: the one shown before if it's still
+/// there, else the one chosen last (by file name), else the first.
+fn which(plugins: &[search::Plugin], shown: Option<&std::path::Path>, chosen: &str) -> usize {
+    let named = |p: &search::Plugin| !chosen.is_empty() && p.path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(chosen));
+    shown.and_then(|s| plugins.iter().position(|p| p.path == s)).or_else(|| plugins.iter().position(named)).unwrap_or(0)
+}
+
 fn title(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -205,10 +221,89 @@ pub fn run(plugin: &search::Plugin, query: &str, category: &str, interface: Opti
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
     #[test]
     fn dates() {
         assert_eq!(super::date(0), "1970-01-01");
         assert_eq!(super::date(1_732_900_000), "2024-11-29");
         assert_eq!(super::date(951_782_400), "2000-02-29");
+    }
+
+    #[test]
+    fn the_plugin_chosen_last_stays_chosen() {
+        let list = |names: &[&str]| -> Vec<search::Plugin> {
+            names.iter().map(|n| search::Plugin { path: format!(r"C:\p\{n}").into(), name: n.to_string(), categories: Vec::new() }).collect()
+        };
+        let before = list(&["nekoBT.toml", "nyaasi.toml"]);
+        // Films and shows added: comet.toml now comes first in the folder.
+        let after = list(&["comet.toml", "nekoBT.toml", "nyaasi.toml", "torrentio.toml"]);
+        // Nothing chosen yet: the first.
+        assert_eq!(super::which(&before, None, ""), 0);
+        assert_eq!(super::which(&after, None, ""), 0);
+        // A new start: the one chosen last, by file name, in any case.
+        assert_eq!(super::which(&after, None, "nyaasi.toml"), 2);
+        assert_eq!(super::which(&after, None, "NEKOBT.TOML"), 1);
+        // While VRV is open the one on screen stays, even with another saved.
+        assert_eq!(super::which(&after, Some(before[1].path.as_path()), "nekoBT.toml"), 2);
+        // The chosen file was removed: the first.
+        assert_eq!(super::which(&after, None, "gone.toml"), 0);
+        assert_eq!(super::which(&[], None, "nyaasi.toml"), 0);
+    }
+
+    /// Every plugin in a folder against its real site, the way Search runs
+    /// it, held to the torrents' network (it won't run over any other).
+    /// Prints each address asked and the results with the most seeders. Run:
+    ///   VRV_TEST_PLUGINS=<a folder of plugin files> VRV_TEST_QUERY="Dune;Show S01E01"
+    ///   [VRV_TEST_INTERFACE=<network, default ProtonVPN>]
+    ///   [VRV_TEST_SAVE=<a folder for each answer, for a_plugin_file_on_a_saved_answer>]
+    ///   cargo test -p vrv live_search -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_search() {
+        let dir = std::path::PathBuf::from(std::env::var("VRV_TEST_PLUGINS").expect("VRV_TEST_PLUGINS"));
+        let queries = std::env::var("VRV_TEST_QUERY").expect("VRV_TEST_QUERY");
+        let net = std::env::var("VRV_TEST_INTERFACE").unwrap_or_else(|_| "ProtonVPN".into());
+        assert!(torrent::net::find(&net).is_some_and(|a| a.usable()), "{net} isn't connected, and these searches only go over it");
+        let (list, broken) = search::plugins(&dir);
+        assert!(broken.is_empty(), "{broken:?}");
+        assert!(!list.is_empty(), "no plugins in {}", dir.display());
+        let client = Arc::new(torrent::http::Client::new(Some(&net), Duration::from_secs(20)).unwrap());
+        let save = std::env::var_os("VRV_TEST_SAVE").map(std::path::PathBuf::from);
+        let saved = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        for p in &list {
+            for q in queries.split(';').map(str::trim).filter(|q| !q.is_empty()) {
+                println!("\n{} / “{q}”", p.name);
+                let (c, save, saved) = (client.clone(), save.clone(), saved.clone());
+                let fetch: search::Fetch = Arc::new(move |url: &str| {
+                    let t = Instant::now();
+                    let r = c.get_text(url, search::MAX_PAGE);
+                    let how = match &r {
+                        Ok(body) => format!("{} bytes", body.len()),
+                        Err(e) => format!("failed: {e:#}"),
+                    };
+                    println!("  asked {url}\n    {how} in {} ms", t.elapsed().as_millis());
+                    if let (Some(dir), Ok(body)) = (&save, &r) {
+                        let file = dir.join(format!("{:03}.txt", saved.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+                        std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&file, body)).unwrap();
+                        println!("    saved as {}", file.display());
+                    }
+                    r
+                });
+                match search::search(p, q, "all", fetch) {
+                    Ok(mut hits) => {
+                        hits.sort_by_key(|h| std::cmp::Reverse(h.seeds));
+                        let trackers = hits.iter().filter(|h| h.link.contains("&tr=")).count();
+                        println!("  {} result(s), {trackers} with trackers in the magnet", hits.len());
+                        for h in hits.iter().take(5) {
+                            let link: String = h.link.chars().take(60).collect();
+                            println!("    {} | {} | {link}…", h.name, super::hit_info(h));
+                        }
+                    }
+                    Err(e) => println!("  error: {e:#}"),
+                }
+            }
+        }
     }
 }

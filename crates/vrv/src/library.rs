@@ -203,6 +203,10 @@ pub struct TorrentPrefs {
     /// what you've watched to stay under it).
     #[serde(default = "stream_cache_mb")]
     pub stream_cache_mb: u32,
+    /// The search plugin chosen last, by its file name: Search and Find
+    /// start with it, not with whichever file comes first in the folder.
+    #[serde(default)]
+    pub search_plugin: String,
 }
 
 fn stream_cache_mb() -> u32 {
@@ -221,6 +225,7 @@ impl Default for TorrentPrefs {
             show_folders: true,
             saved_in: Vec::new(),
             stream_cache_mb: stream_cache_mb(),
+            search_plugin: String::new(),
         }
     }
 }

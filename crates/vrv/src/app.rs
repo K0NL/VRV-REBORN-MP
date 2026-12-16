@@ -726,6 +726,7 @@ pub fn run() {
         if renaming.get() { slint::CloseRequestResponse::KeepWindowShown } else { slint::CloseRequestResponse::HideWindow }
     });
     let (volume, muted) = (store.ui.volume, store.ui.muted);
+    let finder = crate::finder::Finder::new(store.torrents.search_plugin.clone());
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
             ui: ui.as_weak(),
@@ -827,7 +828,7 @@ pub fn run() {
             stream: None,
             stream_trimming: false,
             fetched_shown: false,
-            finder: Default::default(),
+            finder,
             watcher: None,
             library_changes: 0,
             discover: Default::default(),
@@ -1045,6 +1046,7 @@ fn wire(ui: &MainWindow) {
     ui.on_dl_plugin(|i| {
         with_app(move |a| {
             a.finder.choose_plugin(i);
+            a.keep_plugin_choice();
             a.render_downloads();
         })
     });
@@ -3690,8 +3692,18 @@ impl App {
 
     fn find_plugin(&mut self, i: i32) {
         self.finder.choose_plugin(i);
+        self.keep_plugin_choice();
         let q = self.find.as_ref().map(|f| f.query.clone()).unwrap_or_default();
         self.find_search(q);
+    }
+
+    /// Saves which search plugin was chosen: Search and Find start with it
+    /// next time, whatever else is in the plugins folder.
+    fn keep_plugin_choice(&mut self) {
+        if !self.finder.chosen.is_empty() && self.store.torrents.search_plugin != self.finder.chosen {
+            self.store.torrents.search_plugin = self.finder.chosen.clone();
+            self.store.save();
+        }
     }
 
     fn find_close(&mut self) {
