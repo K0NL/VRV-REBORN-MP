@@ -71,9 +71,9 @@ Veyra credits these in its [THIRD_PARTY_NOTICES.md](https://github.com/Likely7/V
 ## Show information
 - **[AniList](https://anilist.co)**: covers, banners, titles, synopses, genres, scores and the airing schedule, through its public GraphQL API.
 - **[Kitsu](https://kitsu.io)**: per-episode synopses, titles, air dates and lengths, through its public API.
-- **[TMDB](https://www.themoviedb.org)**: Discover's Films and TV (lists, search, film and show pages, seasons and episodes), through its API. VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB. The TMDB logo in Settings → About is TMDB's own ([`crates/vrv/ui/credits/`](crates/vrv/ui/credits/)).
+- **[TMDB](https://www.themoviedb.org)**: Discover's Films and TV (lists, search, film and show pages, seasons and episodes), and the films and shows in your Films and TV folders, through its API. VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB. The TMDB logo in Settings → About is TMDB's own ([`crates/vrv/ui/credits/`](crates/vrv/ui/credits/)).
 
-VRV only sends them show names (to AniList) and AniList ids (to Kitsu), and keeps the images on your PC. You can turn it off in Settings. TMDB gets only what Discover's Films and TV ask for (the lists, your searches, the pages you open), and VRV doesn't save its pictures.
+VRV only sends them show names (to AniList) and AniList ids (to Kitsu), and keeps the images on your PC. You can turn it off in Settings. TMDB gets only what Discover's Films and TV ask for (the lists, your searches, the pages you open) and your Films and TV folders' names and years. Discover keeps TMDB's pictures in memory only; your folders' TMDB info and pictures are saved on your PC, read again after a month, and deleted when five months old (TMDB's terms allow six).
 
 ## NVIDIA
 VRV uses **NVIDIA DLSS** (DLSS Super Resolution, DLAA, DLSS Frame Generation), the **NVIDIA RTX Video SDK** (RTX Video Super Resolution, RTX Video HDR) and the **NVIDIA Video Effects SDK** (`nvidia-vfx`: NVIDIA VFG frame generation and Video Effects super resolution).

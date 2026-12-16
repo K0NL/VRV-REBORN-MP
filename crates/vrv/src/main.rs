@@ -27,6 +27,7 @@ mod shell;
 mod status;
 mod subs;
 mod tmdb;
+mod tmdb_meta;
 mod torrents;
 mod update;
 mod video;

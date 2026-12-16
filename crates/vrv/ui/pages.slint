@@ -2,7 +2,7 @@
 // showPage/settingsPage in app.js).
 import { Theme, Icons } from "theme.slint";
 import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, Spotlight, TmdbInfo } from "structs.slint";
-import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu } from "widgets.slint";
+import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu, Seg } from "widgets.slint";
 import { Art, H1, H2, Lede, WideCard, PosterCard, PosterGrid, EmptyBox, ListItem, SpotlightCard, CardSize } from "cards.slint";
 
 // A key pasted in Settings: shown as dots, Enter saves it.
@@ -173,7 +173,11 @@ export component HomePage inherits Rectangle {
 component FolderRow inherits ListItem {
     in property <string> folder;
     in property <bool> with-icon: true;
+    // Settings > Library: the folder's kind, 0 anime (AniList) or 1 films
+    // and TV (TMDB); -1 leaves the choice out.
+    in property <int> kind: -1;
     callback remove();
+    callback kind-changed(int);
     if with-icon: VerticalLayout {
         alignment: center;
         Icon {
@@ -183,8 +187,17 @@ component FolderRow inherits ListItem {
     }
     T {
         horizontal-stretch: 1;
+        vertical-alignment: center;
         text: folder;
         overflow: elide;
+    }
+    if root.kind >= 0: Seg {
+        width: 230px;
+        options: [{ value: "0", label: "Anime" }, { value: "1", label: "Films and TV" }];
+        value: root.kind == 1 ? "1" : "0";
+        selected(v) => {
+            root.kind-changed(v == "1" ? 1 : 0);
+        }
     }
     Btn {
         text: "Remove";
@@ -417,7 +430,7 @@ export component EpisodeDetails inherits VerticalLayout {
     }
     T {
         max-width: 860px;
-        text: ep.synopsis != "" ? ep.synopsis : "No episode summary on AniList or Kitsu yet.";
+        text: ep.synopsis != "" ? ep.synopsis : "No episode summary on " + (ep.source != "" ? ep.source : "AniList or Kitsu") + " yet.";
         color: ep.synopsis != "" ? #b9c6dd : Theme.faint;
         wrap: word-wrap;
         vertical-alignment: top;
@@ -717,9 +730,9 @@ export component ShowPage inherits Rectangle {
                                     root.play(show.play-file);
                                 }
                             }
-                            // Unmatched, finding it on AniList is what it needs.
+                            // Unmatched, finding it (on AniList or TMDB) is what it needs.
                             if !show.matched: Btn {
-                                text: "Find on AniList";
+                                text: "Find on " + show.source;
                                 kind: "ghost";
                                 clicked => {
                                     root.fix-match(show.key);
@@ -732,9 +745,11 @@ export component ShowPage inherits Rectangle {
                                     root.library();
                                 }
                             }
-                            MoreMenu {
+                            if show.matched || show.source == "AniList": MoreMenu {
                                 menu-width: 230px;
-                                items: show.matched
+                                items: show.source != "AniList"
+                                    ? [{ value: "match", label: "Fix the " + show.source + " match…" }]
+                                    : show.matched
                                     ? [{ value: "match", label: "Fix the AniList match…" }, { value: "rename", label: "Rename to AniList names…" }]
                                     : [{ value: "rename", label: "Rename to AniList names…" }];
                                 chosen(v) => {
@@ -834,6 +849,8 @@ export component SettingsPage inherits Rectangle {
     in property <[Feature]> features;
     in property <MetaInfo> meta;
     in property <[string]> folders;
+    // Each folder's kind: 0 anime, 1 films and TV.
+    in property <[int]> folder-kinds;
     in property <bool> autoplay: true;
     in property <bool> auto-subs: true;
     in property <bool> watch-folders: true;
@@ -871,6 +888,7 @@ export component SettingsPage inherits Rectangle {
     callback tmdb-key-remove();
     callback add-folder();
     callback remove-folder(string);
+    callback folder-kind(string, int);
     callback nv-setup();
     callback nv-page();
     callback nv-zip();
@@ -1332,7 +1350,7 @@ export component SettingsPage inherits Rectangle {
                             spacing: 0px;
                             alignment: start;
                             T {
-                                text: "Sends only show names to AniList (graphql.anilist.co), and the show's AniList and MyAnimeList ids to Kitsu (kitsu.io) and Jikan (api.jikan.moe), which reads MyAnimeList. Images are saved on this PC.";
+                                text: "Sends only show names to AniList and TMDB, and their ids to Kitsu, Jikan (MyAnimeList) and TMDB. Pictures are saved on this PC.";
                                 color: Theme.faint;
                                 font-size: 12.5px;
                                 overflow: elide;
@@ -1372,7 +1390,7 @@ export component SettingsPage inherits Rectangle {
                         horizontal-stretch: 1;
                         alignment: center;
                         T {
-                            text: "Films and TV in Discover, from TMDB";
+                            text: "Films and TV from TMDB: Discover, and your Films and TV folders";
                         }
                         T {
                             text: tmdb.status;
@@ -1412,7 +1430,7 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
                 T {
-                    text: "Discover's Films and TV ask TMDB (api.themoviedb.org) for lists, searches and the titles you open; posters come from image.tmdb.org. VRV keeps them only while it runs. A key of your own is free: make an account on themoviedb.org, then Settings > API.";
+                    text: "Discover's Films and TV ask TMDB (api.themoviedb.org) for lists, searches and the titles you open, and keep them only while VRV runs. Films and TV folders (Settings > Library) send TMDB each folder's name and year; their info and pictures (from image.tmdb.org) are saved on this PC and read again before they're six months old, as TMDB's terms ask. Anime folders use AniList (graphql.anilist.co), Kitsu (kitsu.io) and Jikan (api.jikan.moe). A key of your own is free: make an account on themoviedb.org, then Settings > API.";
                     color: Theme.faint;
                     font-size: 12px;
                     wrap: word-wrap;
@@ -1424,12 +1442,22 @@ export component SettingsPage inherits Rectangle {
             VerticalLayout {
                 spacing: 8px;
                 max-width: 900px;
-                for f in folders: FolderRow {
+                for f[i] in folders: FolderRow {
                     folder: f;
                     with-icon: false;
+                    kind: i < root.folder-kinds.length ? root.folder-kinds[i] : 0;
+                    kind-changed(k) => {
+                        root.folder-kind(f, k);
+                    }
                     remove => {
                         root.remove-folder(f);
                     }
+                }
+                if folders.length > 0: T {
+                    text: "Anime folders get their shows' info from AniList, MyAnimeList and Kitsu; Films and TV folders from TMDB. Fix match on a show can pick the other.";
+                    color: Theme.faint;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
                 }
                 if folders.length == 0: ListItem {
                     T {
@@ -1622,7 +1650,7 @@ export component SettingsPage inherits Rectangle {
                 }
                 Lede {
                     horizontal-stretch: 1;
-                    text: "Film and TV information and pictures in Discover come from TMDB (The Movie Database). VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.";
+                    text: "Film and TV information and pictures in Discover and in your Films and TV folders come from TMDB (The Movie Database). VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.";
                 }
             }
         }

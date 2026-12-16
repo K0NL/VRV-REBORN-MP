@@ -10,13 +10,15 @@
 //!
 //! TMDB's terms for its free API: no commercial use, the TMDB logo and its
 //! notice in the app's credits (Settings > About), and nothing kept for
-//! longer than six months. VRV keeps TMDB's answers and images in memory
-//! only, while it runs.
+//! longer than six months. Discover keeps TMDB's answers and images in
+//! memory only, while VRV runs; your Films and TV folders' info is saved on
+//! disk and read again well before six months (tmdb_meta.rs).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const API: &str = "https://api.themoviedb.org/3";
@@ -30,6 +32,8 @@ const EMPTY_PAGES: u32 = 4;
 
 /// The error for an answer that says TMDB doesn't take the key.
 pub const KEY_REFUSED: &str = "TMDB didn't take the key. Add your own in Settings > Show info.";
+/// The error for an address TMDB has nothing at (HTTP 404).
+pub const NOT_THERE: &str = "TMDB doesn't have this.";
 
 /// Image sizes TMDB serves: posters on cards and pages, the page's backdrop,
 /// episode stills.
@@ -37,7 +41,8 @@ pub const POSTER: &str = "w342";
 pub const BACKDROP: &str = "w1280";
 pub const STILL: &str = "w300";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     #[default]
     Movie,
@@ -268,6 +273,8 @@ pub struct Episode {
     pub still: String,
     /// Its length in minutes, when TMDB has it.
     pub runtime: Option<u32>,
+    /// What happens in it (your library's episode details).
+    pub overview: String,
 }
 
 /// A season's episodes, from TMDB's answer for it.
@@ -281,6 +288,7 @@ pub fn episodes_from(v: &Value) -> Vec<Episode> {
                 date: text(e, "air_date"),
                 still: text(e, "still_path"),
                 runtime: minutes(e.get("runtime")),
+                overview: text(e, "overview"),
             })
         })
         .collect()
@@ -767,7 +775,9 @@ fn fetch_all(agent: &ureq::Agent, auth: &Auth, paths: &[String]) -> Vec<Result<V
     })
 }
 
-fn get(agent: &ureq::Agent, auth: &Auth, path: &str) -> Result<Value, String> {
+/// One TMDB address (after /3/), read with the key; a busy answer (429) is
+/// waited out twice.
+pub(crate) fn get(agent: &ureq::Agent, auth: &Auth, path: &str) -> Result<Value, String> {
     let mut url = format!("{API}/{path}");
     if let Auth::Query(k) = auth {
         url.push(if url.contains('?') { '&' } else { '?' });
@@ -789,7 +799,7 @@ fn get(agent: &ureq::Agent, auth: &Auth, path: &str) -> Result<Value, String> {
                 std::thread::sleep(Duration::from_secs(secs));
             }
             Err(ureq::Error::Status(401, _)) => return Err(KEY_REFUSED.into()),
-            Err(ureq::Error::Status(404, _)) => return Err("TMDB doesn't have this.".into()),
+            Err(ureq::Error::Status(404, _)) => return Err(NOT_THERE.into()),
             Err(ureq::Error::Status(code, _)) => return Err(format!("TMDB answered HTTP {code}.")),
             Err(e) => return Err(redact(&format!("Couldn't reach TMDB: {e}"), auth)),
         }

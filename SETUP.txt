@@ -93,6 +93,14 @@ of what an RTX 5070 does for 24 fps video.
    show names are sent, and you can turn it off in Settings. If a show is
    matched wrongly, open it and pick "Fix the AniList match..." in its
    "..." menu (a show VRV couldn't match has a "Find on AniList" button).
+   Films and live-action TV: in Settings > Library, switch their folder
+   from "Anime" to "Films and TV". Its shows are then matched on TMDB by
+   the folder's name and year ("The Odyssey (2026)",
+   "Breaking.Bad.S01.1080p..."; a "Season 2" folder by the one above it),
+   with each episode's title, picture and summary, and a film's length.
+   Give each film a folder of its own. Fix match has an AniList / TMDB
+   switch for a show that was looked up in the wrong place. TMDB info is
+   saved on this PC, read again after a month and deleted after five.
 3. Open a show and press Play.
 4. Home is what to watch: the show you watched last at the top ("Resume"),
    the other shows you're part way through under "Continue watching" (the
@@ -214,6 +222,7 @@ another folder.
    names that are right already are left alone.
 3. Your watch progress, settings and matches stay with the files. "Undo
    last rename" puts every name back.
+4. Films and TV folders (their info comes from TMDB) are left out.
 
 
 Your own background

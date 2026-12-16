@@ -22,6 +22,11 @@ pub struct Folder {
     pub format: String,
     pub title: String,
     pub romaji: String,
+    /// The TMDB title it's matched to instead ("tv:1396"), if it is.
+    pub tmdb: Option<String>,
+    /// Its info comes from TMDB (a Films and TV folder, or a Fix match pick
+    /// there): it's one series only with folders whose info does too.
+    pub films_tv: bool,
 }
 
 /// One show's folders.
@@ -327,18 +332,35 @@ fn last_part(p: &str) -> &str {
     p.rsplit(['\\', '/']).find(|x| !x.is_empty()).unwrap_or(p)
 }
 
-struct Sets(Vec<usize>);
+/// Folders joined into series. A set keeps the TMDB title its folders are
+/// matched to: sets of two different ones never join (TMDB has one title
+/// for all of a show's seasons, so two are a film and its remake, or two
+/// shows of one name). Anime folders and Films and TV folders never join
+/// either: a live-action One Piece isn't a season of the anime.
+struct Sets {
+    up: Vec<usize>,
+    title: Vec<Option<String>>,
+    films_tv: Vec<bool>,
+}
 
 impl Sets {
+    fn new(folders: &[Folder]) -> Sets {
+        Sets {
+            up: (0..folders.len()).collect(),
+            title: folders.iter().map(|f| f.tmdb.clone()).collect(),
+            films_tv: folders.iter().map(|f| f.films_tv).collect(),
+        }
+    }
+
     fn find(&mut self, i: usize) -> usize {
         let mut r = i;
-        while self.0[r] != r {
-            r = self.0[r];
+        while self.up[r] != r {
+            r = self.up[r];
         }
         let mut i = i;
-        while self.0[i] != r {
-            let next = self.0[i];
-            self.0[i] = r;
+        while self.up[i] != r {
+            let next = self.up[i];
+            self.up[i] = r;
             i = next;
         }
         r
@@ -346,8 +368,13 @@ impl Sets {
 
     fn join(&mut self, a: usize, b: usize) {
         let (a, b) = (self.find(a), self.find(b));
-        if a != b {
-            self.0[a.max(b)] = a.min(b);
+        if a == b || self.films_tv[a] != self.films_tv[b] || matches!((&self.title[a], &self.title[b]), (Some(x), Some(y)) if x != y) {
+            return;
+        }
+        let (keep, gone) = (a.min(b), a.max(b));
+        self.up[gone] = keep;
+        if self.title[keep].is_none() {
+            self.title[keep] = self.title[gone].take();
         }
     }
 }
@@ -355,7 +382,9 @@ impl Sets {
 /// The folders grouped into series, in the order of each one's first folder.
 /// Folders are one show's when:
 /// - one is inside the other (a show's "Extras" or "Specials" folder);
-/// - they're matched to the same AniList entry;
+/// - they're matched to the same AniList entry or TMDB title (folders
+///   matched to two different TMDB titles never are, nor an anime folder's
+///   show and a Films and TV folder's);
 /// - they give the same show name ("Call.of.the.Night.S01..." and "...S02...";
 ///   a folder named "Season 2" or "Specials" gives its parent folder's);
 /// - they're side by side in a folder (not a library folder itself) and named
@@ -385,7 +414,7 @@ pub fn group(folders: &[Folder], roots: &[String]) -> Vec<Series> {
         })
         .collect();
     let squash = |s: &str| tokens(s).concat();
-    let mut sets = Sets((0..n).collect());
+    let mut sets = Sets::new(folders);
     // Inside another show's folder.
     for (i, p) in paths.iter().enumerate() {
         let mut up = parent(p);
@@ -404,8 +433,11 @@ pub fn group(folders: &[Folder], roots: &[String]) -> Vec<Series> {
         let f = &folders[i];
         let names = [show[i].as_str(), f.title.as_str(), f.romaji.as_str()].map(|s| tokens(s).join(" "));
         let mut keys: Vec<String> = f.anilist.map(|id| format!("id {id}")).into_iter().collect();
+        keys.extend(f.tmdb.as_ref().map(|t| format!("tmdb {t}")));
         keys.extend(names.into_iter().filter(|s| s.len() >= 3).map(|s| format!("name {s}")));
-        for k in keys {
+        // Anime and Films and TV folders' keys apart: a name of both joins
+        // each one's own.
+        for k in keys.into_iter().map(|k| if f.films_tv { format!("films {k}") } else { k }) {
             match first.get(&k) {
                 Some(&j) => sets.join(i, j),
                 None => {
@@ -601,6 +633,8 @@ mod tests {
             format: format.into(),
             title: title.into(),
             romaji: String::new(),
+            tmdb: None,
+            films_tv: false,
         }
     }
 
@@ -716,5 +750,54 @@ mod tests {
         let sizes: Vec<usize> = s.iter().map(|x| x.members.len()).collect();
         assert_eq!(sizes, [1, 1, 1, 1, 2]);
         assert_eq!(s[4].labels, ["Attack on Titan", "Final Season"]);
+    }
+
+    #[test]
+    fn tmdb_titles_join_and_keep_apart() {
+        let tmdb = |key: &str, file: &str, id: &str, title: &str| Folder {
+            tmdb: Some(id.to_string()),
+            films_tv: true,
+            ..folder(key, &[file], None, if id.starts_with("movie") { "MOVIE" } else { "TV" }, title)
+        };
+        let folders = [
+            // Two seasons' releases of one show, named apart: TMDB's one title.
+            tmdb("F:\\TV\\Breaking.Bad.S01.1080p.BluRay", "Breaking.Bad.S01E01.mkv", "tv:1396", "Breaking Bad"),
+            tmdb("F:\\TV\\BB.Complete.S02.720p", "BB.S02E01.mkv", "tv:1396", "Breaking Bad"),
+            // Two shows of one name.
+            tmdb("F:\\TV\\The Office (US)", "The.Office.US.S01E01.mkv", "tv:2316", "The Office"),
+            tmdb("F:\\TV\\The Office (UK)", "The.Office.UK.S01E01.mkv", "tv:2996", "The Office"),
+            // A film and its remake, side by side in a folder of their own.
+            tmdb("F:\\Movies\\Disney\\The Lion King (1994)", "The.Lion.King.1994.mkv", "movie:8587", "The Lion King"),
+            tmdb("F:\\Movies\\Disney\\The Lion King (2019)", "The.Lion.King.2019.mkv", "movie:420818", "The Lion King"),
+            // Not matched yet: it joins the one its name says.
+            Folder { films_tv: true, ..folder("F:\\TV\\Breaking Bad Season 3", &["Breaking Bad - 01.mkv"], None, "", "") },
+        ];
+        let s = group(&folders, &["F:\\TV".to_string(), "F:\\Movies".to_string()]);
+        let sizes: Vec<usize> = s.iter().map(|x| x.members.len()).collect();
+        assert_eq!(sizes, [3, 1, 1, 1, 1]);
+        // Without TMDB's titles, the names would have joined them.
+        let plain: Vec<Folder> = folders.iter().map(|f| Folder { tmdb: None, ..f.clone() }).collect();
+        let sizes: Vec<usize> = group(&plain, &["F:\\TV".to_string(), "F:\\Movies".to_string()]).iter().map(|x| x.members.len()).collect();
+        assert_eq!(sizes, [3, 2, 2]);
+    }
+
+    #[test]
+    fn anime_and_films_tv_shows_keep_apart() {
+        let films_tv = |f: Folder| Folder { films_tv: true, ..f };
+        let folders = [
+            // The anime on AniList, and a season of it not matched yet.
+            folder("E:\\Tv\\One Piece", &["One Piece - 1100.mkv"], Some(21), "TV", "ONE PIECE"),
+            folder("E:\\Tv\\One.Piece.S02", &["One.Piece.S02E01.mkv"], None, "", ""),
+            // The live-action show of the same name in a Films and TV folder,
+            // and its next season there, not matched yet.
+            films_tv(Folder { tmdb: Some("tv:111110".into()), ..folder("F:\\TV\\One.Piece.2023.S01", &["One.Piece.2023.S01E01.mkv"], None, "TV", "One Piece") }),
+            films_tv(folder("F:\\TV\\One.Piece.S02.1080p", &["One.Piece.S02E01.mkv"], None, "", "")),
+        ];
+        let s = group(&folders, &["E:\\Tv".to_string(), "F:\\TV".to_string()]);
+        let members: Vec<Vec<usize>> = s.iter().map(|x| x.members.clone()).collect();
+        assert_eq!(members, [vec![0, 1], vec![2, 3]]);
+        // Both in anime folders: one show, as before.
+        let anime: Vec<Folder> = folders.iter().map(|f| Folder { films_tv: false, tmdb: None, ..f.clone() }).collect();
+        assert_eq!(group(&anime, &["E:\\Tv".to_string(), "F:\\TV".to_string()]).len(), 1);
     }
 }

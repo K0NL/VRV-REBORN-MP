@@ -29,6 +29,9 @@ export struct ShowDetail {
     banner: image, has-banner: bool,
     img: image, has-img: bool, c1: color, c2: color, initials: string,
     play-label: string, play-file: string, matched: bool,
+    // Where its info comes from, or would: "AniList" or "TMDB" (Find on,
+    // Fix match; AniList names only for AniList's shows).
+    source: string,
     // The season menu: this show's other folders (empty for just one).
     seasons: [Opt], season-index: int,
 }
@@ -37,10 +40,12 @@ export struct EpRow {
     file: string, n: string, title: string,
     thumb: image, has-thumb: bool,
     pct: float, watched: bool, now: bool, state: string,
-    // Episode details (AniList, MyAnimeList, Kitsu): shown when the row is opened.
+    // Episode details (AniList, MyAnimeList, Kitsu; TMDB): shown when the row is opened.
     has-details: bool, title-ja: string, aired: string, length: string, synopsis: string,
     // "Filler" / "Recap" when MyAnimeList marks the episode so.
     tag: string,
+    // Where a summary would come from: "AniList or Kitsu", "TMDB".
+    source: string,
 }
 
 export struct Feature { ok: bool, name: string, sub: string }

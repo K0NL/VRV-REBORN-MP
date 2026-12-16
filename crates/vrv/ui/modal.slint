@@ -1,7 +1,8 @@
-// "Fix match": search AniList and pick the right show (web UI: openMatch).
+// "Fix match": search AniList (anime) or TMDB (films and TV) and pick the
+// right show (web UI: openMatch).
 import { Theme, Icons } from "theme.slint";
 import { MatchResult } from "structs.slint";
-import { T, Icon, Btn, IconBtn, ScrollThumb } from "widgets.slint";
+import { T, Icon, Btn, IconBtn, ScrollThumb, Seg } from "widgets.slint";
 
 export component MatchModal inherits Rectangle {
     in property <string> title;
@@ -9,8 +10,12 @@ export component MatchModal inherits Rectangle {
     in property <string> status;
     in property <bool> status-warn;
     in property <[MatchResult]> results;
+    // Where it searches: 0 AniList, 1 TMDB.
+    in property <int> source;
+    callback source-changed(int);
     callback search(string);
-    callback choose(int);
+    // A result's place in the list, and its id.
+    callback choose(int, int);
     callback none();
     callback close();
     background: #03050aa8;
@@ -39,12 +44,23 @@ export component MatchModal inherits Rectangle {
                 padding-right: 16px;
                 padding-top: 14px;
                 padding-bottom: 6px;
+                spacing: 10px;
                 T {
                     horizontal-stretch: 1;
-                    text: "Match “" + root.title + "” on AniList";
+                    vertical-alignment: center;
+                    text: "Match “" + root.title + "” on " + (root.source == 1 ? "TMDB" : "AniList");
                     font-size: 16px;
                     font-weight: 700;
                     overflow: elide;
+                }
+                // Anime on AniList; films and TV on TMDB.
+                Seg {
+                    width: 170px;
+                    options: [{ value: "0", label: "AniList" }, { value: "1", label: "TMDB" }];
+                    value: root.source == 1 ? "1" : "0";
+                    selected(v) => {
+                        root.source-changed(v == "1" ? 1 : 0);
+                    }
                 }
                 IconBtn {
                     icon: Icons.close;
@@ -82,7 +98,7 @@ export component MatchModal inherits Rectangle {
                     }
                     if root.query == "": T {
                         x: 12px;
-                        text: "Search AniList…";
+                        text: root.source == 1 ? "Search TMDB for a film or show…" : "Search AniList…";
                         color: Theme.faint;
                     }
                 }
@@ -113,7 +129,7 @@ export component MatchModal inherits Rectangle {
                             font-size: 12.5px;
                             wrap: word-wrap;
                         }
-                        for r in root.results: Rectangle {
+                        for r[i] in root.results: Rectangle {
                             height: 82px;
                             border-radius: 10px;
                             background: Theme.panel;
@@ -159,7 +175,7 @@ export component MatchModal inherits Rectangle {
                             mta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
-                                    root.choose(r.id);
+                                    root.choose(i, r.id);
                                 }
                             }
                         }

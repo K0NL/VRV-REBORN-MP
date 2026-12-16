@@ -52,6 +52,9 @@ pub struct Show {
     /// How many episodes AniList lists.
     pub episodes: Option<i64>,
     pub episode_titles: BTreeMap<u32, String>,
+    /// Its info comes from TMDB (a Films and TV folder): no AniList names
+    /// for it.
+    pub tmdb: bool,
 }
 
 /// One rename: a folder or a file gets a new name where it is.
@@ -79,6 +82,9 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// Ticked in the window.
     pub on: bool,
+    /// A show whose info comes from TMDB: nothing to rename (the whole
+    /// library's window leaves it out).
+    pub tmdb: bool,
 }
 
 /// A name Windows takes for a file or folder: ": " becomes " - ", and the
@@ -451,6 +457,14 @@ pub fn plan(series: &[Series], shows: &[Show], roots: &[String], busy: &dyn Fn(&
 fn plan_one(si: usize, s: &Series, shows: &[Show], paths: &[String], owner: &[usize], roots: &[String], busy: &dyn Fn(&str) -> bool) -> Plan {
     let members = &s.members;
     let lead = members[0];
+    if members.iter().any(|&i| shows[i].tmdb) {
+        return Plan {
+            title: if s.name.is_empty() { leaf(&paths[lead]).to_string() } else { s.name.clone() },
+            notes: vec!["Its info comes from TMDB (a Films and TV folder): VRV renames to AniList’s names only.".into()],
+            tmdb: true,
+            ..Plan::default()
+        };
+    }
     let matched = |i: usize| shows[i].anilist.is_some() && !safe(&shows[i].title).is_empty();
     // Whose AniList title names the show: a lone folder's own; else the first
     // season's when AniList has it as a series; else a folder's whose AniList
@@ -1040,6 +1054,7 @@ mod tests {
                 title: title.into(),
                 format: format.into(),
                 romaji: String::new(),
+                tmdb: false,
                 year,
                 episodes,
                 episode_titles: titles.iter().map(|(n, t)| (*n, t.to_string())).collect(),
@@ -1054,7 +1069,7 @@ mod tests {
             let folders: Vec<Folder> = self
                 .shows
                 .iter()
-                .map(|s| Folder { key: s.key.clone(), files: s.files.iter().map(|f| f.0.clone()).collect(), anilist: s.anilist, format: s.format.clone(), title: s.title.clone(), romaji: String::new() })
+                .map(|s| Folder { key: s.key.clone(), files: s.files.iter().map(|f| f.0.clone()).collect(), anilist: s.anilist, format: s.format.clone(), title: s.title.clone(), romaji: String::new(), tmdb: None, films_tv: false })
                 .collect();
             group(&folders, &self.roots())
         }
@@ -1145,6 +1160,8 @@ mod tests {
                     format: m.map(|m| m.format.clone()).unwrap_or_default(),
                     title: m.map(|m| m.title.clone()).unwrap_or_default(),
                     romaji: m.map(|m| m.romaji.clone()).unwrap_or_default(),
+                    tmdb: None,
+                    films_tv: false,
                 }
             })
             .collect();
@@ -1160,6 +1177,7 @@ mod tests {
                     anilist: m.and_then(|m| m.id),
                     title: m.map(|m| m.title.clone()).unwrap_or_default(),
                     romaji: m.map(|m| m.romaji.clone()).unwrap_or_default(),
+                    tmdb: false,
                     format: m.map(|m| m.format.clone()).unwrap_or_default(),
                     year: m.and_then(|m| m.year),
                     episodes: m.and_then(|m| m.episodes),
@@ -1253,6 +1271,22 @@ mod tests {
         // Not matched: nothing to rename, and why.
         let none = by_title("Unmatched Show");
         assert!(none.folders.is_empty() && none.files.is_empty() && !none.on && none.notes[0].contains("AniList hasn’t matched"));
+    }
+
+    #[test]
+    fn leaves_films_and_tv_folders_alone() {
+        let mut l = Lib::new("tmdb");
+        l.show("Breaking.Bad.S01.1080p", &[("Breaking.Bad.S01E01.mkv", Some(1)), ("Breaking.Bad.S01E02.mkv", Some(2))], None, &[]);
+        l.shows[0].tmdb = true;
+        l.shows[0].title = "Breaking Bad".into();
+        l.show("show", &[("Show - 01.mkv", Some(1))], Some((1, "Show", "TV", 2020, 12)), &[]);
+        let plans = l.plans(&|_| false);
+        let bb = plans.iter().find(|p| p.tmdb).expect("the TMDB show's plan");
+        assert!(bb.folders.is_empty() && bb.files.is_empty() && !bb.on && bb.notes[0].contains("comes from TMDB"), "{bb:?}");
+        // The AniList show beside it is renamed as before.
+        let show = plans.iter().find(|p| !p.tmdb).unwrap();
+        assert!(!show.files.is_empty() && !show.tmdb);
+        let _ = std::fs::remove_dir_all(&l.root);
     }
 
     #[test]
@@ -1458,7 +1492,7 @@ mod tests {
         let folders: Vec<Folder> = l
             .shows
             .iter()
-            .map(|s| Folder { key: s.key.clone(), files: s.files.iter().map(|f| f.0.clone()).collect(), anilist: s.anilist, format: s.format.clone(), title: s.title.clone(), romaji: String::new() })
+            .map(|s| Folder { key: s.key.clone(), files: s.files.iter().map(|f| f.0.clone()).collect(), anilist: s.anilist, format: s.format.clone(), title: s.title.clone(), romaji: String::new(), tmdb: None, films_tv: false })
             .collect();
         let plans = plan(&group(&folders, &roots), &l.shows, &roots, &|_| false);
         let council = &plans[0];

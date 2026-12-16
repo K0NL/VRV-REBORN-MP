@@ -164,12 +164,50 @@ pub struct LibraryPrefs {
     /// always read again when VRV starts).
     #[serde(default = "yes")]
     pub watch: bool,
+    /// The library folders of films and TV: their shows' info comes from
+    /// TMDB. The others are anime folders (AniList, MyAnimeList, Kitsu).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub films_tv: Vec<String>,
 }
 
 impl Default for LibraryPrefs {
     fn default() -> Self {
-        Self { watch: true }
+        Self { watch: true, films_tv: Vec::new() }
     }
+}
+
+impl LibraryPrefs {
+    /// `folder` is a Films and TV library folder.
+    pub fn is_films_tv(&self, folder: &str) -> bool {
+        self.films_tv.iter().any(|f| same_path(f, folder))
+    }
+
+    pub fn set_films_tv(&mut self, folder: &str, on: bool) {
+        self.films_tv.retain(|f| !same_path(f, folder));
+        if on {
+            self.films_tv.push(folder.to_string());
+        }
+    }
+}
+
+/// Two paths name the same folder (Windows: case and slashes aside).
+pub fn same_path(a: &str, b: &str) -> bool {
+    let n = |p: &str| p.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    n(a) == n(b)
+}
+
+/// The library folder a show's folder is in (the longest that holds it):
+/// a show belongs to the folder it was found under.
+pub fn root_of<'a>(roots: &'a [String], key: &str) -> Option<&'a str> {
+    let k = key.replace('/', "\\").to_lowercase();
+    roots
+        .iter()
+        .filter(|r| {
+            let r = r.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+            k == r || k.strip_prefix(&r).is_some_and(|rest| rest.starts_with('\\'))
+        })
+        .max_by_key(|r| r.len())
+        .map(String::as_str)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -422,6 +460,7 @@ impl Store {
 
     pub fn remove_folder(&mut self, folder: &str) {
         self.folders.retain(|x| !x.eq_ignore_ascii_case(folder));
+        self.library.set_films_tv(folder, false);
         self.save();
     }
 
@@ -856,5 +895,26 @@ mod tests {
         let s = v.shows.iter().find(|s| s.title.contains("Test Show")).expect("the show");
         let (added, now) = (s.episodes[0].added, now());
         assert!(added + 600 > now && added <= now + 5, "added {added}, now {now}");
+    }
+
+    #[test]
+    fn folder_kinds_and_where_a_show_is() {
+        let roots = vec!["F:\\Movies".to_string(), "F:\\Movies\\Kids".to_string(), "E:\\Tv\\".to_string()];
+        assert_eq!(root_of(&roots, "F:\\Movies\\The Odyssey"), Some("F:\\Movies"));
+        // The innermost library folder; case and slashes aside.
+        assert_eq!(root_of(&roots, "f:/movies/kids/Up (2009)"), Some("F:\\Movies\\Kids"));
+        // Files right in a library folder are that folder's show.
+        assert_eq!(root_of(&roots, "F:\\Movies"), Some("F:\\Movies"));
+        assert_eq!(root_of(&roots, "F:\\Movies2\\Heat"), None);
+        assert_eq!(root_of(&roots, "E:\\Tv\\Frieren"), Some("E:\\Tv\\"));
+        let mut p = LibraryPrefs::default();
+        p.set_films_tv("F:\\Movies\\", true);
+        assert!(p.is_films_tv("f:\\movies") && !p.is_films_tv("E:\\Tv") && !p.is_films_tv("F:\\Movies\\Kids"));
+        p.set_films_tv("F:\\Movies", true);
+        assert_eq!(p.films_tv.len(), 1);
+        p.set_films_tv("F:/Movies", false);
+        assert!(p.films_tv.is_empty());
+        // Saved only when a folder is set so: older library.json files stay as they were.
+        assert!(!serde_json::to_string(&p).unwrap().contains("films_tv"));
     }
 }

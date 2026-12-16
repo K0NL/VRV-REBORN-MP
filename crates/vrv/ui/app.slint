@@ -77,6 +77,8 @@ export component MainWindow inherits Window {
     in property <int> library-filter;
     in-out property <string> library-query;
     in property <[string]> folders;
+    // Each folder's kind (Settings > Library): 0 anime (AniList), 1 films and TV (TMDB).
+    in property <[int]> folder-kinds;
     // Settings opens at this section ("library"); "" for the top.
     in-out property <string> settings-jump;
     in property <ShowDetail> detail;
@@ -188,6 +190,8 @@ export component MainWindow inherits Window {
     in property <string> match-status;
     in property <bool> match-warn;
     in property <[MatchResult]> match-results;
+    // Where Fix match searches: 0 AniList, 1 TMDB.
+    in property <int> match-source;
     // ---- toasts ----
     in property <[string]> toasts;
     // ---- Downloads (torrents) ----
@@ -235,6 +239,7 @@ export component MainWindow inherits Window {
     callback play(string);
     callback add-folder();
     callback remove-folder(string);
+    callback folder-kind(string, int);
     callback open-file();
     callback library-query-edited(string);
     callback library-sort-changed(int);
@@ -299,7 +304,8 @@ export component MainWindow inherits Window {
     callback vrr-restore();
     // Fix match
     callback match-search(string);
-    callback match-choose(int);
+    callback match-choose(int, int);
+    callback match-source-changed(int);
     callback match-none();
     callback match-close();
     // Downloads
@@ -761,6 +767,10 @@ export component MainWindow inherits Window {
                             root.tmdb-key-remove();
                         }
                         folders: folders;
+                        folder-kinds: folder-kinds;
+                        folder-kind(f, k) => {
+                            root.folder-kind(f, k);
+                        }
                         nv: nv;
                         bg: bg;
                         bg-image: bg-image;
@@ -1042,11 +1052,15 @@ export component MainWindow inherits Window {
             status: match-status;
             status-warn: match-warn;
             results: match-results;
+            source: match-source;
+            source-changed(i) => {
+                root.match-source-changed(i);
+            }
             search(q) => {
                 root.match-search(q);
             }
-            choose(id) => {
-                root.match-choose(id);
+            choose(i, id) => {
+                root.match-choose(i, id);
             }
             none => {
                 root.match-none();

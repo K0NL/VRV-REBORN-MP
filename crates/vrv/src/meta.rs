@@ -111,6 +111,48 @@ pub struct ShowMeta {
     /// later (MAL_RETRY).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mal_missed: bool,
+    /// Where this came from: AniList (anime folders), or TMDB (Films and TV
+    /// folders, or a Fix match pick there). A search that found nothing says
+    /// where it looked.
+    #[serde(default, skip_serializing_if = "Source::is_anilist")]
+    pub source: Source,
+    /// The film or show TMDB matched (with `source` TMDB): its id, and what
+    /// tmdb_meta needs to place the folder's episodes on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb: Option<crate::tmdb_meta::TmdbRef>,
+    /// A film's length in minutes (TMDB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_min: Option<u32>,
+}
+
+/// The service a show's info comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Anilist,
+    Tmdb,
+}
+
+impl Source {
+    fn is_anilist(&self) -> bool {
+        *self == Source::Anilist
+    }
+
+    /// "AniList", "TMDB".
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Anilist => "AniList",
+            Source::Tmdb => "TMDB",
+        }
+    }
+}
+
+impl ShowMeta {
+    /// Matched: AniList's entry or TMDB's title.
+    pub fn is_matched(&self) -> bool {
+        !self.not_found && (self.id.is_some() || self.tmdb.is_some())
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -166,7 +208,8 @@ pub enum Job {
 
 pub enum MetaEvent {
     Updated { key: String, meta: ShowMeta },
-    SearchResults { query: String, results: Vec<Value> },
+    /// Fix match's search, on AniList or on TMDB (`source`).
+    SearchResults { query: String, results: Vec<Value>, source: Source },
     Failed { key: Option<String>, error: String },
     Discover { request: crate::discover::Request, result: Result<Value, String> },
 }
@@ -208,6 +251,9 @@ impl MetaStore {
             let mut probe = false;
             let job = match self.shows.get(key) {
                 None if !query.trim().is_empty() => Some(Job::Lookup { key: key.clone(), query: query.clone() }),
+                // Looked up on TMDB while its folder was a Films and TV one:
+                // AniList's turn now (your own pick stays).
+                Some(m) if m.source != Source::Anilist && !m.manual && !query.trim().is_empty() => Some(Job::Lookup { key: key.clone(), query: query.clone() }),
                 Some(m) if m.not_found && !m.manual && now.saturating_sub(m.fetched) > 86_400 && !query.trim().is_empty() => {
                     Some(Job::Lookup { key: key.clone(), query: query.clone() })
                 }
@@ -233,10 +279,11 @@ impl MetaStore {
     }
 
     /// Re-fetch everything: matched shows by id (keeps your Fix match choices),
-    /// unmatched ones by name.
+    /// unmatched ones by name. (The app hands it the shows whose info comes
+    /// from AniList; a TMDB pick of yours is left alone.)
     pub fn refresh_all(&mut self, shows: &[(String, String)], jobs: &Sender<Job>) {
         for (key, query) in shows {
-            if self.pending.contains(key) {
+            if self.pending.contains(key) || self.shows.get(key).is_some_and(|m| m.manual && m.source == Source::Tmdb) {
                 continue;
             }
             self.pending.insert(key.clone());
@@ -259,6 +306,16 @@ impl MetaStore {
 
     pub fn done(&mut self, key: &str) {
         self.pending.remove(key);
+    }
+
+    /// A lookup on TMDB starts for this show (it counts in busy() until it's
+    /// done); false when one is under way already.
+    pub fn start(&mut self, key: &str) -> bool {
+        self.pending.insert(key.to_string())
+    }
+
+    pub fn is_pending(&self, key: &str) -> bool {
+        self.pending.contains(key)
     }
 
     pub fn busy(&self) -> usize {
@@ -352,7 +409,7 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + Sync
                     Job::Search { query } => match graphql(&agent, search_query(), json!({ "q": query, "n": 8 })) {
                         Ok(v) => {
                             let results = media_list(&v).into_iter().map(|m| summary(&m)).collect();
-                            send(MetaEvent::SearchResults { query, results });
+                            send(MetaEvent::SearchResults { query, results, source: Source::Anilist });
                         }
                         Err(e) => send(MetaEvent::Failed { key: None, error: e }),
                     },
@@ -644,6 +701,9 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
         details_checked: true,
         details_version: DETAILS_VERSION,
         mal_missed,
+        source: Source::Anilist,
+        tmdb: None,
+        length_min: None,
     }
 }
 
@@ -956,7 +1016,7 @@ mod details_tests {
     }
 }
 
-fn download(agent: &ureq::Agent, url: &str, path: &Path) -> bool {
+pub(crate) fn download(agent: &ureq::Agent, url: &str, path: &Path) -> bool {
     let Ok(r) = agent.get(url).call() else { return false };
     let mut bytes = Vec::new();
     if r.into_reader().take(20 * 1024 * 1024).read_to_end(&mut bytes).is_err() || bytes.len() < 64 {

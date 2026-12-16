@@ -32,7 +32,10 @@ static WINIT_PROC: AtomicIsize = AtomicIsize::new(0);
 /// For `BackendSelector::with_winit_window_attributes_hook`: the controls
 /// window is owned by the main window, off the taskbar, starts where it will
 /// show (so on that monitor, at its scale) and shows without being
-/// activated. Every other window stays as Slint makes it.
+/// activated. Every other window stays as Slint makes it, except in a test
+/// run with VRV_TEST_QUIET set: then it shows without being activated too,
+/// so what you type stays in the window you're using (an active window gets
+/// keys even when it's disabled and behind the others).
 pub fn window_attributes(a: WindowAttributes) -> WindowAttributes {
     match MAKING.get() {
         Some((owner, r)) => a
@@ -42,6 +45,7 @@ pub fn window_attributes(a: WindowAttributes) -> WindowAttributes {
             .with_decorations(false)
             .with_position(PhysicalPosition::new(r.left, r.top))
             .with_inner_size(PhysicalSize::new((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)),
+        None if std::env::var_os("VRV_TEST_QUIET").is_some() => a.with_active(false),
         None => a,
     }
 }
