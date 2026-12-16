@@ -1,9 +1,10 @@
 use std::{
     collections::VecDeque,
     io::SeekFrom,
+    ops::Range,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Poll, Waker},
     time::Instant,
@@ -28,12 +29,46 @@ type StreamId = usize;
 // 32 mb lookahead by default.
 const PER_STREAM_BUF_DEFAULT: u64 = 32 * 1024 * 1024;
 
+/// VRV: a torrent that is a stream cache (`AddTorrentOptions::stream_cache`) fetches the
+/// stream windows and nothing else, and may forget pieces it played
+/// (`ManagedTorrent::forget_pieces`). Lives in the torrent's shared part, so it holds
+/// across pause, resume and errors.
+#[derive(Default)]
+pub(crate) struct StreamCache {
+    windows_only: AtomicBool,
+    /// Bytes fetched ahead of each stream's position; 0 = PER_STREAM_BUF_DEFAULT.
+    window: AtomicU64,
+}
+
+impl StreamCache {
+    pub(crate) fn new(windows_only: bool) -> Self {
+        Self {
+            windows_only: AtomicBool::new(windows_only),
+            window: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn windows_only(&self) -> bool {
+        self.windows_only.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn window(&self) -> u64 {
+        match self.window.load(Ordering::Relaxed) {
+            0 => PER_STREAM_BUF_DEFAULT,
+            w => w,
+        }
+    }
+}
+
 struct StreamState {
     file_id: usize,
     file_len: u64,
     file_abs_offset: u64,
     position: u64,
     waker: Option<Waker>,
+    /// VRV: fetched only after the other streams' windows
+    /// (`FileStream::set_low_priority`).
+    low: bool,
 }
 
 impl StreamState {
@@ -41,9 +76,13 @@ impl StreamState {
         lengths.compute_current_piece(self.position, self.file_abs_offset)
     }
 
-    fn queue<'a>(&self, lengths: &'a Lengths) -> impl Iterator<Item = ValidPieceIndex> + use<'a> {
+    fn queue<'a>(
+        &self,
+        lengths: &'a Lengths,
+        window: u64,
+    ) -> impl Iterator<Item = ValidPieceIndex> + use<'a> {
         let start = self.file_abs_offset + self.position;
-        let end = (start + PER_STREAM_BUF_DEFAULT).min(self.file_abs_offset + self.file_len);
+        let end = (start + window).min(self.file_abs_offset + self.file_len);
         let dpl = lengths.default_piece_length();
         let start_id = (start / dpl as u64).try_into().unwrap();
         let end_id = end.div_ceil(dpl as u64).try_into().unwrap();
@@ -73,6 +112,7 @@ impl TorrentStreams {
     pub(crate) fn iter_next_pieces<'a>(
         &'a self,
         lengths: &'a Lengths,
+        window: u64,
     ) -> impl Iterator<Item = ValidPieceIndex> + 'a {
         struct Interleave<I> {
             all: VecDeque<I>,
@@ -92,13 +132,21 @@ impl TorrentStreams {
             }
         }
 
-        let mut all: Vec<_> = self.streams.iter().map(|s| s.queue(lengths)).collect();
+        // VRV: low-priority streams (a reader that isn't the player) come after
+        // all the others.
+        let (mut low, mut all): (Vec<_>, Vec<_>) = self
+            .streams
+            .iter()
+            .map(|s| (s.low, s.queue(lengths, window)))
+            .partition(|(low, _)| *low);
 
         // Shuffle to decrease determinism and make queueing fairer.
         use rand::seq::SliceRandom;
         all.shuffle(&mut rand::rng());
+        low.shuffle(&mut rand::rng());
 
-        Interleave { all: all.into() }
+        let queues = |v: Vec<(bool, _)>| v.into_iter().map(|(_, q)| q).collect::<VecDeque<_>>();
+        Interleave { all: queues(all) }.chain(Interleave { all: queues(low) })
     }
 
     pub(crate) fn wake_streams_on_piece_completed(
@@ -127,6 +175,27 @@ impl TorrentStreams {
 
     pub(crate) fn streamed_file_ids(&self) -> impl Iterator<Item = usize> + '_ {
         self.streams.iter().map(|s| s.value().file_id)
+    }
+
+    /// VRV: where each stream reads: (file id, position in the file).
+    pub(crate) fn positions(&self) -> Vec<(usize, u64)> {
+        self.streams
+            .iter()
+            .map(|s| (s.value().file_id, s.value().position))
+            .collect()
+    }
+
+    /// VRV: the torrent bytes each stream still wants, from its position to `window` past
+    /// it (to the end of its file at most). A stream cache never forgets a piece in one.
+    pub(crate) fn wanted_spans(&self, window: u64) -> Vec<Range<u64>> {
+        self.streams
+            .iter()
+            .map(|s| {
+                let s = s.value();
+                let start = s.file_abs_offset + s.position;
+                start..(start + window).min(s.file_abs_offset + s.file_len)
+            })
+            .collect()
     }
 }
 
@@ -227,6 +296,24 @@ impl AsyncRead for FileStream {
                 )
             }
         )));
+
+        // VRV: a stream cache can forget a piece (ManagedTorrent::forget_pieces) while it
+        // is read: then what was read isn't the piece, so wait for it to come back. The
+        // check after the read is what matters; the one before only saves a read.
+        if self.torrent.shared.stream_cache.windows_only() {
+            let still = poll_try_io!(self.torrent.with_chunk_tracker(|ct| {
+                let have = ct.get_have_pieces().as_slice()[current.id.get() as usize];
+                if !have {
+                    self.streams
+                        .register_waker(self.stream_id, cx.waker().clone());
+                }
+                have
+            }));
+            if !still {
+                debug!(stream_id = self.stream_id, file_id = self.file_id, piece_id = %current.id, "piece forgotten while read, waiting for it again");
+                return Poll::Pending;
+            }
+        }
 
         trace!(
             buflen = buf.len(),
@@ -334,6 +421,100 @@ impl ManagedTorrent {
             .unwrap_or(false)
     }
 
+    /// VRV: true for a torrent added with `AddTorrentOptions::stream_cache`.
+    pub fn is_stream_cache(&self) -> bool {
+        self.shared.stream_cache.windows_only()
+    }
+
+    /// VRV: how far ahead of each stream to fetch, in bytes (0 = the default 32 MiB).
+    pub fn set_stream_window(&self, bytes: u64) {
+        let before = self.shared.stream_cache.window.swap(bytes, Ordering::Relaxed);
+        if before != bytes {
+            self.wake_requesters();
+        }
+    }
+
+    /// VRV: for a stream cache, wakes the peers that found nothing to fetch (see
+    /// TorrentStateLive::wake_requesters).
+    fn wake_requesters(&self) {
+        if !self.shared.stream_cache.windows_only() {
+            return;
+        }
+        self.with_state(|s| {
+            if let crate::ManagedTorrentState::Live(l) = s {
+                l.wake_requesters();
+            }
+        });
+    }
+
+    /// VRV: how far ahead of each stream pieces are fetched, in bytes.
+    pub fn stream_window(&self) -> u64 {
+        self.shared.stream_cache.window()
+    }
+
+    /// VRV: where each open stream reads: (file id, byte position in the file).
+    pub fn stream_positions(&self) -> Vec<(usize, u64)> {
+        self.streams().map(|s| s.positions()).unwrap_or_default()
+    }
+
+    /// VRV: the pieces we have, in order.
+    pub fn have_pieces(&self) -> anyhow::Result<Vec<u32>> {
+        self.with_chunk_tracker(|ct| {
+            ct.get_have_pieces()
+                .as_slice()
+                .iter_ones()
+                .filter_map(|i| u32::try_from(i).ok())
+                .collect()
+        })
+    }
+
+    /// VRV: the parts of a file we have, as byte ranges in the file, merged.
+    pub fn have_ranges(&self, file_id: usize) -> anyhow::Result<Vec<Range<u64>>> {
+        let metadata = self
+            .metadata
+            .load_full()
+            .context("torrent metadata is not resolved")?;
+        let fi = metadata.file_infos.get(file_id).context("invalid file")?;
+        let lengths = metadata.lengths();
+        let (start, end) = (fi.offset_in_torrent, fi.offset_in_torrent + fi.len);
+        self.with_chunk_tracker(|ct| {
+            let have = ct.get_have_pieces().as_slice();
+            let mut out: Vec<Range<u64>> = Vec::new();
+            for p in fi.piece_range.clone() {
+                if !have.get(p as usize).map(|b| *b).unwrap_or(false) {
+                    continue;
+                }
+                let Some(id) = lengths.validate_piece_index(p) else {
+                    continue;
+                };
+                let ps = lengths.piece_offset(id).max(start);
+                let pe = (lengths.piece_offset(id) + lengths.piece_length(id) as u64).min(end);
+                if pe <= ps {
+                    continue;
+                }
+                let r = (ps - start)..(pe - start);
+                match out.last_mut() {
+                    Some(last) if last.end == r.start => last.end = r.end,
+                    _ => out.push(r),
+                }
+            }
+            out
+        })
+    }
+
+    /// VRV: a stream cache drops pieces it no longer needs, to stay under a size, and
+    /// gives their disk space back. Skips pieces in flight, ones we don't have, and ones
+    /// a stream still wants (its position to the window past it). A forgotten piece is
+    /// fetched again if a stream comes back to it. Returns the bytes forgotten.
+    pub fn forget_pieces(&self, pieces: &[u32]) -> anyhow::Result<u64> {
+        anyhow::ensure!(
+            self.is_stream_cache(),
+            "only a stream cache forgets pieces"
+        );
+        let live = self.live().context("torrent is not live")?;
+        live.forget_pieces(pieces)
+    }
+
     pub async fn stream(self: Arc<Self>, file_id: usize) -> anyhow::Result<FileStream> {
         // Streams need live or paused state, so wait out the initial check
         // of existing data instead of failing while it runs.
@@ -370,8 +551,10 @@ impl ManagedTorrent {
                 waker: None,
                 file_len: fd_len,
                 file_abs_offset: fd_offset,
+                low: false,
             },
         );
+        s.torrent.wake_requesters();
 
         debug!(stream_id = s.stream_id, file_id, "started stream");
 
@@ -389,6 +572,7 @@ impl FileStream {
     }
 
     fn set_position(&mut self, new_pos: u64) {
+        let old_pos = self.position;
         self.position = new_pos;
         self.streams
             .streams
@@ -396,9 +580,61 @@ impl FileStream {
             .unwrap()
             .value_mut()
             .position = new_pos;
+        // VRV: a stream cache's window moved onto other pieces: its peers may have
+        // something to fetch again.
+        let cache = &self.torrent.shared.stream_cache;
+        if cache.windows_only() {
+            let window = cache.window();
+            let pl = self.metadata.lengths().default_piece_length() as u64;
+            let pieces = |pos: u64| {
+                let start = self.file_torrent_abs_offset + pos;
+                let end = self.file_torrent_abs_offset + (pos + window).min(self.file_len);
+                (start / pl, end.div_ceil(pl))
+            };
+            if pieces(old_pos) != pieces(new_pos) {
+                self.torrent.wake_requesters();
+            }
+        }
     }
 
     pub fn len(&self) -> u64 {
         self.file_len
+    }
+
+    /// VRV: the pieces this stream wants come after every other stream's. For a
+    /// reader that isn't the player (a subtitle scan), so it never slows what
+    /// plays.
+    pub fn set_low_priority(&self, low: bool) {
+        if let Some(mut s) = self.streams.streams.get_mut(&self.stream_id) {
+            s.value_mut().low = low;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use librqbit_core::lengths::Lengths;
+
+    use super::{StreamState, TorrentStreams};
+
+    fn stream(position: u64, low: bool) -> StreamState {
+        StreamState { file_id: 0, file_len: 100 << 20, file_abs_offset: 0, position, waker: None, low }
+    }
+
+    #[test]
+    fn low_priority_streams_come_after_the_others() {
+        // 100 MiB in 1 MiB pieces; windows of 3 MiB.
+        let lengths = Lengths::new(100 << 20, 1 << 20).unwrap();
+        let streams = TorrentStreams::default();
+        streams.streams.insert(0, stream(50 << 20, true));
+        streams.streams.insert(1, stream(10 << 20, false));
+        streams.streams.insert(2, stream(20 << 20, false));
+        let order: Vec<u32> = streams.iter_next_pieces(&lengths, 3 << 20).map(|p| p.get()).collect();
+        assert_eq!(order.len(), 9);
+        let (first, last) = order.split_at(6);
+        let mut first = first.to_vec();
+        first.sort();
+        assert_eq!(first, [10, 11, 12, 20, 21, 22]);
+        assert_eq!(last, [50, 51, 52]);
     }
 }

@@ -176,6 +176,7 @@ export component DownloadsPage inherits Rectangle {
     callback pick-toggle(int);
     callback pick-all(bool);
     callback pick-confirm(bool);
+    callback pick-stream();
     callback pick-cancel();
     callback pick-folder();
     callback clear-finished();
@@ -198,6 +199,7 @@ export component DownloadsPage inherits Rectangle {
     callback up-limit(int);
     callback down-limit(int);
     callback seed(bool);
+    callback cache(int);
     callback show-folders(bool);
     callback forward(bool);
     fl := Flickable {
@@ -447,6 +449,15 @@ export component DownloadsPage inherits Rectangle {
                             enabled: pick.count > 0;
                             clicked => {
                                 root.pick-confirm(false);
+                            }
+                        }
+                        // The first chosen video, without keeping it.
+                        Btn {
+                            text: "Stream";
+                            icon: Icons.stream;
+                            enabled: pick.count > 0;
+                            clicked => {
+                                root.pick-stream();
                             }
                         }
                         Btn {
@@ -798,6 +809,32 @@ export component DownloadsPage inherits Rectangle {
                             index: view.up-index;
                             selected(i) => {
                                 root.up-limit(i);
+                            }
+                        }
+                    }
+                }
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "Stream cache";
+                        }
+                        T {
+                            text: "Stream plays a torrent without keeping it: VRV fetches about two minutes ahead of you into a hidden folder, keeps that folder under this size by letting go of what you've watched, and deletes it when the episode closes.";
+                            color: Theme.faint;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Select {
+                            width: 160px;
+                            options: view.cache-opts;
+                            index: view.cache-index;
+                            selected(i) => {
+                                root.cache(i);
                             }
                         }
                     }

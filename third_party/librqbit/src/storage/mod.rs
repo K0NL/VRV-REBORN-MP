@@ -180,6 +180,13 @@ pub trait TorrentStorage: Send + Sync {
     fn on_piece_completed(&self, _piece_index: ValidPieceIndex) -> anyhow::Result<()> {
         Ok(())
     }
+
+    /// VRV: the bytes `offset..offset + len` of a file are no longer needed, because a
+    /// stream cache forgot the piece they belong to. Give their space back if the storage
+    /// can. Reading them afterwards may return anything. The default keeps them.
+    fn discard(&self, _file_id: usize, _offset: u64, _len: u64) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
@@ -226,6 +233,10 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
 
     fn on_piece_completed(&self, piece_id: ValidPieceIndex) -> anyhow::Result<()> {
         (**self).on_piece_completed(piece_id)
+    }
+
+    fn discard(&self, file_id: usize, offset: u64, len: u64) -> anyhow::Result<()> {
+        (**self).discard(file_id, offset, len)
     }
 }
 

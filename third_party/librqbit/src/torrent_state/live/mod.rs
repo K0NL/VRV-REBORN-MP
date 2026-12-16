@@ -823,6 +823,57 @@ impl TorrentStateLive {
         Ok(())
     }
 
+    /// VRV: wakes the peers that found nothing to fetch. A stream cache fetches only the
+    /// stream windows, so its peers run out of work each time a window is covered, and
+    /// would only look again on their 5 s timer: a window that takes in new pieces (the
+    /// stream read on, seeked, or started) calls this.
+    pub(crate) fn wake_requesters(&self) {
+        self.new_pieces_notify.notify_waiters();
+    }
+
+    /// VRV: see ManagedTorrent::forget_pieces.
+    pub(crate) fn forget_pieces(&self, pieces: &[u32]) -> anyhow::Result<u64> {
+        let lengths = &self.lengths;
+        let mut freed = 0u64;
+        {
+            let mut g = self.lock_write("forget_pieces");
+            let locked = &mut **g;
+            // What the streams want now, under the lock: a stream that starts after this
+            // and wants a piece forgotten here waits for it to be fetched again.
+            let wanted = self
+                .streams
+                .wanted_spans(self.shared.stream_cache.window());
+            let tracker = locked.get_pieces_mut()?;
+            for &p in pieces {
+                let Some(id) = lengths.validate_piece_index(p) else {
+                    continue;
+                };
+                let start = lengths.piece_offset(id);
+                let end = start + lengths.piece_length(id) as u64;
+                if wanted.iter().any(|w| w.start < end && start < w.end) {
+                    continue;
+                }
+                if !tracker.forget_piece(id, &self.metadata.file_infos) {
+                    continue;
+                }
+                // Freed with the lock still held: no peer is handed the piece before its
+                // old bytes are gone, so freeing them never wipes new ones.
+                if let Err(e) = self.file_ops().discard_piece(id) {
+                    debug!(piece = p, "error freeing a forgotten piece: {e:#}");
+                }
+                freed += end - start;
+            }
+            locked.unflushed_bitv_bytes += freed;
+        }
+        if freed > 0 {
+            self.stats.have_bytes.fetch_sub(freed, Ordering::Relaxed);
+            debug!(freed, "stream cache forgot pieces");
+            // Something is needed again: peers let go as not needed may come back.
+            self.reconnect_all_not_needed_peers();
+        }
+        Ok(freed)
+    }
+
     // If we have all selected pieces but not necessarily all pieces.
     pub(crate) fn is_finished(&self) -> bool {
         self.get_hns().map(|h| h.finished()).unwrap_or_default()
@@ -1164,6 +1215,17 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         self.state.file_ops().read_chunk(self.addr, chunk, buf)
     }
 
+    // VRV: a stream cache may forget the piece between the request and the read.
+    fn chunk_still_had(&self, chunk: &ChunkInfo) -> bool {
+        !self.state.shared.stream_cache.windows_only()
+            || self
+                .state
+                .lock_read("chunk_still_had")
+                .get_chunks()
+                .map(|c| c.is_chunk_ready_to_upload(chunk))
+                .unwrap_or(false)
+    }
+
     fn on_extended_handshake(&self, hs: &ExtendedHandshake<ByteBuf>) -> anyhow::Result<()> {
         if let Some(client_name) = hs.v.as_ref().and_then(format_peer_client_name) {
             self.state
@@ -1446,10 +1508,15 @@ impl PeerHandler {
                     ..
                 } = &mut **g;
                 let pieces = pieces.as_mut().ok_or(Error::ChunkTrackerEmpty)?;
+                let stream_cache = &self.state.shared.stream_cache;
                 let result = pieces.acquire_piece(AcquireRequest {
                     peer: self.addr,
                     peer_avg_time: self.counters.average_piece_download_time(),
-                    priority_pieces: self.state.streams.iter_next_pieces(&self.state.lengths),
+                    priority_pieces: self
+                        .state
+                        .streams
+                        .iter_next_pieces(&self.state.lengths, stream_cache.window()),
+                    windows_only: stream_cache.windows_only(),
                     file_priorities,
                     file_infos: &self.state.metadata.file_infos,
                     peer_has_piece: |p| bf.get(p.get() as usize).map(|v| *v) == Some(true),
@@ -1520,6 +1587,12 @@ impl PeerHandler {
             .get_chunks()?
             .is_chunk_ready_to_upload(&chunk_info)
         {
+            // VRV: a stream cache forgets pieces it told peers it had (forget_pieces), so a
+            // peer asking for one did nothing wrong: don't drop it, don't answer.
+            if self.state.shared.stream_cache.windows_only() {
+                debug!(?chunk_info, "a peer asked for a piece this stream cache forgot");
+                return Ok(());
+            }
             anyhow::bail!(
                 "got request for a chunk that is not ready to upload. chunk {:?}",
                 chunk_info
@@ -1669,7 +1742,12 @@ impl PeerHandler {
                 } else {
                     // TODO: wait for a notification of interest, e.g. update of selected files or new streams or change
                     // in peer interest.
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    // VRV: a stream cache's new stream (the next episode) wakes this too.
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        self.state.new_pieces_notify.notified(),
+                    )
+                    .await;
                     continue;
                 }
             }

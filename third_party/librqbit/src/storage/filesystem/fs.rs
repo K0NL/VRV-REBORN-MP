@@ -98,6 +98,16 @@ impl TorrentStorage for FilesystemStorage {
         Ok(f.lock_read()?.set_len(len)?)
     }
 
+    // VRV: frees the range in the (sparse) file on Windows. Elsewhere the bytes stay.
+    fn discard(&self, file_id: usize, offset: u64, len: u64) -> anyhow::Result<()> {
+        let of = self.opened_files.get(file_id).context("no such file")?;
+        #[cfg(windows)]
+        super::sparse::zero_range(&*of.try_mark_sparse()?, offset, len)?;
+        #[cfg(not(windows))]
+        let _ = (of, offset, len);
+        Ok(())
+    }
+
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
         Ok(Box::new(Self {
             opened_files: self

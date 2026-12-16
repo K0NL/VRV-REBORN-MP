@@ -870,6 +870,8 @@ pub fn choose_episode(files: &[torrent::FileEntry], on: &mut [bool], episode: Op
 pub struct Intent {
     pub episode: Option<u32>,
     pub play: bool,
+    /// Stream it: play it without keeping it (App::dl_pick_stream).
+    pub stream: bool,
     /// The show's AniList id (its episode goes in its folder if you have it).
     pub anilist: Option<i64>,
 }

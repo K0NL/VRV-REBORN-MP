@@ -122,6 +122,10 @@ impl<U: TorrentStorage> TorrentStorage for TimingStorage<U> {
     fn on_piece_completed(&self, piece_index: ValidPieceIndex) -> anyhow::Result<()> {
         self.underlying.on_piece_completed(piece_index)
     }
+
+    fn discard(&self, file_id: usize, offset: u64, len: u64) -> anyhow::Result<()> {
+        self.underlying.discard(file_id, offset, len)
+    }
 }
 
 #[cfg(test)]

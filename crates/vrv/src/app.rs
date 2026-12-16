@@ -403,6 +403,36 @@ fn ago(now: u64, then: u64) -> String {
     }
 }
 
+/// Stream mode: an episode playing from a torrent that VRV doesn't keep
+/// (torrent::Engine::stream). The torrent fetches into a hidden cache what the
+/// player reads next; the cache goes when the player closes, when something
+/// else plays, and when VRV ends.
+struct StreamPlay {
+    id: torrent::Id,
+    info_hash: String,
+    /// The torrent's name, shown above the episode's.
+    name: String,
+    /// Its videos in episode order: (file index, path in the cache). The next
+    /// one plays next.
+    files: Vec<(usize, String)>,
+    /// The subtitle files that go with each video, fetched whole when it opens.
+    subs: std::collections::HashMap<usize, Vec<usize>>,
+    /// The next video's start and end were asked for.
+    next_fetched: bool,
+}
+
+impl StreamPlay {
+    fn has(&self, file: &str) -> bool {
+        self.files.iter().any(|(_, p)| p.eq_ignore_ascii_case(file))
+    }
+
+    /// The video after `file`: (file index, path).
+    fn after(&self, file: &str) -> Option<&(usize, String)> {
+        let i = self.files.iter().position(|(_, p)| p.eq_ignore_ascii_case(file))?;
+        self.files.get(i + 1)
+    }
+}
+
 /// The "Rename to AniList names" window.
 #[derive(Default)]
 struct Renamer {
@@ -564,6 +594,12 @@ pub struct App {
     torrent_ticks: u32,
     /// Which files the torrents hold, last time the library was drawn.
     torrent_files_seen: Vec<(String, bool)>,
+    /// Stream mode: what plays from a torrent without being kept.
+    stream: Option<StreamPlay>,
+    /// A trim of the stream's cache is running (one at a time).
+    stream_trimming: bool,
+    /// The seek bar shows a torrent file's fetched parts.
+    fetched_shown: bool,
     /// Search plugins (Lua files in <data dir>\plugins) and the last search.
     finder: crate::finder::Finder,
     /// Watches the library folders while VRV is open (Settings → Library).
@@ -788,6 +824,9 @@ pub fn run() {
             torrent_lock: Arc::new(Mutex::new(())),
             torrent_ticks: 0,
             torrent_files_seen: Vec::new(),
+            stream: None,
+            stream_trimming: false,
+            fetched_shown: false,
             finder: Default::default(),
             watcher: None,
             library_changes: 0,
@@ -922,9 +961,11 @@ fn wire(ui: &MainWindow) {
     ui.on_dl_pick_toggle(|i| with_app(move |a| a.dl_pick_toggle(i)));
     ui.on_dl_pick_all(|on| with_app(move |a| a.dl_pick_all(on)));
     ui.on_dl_pick_confirm(|play| with_app(move |a| a.dl_pick_confirm(play)));
+    ui.on_dl_pick_stream(|| with_app(|a| a.dl_pick_stream()));
+    ui.on_dl_cache(|i| with_app(move |a| a.dl_set_cache(i)));
     ui.on_dl_clear_finished(|| {
         with_app(|a| {
-            let done: Vec<i32> = a.torrents.statuses.iter().filter(|t| t.finished()).map(|t| t.id.0 as i32).collect();
+            let done: Vec<i32> = a.torrents.statuses.iter().filter(|t| !t.stream && t.finished()).map(|t| t.id.0 as i32).collect();
             for id in done {
                 a.dl_remove(id, false);
             }
@@ -1031,8 +1072,9 @@ fn wire(ui: &MainWindow) {
     ui.on_find_search(|q| with_app(move |a| a.find_search(q.to_string())));
     ui.on_find_title(|i| with_app(move |a| a.find_title(i)));
     ui.on_find_plugin(|i| with_app(move |a| a.find_plugin(i)));
-    ui.on_find_play(|l| with_app(move |a| a.find_get(l.to_string(), true)));
-    ui.on_find_download(|l| with_app(move |a| a.find_get(l.to_string(), false)));
+    ui.on_find_play(|l| with_app(move |a| a.find_get(l.to_string(), true, false)));
+    ui.on_find_download(|l| with_app(move |a| a.find_get(l.to_string(), false, false)));
+    ui.on_find_stream(|l| with_app(move |a| a.find_get(l.to_string(), true, true)));
     // A result's page comes from the site's answer: only a web address is
     // handed to Windows to open (never a program or a file it might name).
     ui.on_find_page(|p| {
@@ -1476,6 +1518,9 @@ impl App {
                             ui.invoke_focus_keys();
                         }
                         a.render_library();
+                        // A stream's cache left by a VRV that didn't end
+                        // cleanly goes now, also when torrents can't start.
+                        torrents::sweep_stream_cache();
                         // Torrents saved from last time carry on.
                         if torrents::has_saved_torrents() {
                             a.torrent_start();
@@ -1507,19 +1552,21 @@ impl App {
         // VRV_TEST_TORRENT=<magnet, link or .torrent file>: adds it from the
         // Downloads page; VRV_TEST_TORRENT_PEER=<ip:port> gives it a peer to
         // start with (a local seeder) and VRV_TEST_TORRENT_PLAY=1 picks
-        // "Download and play" (see dl_resolved).
+        // "Download and play", VRV_TEST_TORRENT_STREAM=1 "Stream" (see
+        // dl_resolved).
         if let Ok(t) = std::env::var("VRV_TEST_TORRENT") {
             self.navigate(Page::Downloads);
             self.dl_add(t);
         }
         // VRV_TEST_FIND_GET=<magnet, link or .torrent file>: Play in Find on it
         // for episode VRV_TEST_FIND (0: the whole show); VRV_TEST_FIND_DOWNLOAD=1
-        // presses Download instead; VRV_TEST_FIND_ID=<AniList id> is the show's.
+        // presses Download instead, VRV_TEST_FIND_STREAM=1 Stream;
+        // VRV_TEST_FIND_ID=<AniList id> is the show's.
         if let Ok(link) = std::env::var("VRV_TEST_FIND_GET") {
             let episode = std::env::var("VRV_TEST_FIND").ok().and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > 0);
             let id = std::env::var("VRV_TEST_FIND_ID").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
             self.find = Some(discover::Find::new(&discover::Show { id, romaji: "Test".into(), ..Default::default() }, episode));
-            self.find_get(link, std::env::var_os("VRV_TEST_FIND_DOWNLOAD").is_none());
+            self.find_get(link, std::env::var_os("VRV_TEST_FIND_DOWNLOAD").is_none(), std::env::var_os("VRV_TEST_FIND_STREAM").is_some());
         }
         // VRV_TEST_SEARCH=<text>: searches with the first plugin.
         if let Ok(q) = std::env::var("VRV_TEST_SEARCH") {
@@ -1587,6 +1634,18 @@ impl App {
             let steps: Vec<String> = steps.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             for (i, step) in steps.into_iter().enumerate() {
                 Timer::single_shot(Duration::from_secs(4 + 3 * i as u64), move || with_app(move |a| a.test_discover_step(&step)));
+            }
+        }
+        // VRV_TEST_PLAYER=<steps>: the player at set times, split by ";", each
+        // <seconds from start>:<step>: seek:<s> (negative: from the end), next
+        // (the next episode), close (the player), log (test.log gets what
+        // plays and, for a torrent file, what of it is on this PC).
+        if let Ok(steps) = std::env::var("VRV_TEST_PLAYER") {
+            for step in steps.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                let Some((at, what)) = step.split_once(':') else { continue };
+                let Ok(at) = at.trim().parse::<u64>() else { continue };
+                let what = what.trim().to_string();
+                Timer::single_shot(Duration::from_secs(at), move || with_app(move |a| a.test_player_step(&what)));
             }
         }
         let first = self.view.shows.first().map(|s| s.key.clone()).unwrap_or_default();
@@ -3643,10 +3702,11 @@ impl App {
         }
     }
 
-    /// Play or Download on a result: the torrent is added as from the
+    /// Play, Download or Stream on a result: the torrent is added as from the
     /// Downloads page, then only the episode's file is taken from a batch
-    /// (dl_resolved), and Play starts it streaming.
-    fn find_get(&mut self, link: String, play: bool) {
+    /// (dl_resolved); Play downloads it and plays it while it downloads,
+    /// Stream plays it without keeping it.
+    fn find_get(&mut self, link: String, play: bool, stream: bool) {
         if self.torrents.resolving.is_some() {
             self.toast("Another torrent is still being added: try again in a moment");
             return;
@@ -3655,7 +3715,7 @@ impl App {
         let anilist = self.find.as_ref().map(|f| f.anilist);
         let link = link.trim().trim_matches('"').to_string();
         self.find_close();
-        self.torrent_intent = Some((link.clone(), discover::Intent { episode, play, anilist }));
+        self.torrent_intent = Some((link.clone(), discover::Intent { episode, play, anilist, stream }));
         self.navigate(Page::Downloads);
         self.dl_add(link);
     }
@@ -3903,10 +3963,16 @@ impl App {
                     None => t,
                 }));
             }
-            None => {
-                ui.set_now_show(ss(&name));
-                ui.set_now_title(ss(file));
-            }
+            None => match self.stream.as_ref().filter(|s| s.has(file)) {
+                Some(s) => {
+                    ui.set_now_show(ss(&s.name));
+                    ui.set_now_title(ss(&name));
+                }
+                None => {
+                    ui.set_now_show(ss(&name));
+                    ui.set_now_title(ss(file));
+                }
+            },
         }
         self.stats = None;
         self.failed = false;
@@ -3918,6 +3984,8 @@ impl App {
         self.hide_upnext();
         self.upnext_dismissed = false;
         ui.set_chapter_marks(model(Vec::new()));
+        ui.set_fetched_parts(model(Vec::new()));
+        self.fetched_shown = false;
         ui.set_skip_label(ss(""));
         if self.torrents.streaming(file).is_none() {
             self.load_chapters(file, file);
@@ -3958,6 +4026,10 @@ impl App {
     fn start_playback(&mut self, file: &str) {
         let switching = self.file.is_some();
         self.stop_playback(false);
+        // Stream mode: something else plays, so the stream and its cache go.
+        if self.stream.as_ref().is_some_and(|s| !s.has(file)) {
+            self.stream_end();
+        }
         if switching {
             // The previous episode's progress was just saved.
             self.refresh_library();
@@ -4101,6 +4173,7 @@ impl App {
             self.toggle_fullscreen(Some(false));
         }
         self.stop_playback(true);
+        self.stream_end();
         self.player_visible = false;
         self.set_drawer(false);
         if let Some(ui) = self.ui() {
@@ -4132,6 +4205,7 @@ impl App {
         self.torrent_ticks = self.torrent_ticks.wrapping_add(1);
         if self.torrent_ticks % 2 == 0 {
             self.torrent_poll();
+            self.torrent_play_tick();
         }
         if self.torrent_ticks % 4 == 0 {
             self.torrent_health();
@@ -4494,6 +4568,7 @@ impl App {
         b.set_episodes_on(self.drawer_open && self.drawer_tab == "episodes");
         b.set_enhance_on(self.drawer_open && self.drawer_tab != "episodes");
         b.set_chapter_marks(ui.get_chapter_marks());
+        b.set_fetched_parts(ui.get_fetched_parts());
         b.set_skip_label(ui.get_skip_label());
         b.set_rate_label(ui.get_rate_label());
         b.set_toasts(ui.get_toasts());
@@ -4526,6 +4601,14 @@ impl App {
     }
 
     fn next_episode(&self) -> Option<library::Episode> {
+        if let Some(s) = self.stream.as_ref() {
+            let file = self.file.as_deref()?;
+            if s.has(file) {
+                let (_, path) = s.after(file)?;
+                let stem = Path::new(path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                return Some(library::Episode { file: path.clone(), number: library::episode_number(&stem), title: stem, ..Default::default() });
+            }
+        }
         let show = self.current_show()?;
         let file = self.file.as_deref()?;
         let i = show.episodes.iter().position(|e| e.file == file)?;
@@ -4546,7 +4629,8 @@ impl App {
                 self.toast(&format!("Playing {label}"));
             }
             None => {
-                let msg = if self.current_show().is_some() { "This is the last episode" } else { "This file isn’t in your library" };
+                let streaming = self.stream.as_ref().zip(self.file.as_deref()).is_some_and(|(s, f)| s.has(f));
+                let msg = if self.current_show().is_some() || streaming { "This is the last episode" } else { "This file isn’t in your library" };
                 self.toast(msg);
             }
         }
@@ -5891,6 +5975,23 @@ impl App {
     /// Reads the start of the next episode in the background, so the OS has
     /// it cached and it opens without waiting on the disk.
     fn prefetch_next(&mut self) {
+        // Stream mode: the next episode's start and end come into the cache
+        // (they're what the player reads to open it).
+        if let (Some(s), Some(file)) = (self.stream.as_ref(), self.file.as_deref())
+            && s.has(file)
+        {
+            let next = s.after(file).map(|(i, _)| *i);
+            if let (Some(i), false, Some(te)) = (next, s.next_fetched, self.torrents.engine.clone()) {
+                let id = s.id;
+                if let Err(e) = te.prefetch(id, i) {
+                    tlog(&format!("torrent: next episode's start: {e:#}"));
+                }
+                if let Some(s) = self.stream.as_mut() {
+                    s.next_fetched = true;
+                }
+            }
+            return;
+        }
         let Some(next) = self.next_episode() else { return };
         if self.prefetched.as_deref() == Some(next.file.as_str()) {
             return;
@@ -5963,12 +6064,15 @@ impl App {
                     None => t,
                 }
             }
+            // Stream mode: the next file of the torrent.
+            (Some(n), None) => n.title.clone(),
             _ => String::new(),
         };
+        let stream_name = self.stream.as_ref().zip(self.file.as_deref()).filter(|(s, f)| s.has(f)).map(|(s, _)| s.name.clone());
         ui.set_upnext(crate::UpNextView {
             visible: true,
             last: next.is_none(),
-            show: ss(show.as_ref().map(|s| self.show_title(s)).unwrap_or_default()),
+            show: ss(show.as_ref().map(|s| self.show_title(s)).or(stream_name).unwrap_or_default()),
             title: ss(title),
             count: self.upnext_count,
             img,
@@ -6368,6 +6472,13 @@ impl App {
     /// saves first). The file map stays: the library keeps hiding files you
     /// didn't choose, and their episodes say torrents aren't running.
     fn torrent_stop(&mut self, net: Net) {
+        // A stream can't go on: its cache goes with the engine (Engine::shutdown).
+        if let Some(s) = self.stream.take()
+            && self.file.as_deref().is_some_and(|f| s.has(f))
+        {
+            self.close_player();
+            self.toast("The stream stopped with the torrents");
+        }
         if let Some(e) = self.torrents.engine.take() {
             let lock = self.torrent_lock.clone();
             std::thread::spawn(move || {
@@ -6394,6 +6505,7 @@ impl App {
             .torrents
             .statuses
             .iter()
+            .filter(|t| !t.stream)
             .flat_map(|t| t.files.iter().map(|f| (t.folder.join(&f.path).to_string_lossy().into_owned(), f.wanted)))
             .collect();
         seen.sort();
@@ -6449,7 +6561,7 @@ impl App {
         let view = self.torrents.view(&self.store.torrents);
         ui.set_dl_view(view);
         ui.set_dl_rows(model(self.torrents.rows()));
-        ui.set_dl_any_done(self.torrents.statuses.iter().any(|t| t.finished()));
+        ui.set_dl_any_done(self.torrents.statuses.iter().any(|t| !t.stream && t.finished()));
         ui.set_dl_pick(self.torrents.pick_view(&self.store.torrents));
         ui.set_dl_search(self.finder.view());
     }
@@ -6536,7 +6648,11 @@ impl App {
                 self.torrents.pick = Some(torrents::Pick { listing, on, folder: None, show_folder, anilist });
                 // From Find: only the episode's file, and Play starts it.
                 if let (Some(i), Some(p)) = (intent, self.torrents.pick.as_mut()) {
-                    let one = (i.play || i.episode.is_some()) && discover::choose_episode(&p.listing.files, &mut p.on, i.episode);
+                    let one = (i.play || i.stream || i.episode.is_some()) && discover::choose_episode(&p.listing.files, &mut p.on, i.episode);
+                    if i.stream && one {
+                        self.dl_pick_stream();
+                        return;
+                    }
                     if i.play && one {
                         self.dl_pick_confirm(true);
                         return;
@@ -6547,7 +6663,11 @@ impl App {
                 }
                 // Tests: VRV_TEST_TORRENT_PICK=1 stops at the file choice (for a picture).
                 if std::env::var_os("VRV_TEST_TORRENT").is_some() && std::env::var_os("VRV_TEST_TORRENT_PICK").is_none() {
-                    self.dl_pick_confirm(std::env::var_os("VRV_TEST_TORRENT_PLAY").is_some());
+                    if std::env::var_os("VRV_TEST_TORRENT_STREAM").is_some() {
+                        self.dl_pick_stream();
+                    } else {
+                        self.dl_pick_confirm(std::env::var_os("VRV_TEST_TORRENT_PLAY").is_some());
+                    }
                     return;
                 }
             }
@@ -6626,6 +6746,12 @@ impl App {
         // episode of a show you have goes in that show's folder instead, if
         // still nothing there has its file's name (rqbit would write into it).
         let mut pick = pick;
+        // Streaming it now: the download takes over, and the engine removes
+        // the stream's cache before it adds the download (Engine::add).
+        if self.stream.as_ref().is_some_and(|s| s.info_hash.eq_ignore_ascii_case(&pick.listing.info_hash)) {
+            self.stream = None;
+            self.close_player();
+        }
         if pick.show_folder.as_deref().is_some_and(|d| !torrents::free_in(d, &pick.listing)) {
             pick.show_folder = None;
         }
@@ -6663,6 +6789,207 @@ impl App {
             Err(e) => self.torrents.status = Some((format!("Couldn’t start the download: {e}"), true)),
         }
         self.render_downloads();
+    }
+
+    /// Stream: plays the first chosen video without keeping it. The torrent
+    /// fetches into a hidden cache only what the player reads next, and its
+    /// other videos play after it (see StreamPlay).
+    fn dl_pick_stream(&mut self) {
+        let (Some(pick), Some(engine)) = (self.torrents.pick.take(), self.torrents.engine.clone()) else { return };
+        let first = pick.listing.files.iter().zip(&pick.on).find(|(f, on)| **on && torrents::is_video(&f.path)).map(|(f, _)| f.index);
+        let Some(first) = first else {
+            self.torrents.pick = Some(pick);
+            self.torrents.status = Some(("Choose the video to stream.".into(), true));
+            return self.render_downloads();
+        };
+        tlog(&format!("torrent: streaming {} file {first}", pick.listing.name));
+        self.torrents.status = Some(("Starting the stream…".into(), false));
+        self.render_downloads();
+        let listing = pick.listing;
+        std::thread::spawn(move || {
+            let r = engine.stream(&listing, first).map_err(|e| format!("{e:#}"));
+            let st = match &r {
+                Ok(torrent::Streamed::Cache(id) | torrent::Streamed::Download(id)) => engine.status(*id),
+                Err(_) => None,
+            };
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.dl_streamed(r, st, listing, first)));
+        });
+    }
+
+    fn dl_streamed(&mut self, r: Result<torrent::Streamed, String>, st: Option<torrent::Status>, listing: torrent::Listing, first: usize) {
+        self.torrents.status = None;
+        let (st, cache) = match (r, st) {
+            (Ok(torrent::Streamed::Cache(_)), Some(st)) => (st, true),
+            (Ok(torrent::Streamed::Download(_)), Some(st)) => (st, false),
+            (Ok(_), None) => {
+                self.torrents.status = Some(("Couldn’t stream it: the torrent went away".into(), true));
+                return self.render_downloads();
+            }
+            (Err(e), _) => {
+                self.torrents.status = Some((format!("Couldn’t stream it: {e}"), true));
+                return self.render_downloads();
+            }
+        };
+        if !cache {
+            // In your downloads already: it plays from there (and stays).
+            let wanted = st.files.iter().any(|f| f.index == first && f.wanted);
+            match st.file_path(first).filter(|_| wanted) {
+                Some(p) => {
+                    self.torrent_poll();
+                    self.play(&p.to_string_lossy());
+                    self.toast("You’re downloading this torrent: it plays from the download");
+                }
+                None => {
+                    self.torrents.status =
+                        Some(("This torrent is in your downloads without that file: open it below and add the file to play it.".into(), true))
+                }
+            }
+            return self.render_downloads();
+        }
+        let videos: Vec<usize> = listing.files.iter().filter(|f| torrents::is_video(&f.path)).map(|f| f.index).collect();
+        let files: Vec<(usize, String)> = videos.iter().filter_map(|&i| st.file_path(i).map(|p| (i, p.to_string_lossy().into_owned()))).collect();
+        let subs = videos
+            .iter()
+            .map(|&i| {
+                let on: Vec<bool> = listing.files.iter().map(|f| f.index == i).collect();
+                (i, torrents::with_subtitles(&listing, &on).into_iter().filter(|&x| x != i).collect())
+            })
+            .collect();
+        let Some(path) = files.iter().find(|(i, _)| *i == first).map(|(_, p)| p.clone()) else { return self.render_downloads() };
+        // A stream of another torrent ends once this one plays (one at a time).
+        let old = self.stream.take().filter(|s| s.id != st.id);
+        self.stream = Some(StreamPlay { id: st.id, info_hash: listing.info_hash.clone(), name: st.name.clone(), files, subs, next_fetched: false });
+        self.torrent_poll();
+        self.render_downloads();
+        self.play(&path);
+        if let Some(o) = old {
+            self.stream_drop(o);
+        }
+    }
+
+    /// Ends stream mode: its torrent and its cache are removed.
+    fn stream_end(&mut self) {
+        if let Some(s) = self.stream.take() {
+            self.stream_drop(s);
+        }
+    }
+
+    fn stream_drop(&mut self, s: StreamPlay) {
+        let Some(engine) = self.torrents.engine.clone() else { return };
+        tlog(&format!("torrent: the stream of {} ends, its cache goes", s.name));
+        std::thread::spawn(move || {
+            let r = engine.remove(s.id, true);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if let Err(e) = r {
+                        tlog(&format!("torrent: removing the stream: {e:#}"));
+                    }
+                    a.torrent_poll();
+                })
+            });
+        });
+    }
+
+    /// Each second while a torrent file plays: its fetched parts on the seek
+    /// bar; in stream mode also how far ahead it fetches (two minutes of
+    /// video) and the cache's size (what was watched goes first).
+    fn torrent_play_tick(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let playing = match (self.file.as_deref(), &self.torrents.engine) {
+            (Some(f), Some(te)) => self.torrents.streaming(f).map(|r| (r, te.clone())),
+            _ => None,
+        };
+        let Some((r, te)) = playing else {
+            if self.fetched_shown {
+                self.fetched_shown = false;
+                ui.set_fetched_parts(model(Vec::new()));
+            }
+            return;
+        };
+        let parts: Vec<crate::SeekPart> = te.fetched(r.id, r.index).unwrap_or_default().into_iter().map(|(start, end)| crate::SeekPart { start, end }).collect();
+        ui.set_fetched_parts(model(parts));
+        self.fetched_shown = true;
+        let (Some(sp), Some(s), Some(file)) = (self.stream.as_ref().filter(|s| s.id == r.id), self.stats.as_ref(), self.file.as_deref()) else { return };
+        let len = self.torrents.statuses.iter().find(|t| t.id == r.id).and_then(|t| t.files.iter().find(|f| f.index == r.index)).map_or(0, |f| f.len);
+        if self.stream_trimming || s.duration_s <= 0.0 || len == 0 {
+            return;
+        }
+        let bytes_per_sec = (len as f64 / s.duration_s) as u64;
+        let cap = torrents::stream_cap(&self.store.torrents);
+        let trim = torrent::Trim {
+            file: r.index,
+            playhead: ((s.position_s / s.duration_s).clamp(0.0, 1.0) * len as f64) as u64,
+            bytes_per_sec,
+            cap,
+            next: if sp.next_fetched { sp.after(file).map(|(i, _)| *i) } else { None },
+            keep: sp.subs.get(&r.index).cloned().unwrap_or_default(),
+        };
+        let window = torrent::cache::window(bytes_per_sec, cap);
+        let id = r.id;
+        self.stream_trimming = true;
+        std::thread::spawn(move || {
+            let r = te.set_stream_window(id, window).and_then(|()| te.trim_stream(id, &trim)).map_err(|e| format!("{e:#}"));
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    a.stream_trimming = false;
+                    match r {
+                        Ok(0) => {}
+                        Ok(n) => tlog(&format!("torrent: the stream's cache let go of {} already watched", torrents::size(n))),
+                        Err(e) => tlog(&format!("torrent: stream cache: {e}")),
+                    }
+                })
+            });
+        });
+    }
+
+    fn dl_set_cache(&mut self, index: i32) {
+        let Some((mb, _)) = torrents::CACHE_SIZES.get(index as usize).copied() else { return };
+        self.store.torrents.stream_cache_mb = mb;
+        self.store.save();
+        self.render_downloads();
+    }
+
+    /// One step of VRV_TEST_PLAYER (see test_hook).
+    fn test_player_step(&mut self, step: &str) {
+        tlog(&format!("test player: {step}"));
+        match step {
+            "next" => self.play_next(),
+            "close" => self.close_player(),
+            "log" => self.test_player_log(),
+            s => {
+                if let Some(t) = s.strip_prefix("seek:").and_then(|v| v.parse::<f64>().ok())
+                    && let (Some(e), Some(st)) = (&self.engine, &self.stats)
+                {
+                    let to = if t < 0.0 { st.duration_s + t } else { t };
+                    let _ = e.seek(to.max(0.0));
+                }
+            }
+        }
+    }
+
+    fn test_player_log(&self) {
+        let file = self.file.clone().unwrap_or_default();
+        let at = self.stats.as_ref().map(|s| format!("{:.0} of {:.0} s", s.position_s, s.duration_s)).unwrap_or_default();
+        let mut line = format!("test player log: {:?} at {at}", Path::new(&file).file_name().unwrap_or_default());
+        if let (Some(r), Some(te)) = (self.torrents.streaming(&file), &self.torrents.engine) {
+            if let Some(t) = te.status(r.id) {
+                line += &format!("; torrent has {} of {} bytes, {} peer(s), stream cache {}", t.done, t.total, t.peers, t.stream);
+            }
+            let parts: Vec<String> = te.fetched(r.id, r.index).unwrap_or_default().iter().map(|(a, b)| format!("{a:.3}-{b:.3}")).collect();
+            line += &format!("; on this PC: {}", parts.join(" "));
+            let readers: Vec<String> = te.readers(r.id).unwrap_or_default().iter().map(|(f, at)| format!("file {f} at {}", torrents::size(*at))).collect();
+            line += &format!("; reading: {}", readers.join(", "));
+            if let Some((clusters, blocks)) = te.subtitle_view_counts(r.id, r.index) {
+                line += &format!("; subtitle view: {clusters} clusters read, {blocks} subtitle blocks");
+            }
+            if let Some((next, _)) = self.stream.as_ref().filter(|s| s.id == r.id).and_then(|s| s.after(&file)) {
+                let parts: Vec<String> = te.fetched(r.id, *next).unwrap_or_default().iter().map(|(a, b)| format!("{a:.3}-{b:.3}")).collect();
+                line += &format!("; next (file {next}) on this PC: {}", parts.join(" "));
+            }
+        }
+        let s = self.stream.as_ref().map(|s| format!("id {} of {} videos, next fetched {}", s.id.0, s.files.len(), s.next_fetched));
+        line += &format!("; stream: {}; torrents running: {}", s.unwrap_or_else(|| "none".into()), self.torrents.statuses.len());
+        tlog(&line);
     }
 
     fn dl_pause(&mut self, id: i32, pause: bool) {
@@ -6808,11 +7135,30 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         self.torrent_prepare = Some(cancel.clone());
         let path = file.to_string();
+        // Stream mode: the cache moves on to this file (the next episode), and
+        // the subtitle files that go with it come whole before it opens.
+        let (switch, subs) = match self.stream.as_mut().filter(|s| s.id == f.id) {
+            Some(s) => {
+                s.next_fetched = false;
+                (!f.wanted, s.subs.get(&f.index).cloned().unwrap_or_default())
+            }
+            None => (false, Vec::new()),
+        };
         std::thread::spawn(move || {
-            let r = te
-                .prepare(f.id, f.index, Duration::from_secs(300), &cancel)
-                .and_then(|()| te.stream_url(f.id, f.index))
-                .map_err(|e| format!("{e:#}"));
+            let r = (|| {
+                if switch {
+                    te.stream_switch(f.id, f.index)?;
+                }
+                te.prepare(f.id, f.index, Duration::from_secs(300), &cancel)?;
+                for &sub in &subs {
+                    let _ = te.prepare(f.id, sub, Duration::from_secs(30), &cancel);
+                }
+                // Stream mode, Matroska: the subtitle scan reads only the
+                // subtitle blocks already here, so it fetches nothing.
+                let view = te.subtitle_url(f.id, f.index).unwrap_or_default();
+                Ok::<_, anyhow::Error>((te.stream_url(f.id, f.index)?, view))
+            })()
+            .map_err(|e| format!("{e:#}"));
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(move |a| {
                     if a.file.as_deref() != Some(path.as_str()) || cancel.load(Ordering::Relaxed) {
@@ -6820,9 +7166,15 @@ impl App {
                     }
                     a.torrent_prepare = None;
                     match r {
-                        Ok(url) => {
+                        Ok((url, view)) => {
                             a.load_chapters(&path, &url);
                             a.open_source(&path, &url);
+                            if let (Some(view), Some(e)) = (view, &a.engine)
+                                && a.file.as_deref() == Some(path.as_str())
+                                && let Err(err) = e.scan_subtitles(&view)
+                            {
+                                tlog(&format!("subtitle view not used: {err}"));
+                            }
                         }
                         Err(e) => {
                             a.file = None;

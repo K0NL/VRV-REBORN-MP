@@ -707,6 +707,24 @@ int veyra_sub_add_file(veyra_engine* e, const char* path_utf8) {
     });
 }
 
+int veyra_sub_scan(veyra_engine* e, const char* path_utf8) {
+    if (!e || !path_utf8) return VEYRA_E_ARG;
+    return guarded([&]() -> int {
+        const auto path = widen(path_utf8);
+        if (path.empty()) return VEYRA_E_ARG;
+        std::lock_guard lock(e->subMutex);
+        auto& sub = e->sub;
+        if (!sub.loader) sub.loader = std::make_unique<veyra::engine::SubtitleLoader>();
+        // A new request cancels the scan of the video itself; its results, from
+        // an older generation, are ignored. The tracks it already listed stay
+        // until the new source lists its own.
+        sub.generation = sub.loader->request(path);
+        veyra::log::info("subtitle", "subtitle tracks read from another source (VRV stream mode)");
+        ++sub.revision;
+        return VEYRA_OK;
+    });
+}
+
 int veyra_sub_set_language(veyra_engine* e, const char* lang) {
     if (!e || !lang) return VEYRA_E_ARG;
     return guarded([&]() -> int {

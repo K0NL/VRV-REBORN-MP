@@ -286,6 +286,37 @@ impl ChunkTracker {
         }
     }
 
+    /// VRV: the reverse of mark_piece_downloaded, for a stream cache dropping a piece it
+    /// no longer needs. The piece is queued again if its file is selected, so a stream that
+    /// comes back to it can fetch it again. Returns false if we didn't have it.
+    ///
+    /// The caller makes sure it is not in flight.
+    pub fn forget_piece(&mut self, idx: ValidPieceIndex, file_infos: &FileInfos) -> bool {
+        let id = idx.get() as usize;
+        if !self.have.as_slice()[id] {
+            return false;
+        }
+        self.have.as_slice_mut().set(id, false);
+        let len = self.lengths.piece_length(idx) as u64;
+        self.hns.have_bytes -= len;
+        if self.selected[id] {
+            self.hns.needed_bytes += len;
+            self.queue_pieces.set(id, true);
+        }
+        if let Some(s) = self.chunk_status.get_mut(self.lengths.chunk_range(idx)) {
+            s.fill(false);
+        }
+        for (slot, fi) in self.per_file_bytes.iter_mut().zip(file_infos.iter()) {
+            if fi.piece_range.contains(&idx.get()) {
+                let in_file =
+                    self.lengths
+                        .size_of_piece_in_file(idx.get(), fi.offset_in_torrent, fi.len);
+                *slot = slot.saturating_sub(in_file);
+            }
+        }
+        true
+    }
+
     pub fn is_chunk_ready_to_upload(&self, chunk: &ChunkInfo) -> bool {
         self.have
             .as_slice()
@@ -712,5 +743,73 @@ mod tests {
             !ct.queue_pieces[0],
             "a piece we have is still queued, so a second peer will download it again"
         );
+    }
+
+    // VRV: a stream cache forgets a piece it played. Everything mark_piece_downloaded and
+    // the per-file count did is undone, and the piece can be fetched again.
+    #[test]
+    fn test_forget_piece_undoes_a_download() {
+        let piece_len = CHUNK_SIZE * 2;
+        let plen = piece_len as u64;
+        let l = Lengths::new(plen * 3, piece_len).unwrap();
+        // Piece 1 is half in each file.
+        let files = vec![
+            FileInfo {
+                relative_filename: "0".into(),
+                offset_in_torrent: 0,
+                piece_range: 0..2,
+                len: plen * 3 / 2,
+                attrs: Default::default(),
+            },
+            FileInfo {
+                relative_filename: "1".into(),
+                offset_in_torrent: plen * 3 / 2,
+                piece_range: 1..3,
+                len: plen * 3 / 2,
+                attrs: Default::default(),
+            },
+        ];
+        let bf_len = l.piece_bitfield_bytes();
+        let mut have = BF::from_boxed_slice(vec![0u8; bf_len].into_boxed_slice());
+        have.get_mut(1..3).unwrap().fill(true);
+        let selected = super::compute_selected_pieces(&l, |f| f == 0, &files);
+        let mut ct = ChunkTracker::new(have.into_dyn(), selected, l, &files).unwrap();
+        let before = *ct.get_hns();
+        assert_eq!(ct.per_file_have_bytes(), &[plen / 2, plen * 3 / 2]);
+        let p1 = l.validate_piece_index(1).unwrap();
+        let p2 = l.validate_piece_index(2).unwrap();
+
+        assert!(ct.forget_piece(p1, &files));
+        assert!(!ct.is_piece_have(p1));
+        assert!(ct.queue_pieces[1], "a selected piece we forgot can't be fetched again");
+        assert!(!ct.chunk_status[l.chunk_range(p1)].any());
+        assert_eq!(ct.per_file_have_bytes(), &[0, plen]);
+        assert_eq!(
+            *ct.get_hns(),
+            HaveNeededSelected {
+                have_bytes: before.have_bytes - plen,
+                needed_bytes: before.needed_bytes + plen,
+                selected_bytes: before.selected_bytes,
+            }
+        );
+        assert_eq!(*ct.get_hns(), ct.calc_hns());
+
+        // Not selected: forgotten, not queued.
+        assert!(ct.forget_piece(p2, &files));
+        assert!(!ct.queue_pieces[2]);
+        assert_eq!(ct.per_file_have_bytes(), &[0, 0]);
+        assert_eq!(*ct.get_hns(), ct.calc_hns());
+
+        // One we don't have: nothing changes.
+        let now = *ct.get_hns();
+        assert!(!ct.forget_piece(p1, &files));
+        assert_eq!(*ct.get_hns(), now);
+
+        // And it downloads again as before.
+        ct.reserve_needed_piece(p1);
+        ct.mark_piece_downloaded(p1);
+        assert!(ct.is_piece_have(p1));
+        assert!(!ct.queue_pieces[1]);
+        assert_eq!(*ct.get_hns(), ct.calc_hns());
     }
 }

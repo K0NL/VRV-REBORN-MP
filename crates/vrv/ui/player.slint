@@ -1,7 +1,7 @@
 // The player page: top bar with presets, the video area (Veyra's native
 // window is placed over `video`), controls and the Veyra-style status bar.
 import { Theme, Icons, Fmt } from "theme.slint";
-import { ChipItem, KV, UpNextView } from "structs.slint";
+import { ChipItem, KV, UpNextView, SeekPart } from "structs.slint";
 import { T, Icon, Btn, IconBtn, Chip, Slider, TrackBtn } from "widgets.slint";
 import { Art } from "cards.slint";
 
@@ -119,6 +119,7 @@ export component PlayerPage inherits Rectangle {
     callback wheel(float);
     // Chapters: marks on the seek bar and the Skip button ("" = hidden).
     in property <[float]> chapter-marks;
+    in property <[SeekPart]> fetched-parts;
     in property <string> skip-label;
     in property <string> rate-label: "1×";
     in property <UpNextView> upnext;
@@ -367,6 +368,7 @@ export component PlayerPage inherits Rectangle {
                         maximum: 1000;
                         step: 1;
                         marks: chapter-marks;
+                        fetched: fetched-parts;
                         value: duration > 0 ? position / duration * 1000 : 0;
                         released(v) => {
                             root.seek-to(v / 1000 * duration);

@@ -5,7 +5,7 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
-pub const VEYRA_CAPI_VERSION: u32 = 8;
+pub const VEYRA_CAPI_VERSION: u32 = 9;
 
 pub const VEYRA_OK: c_int = 0;
 pub const VEYRA_E_ARG: c_int = -1;
@@ -209,6 +209,8 @@ unsafe extern "C" {
     pub fn veyra_sub_select_secondary(e: *mut veyra_engine, index: i32) -> c_int;
     pub fn veyra_sub_secondary(e: *mut veyra_engine) -> c_int;
     pub fn veyra_sub_add_file(e: *mut veyra_engine, path_utf8: *const c_char) -> c_int;
+    /// v9: the open file's own subtitle tracks are read from `path_utf8` instead.
+    pub fn veyra_sub_scan(e: *mut veyra_engine, path_utf8: *const c_char) -> c_int;
     pub fn veyra_sub_set_language(e: *mut veyra_engine, lang: *const c_char) -> c_int;
     pub fn veyra_sub_set_view(e: *mut veyra_engine, scale: f64, background: c_int, bottom_margin: c_int) -> c_int;
     pub fn veyra_sub_set_offset(e: *mut veyra_engine, offset_ms: i32) -> c_int;

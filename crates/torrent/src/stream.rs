@@ -6,20 +6,45 @@
 //! Only this PC can connect (127.0.0.1), every path starts with a random
 //! token, and a Host header that isn't this server is refused, so a web page
 //! can't reach it through DNS tricks either.
+//!
+//! Stream mode (a stream cache, `Engine::stream`) fetches only what is read,
+//! so a reader that isn't the player may not run ahead of it: Veyra's
+//! subtitle scan reads the whole file in order, as fast as it can, and would
+//! fetch all of it. The player is the reader whose requests keep the
+//! connection open (Veyra's demuxer sets FFmpeg's `multiple_requests`); a
+//! request that closes it (the subtitle scan, a seek-bar preview, chapters)
+//! reads `FREE` bytes freely, then no further than `MARGIN` past where the
+//! player reads that file, with its pieces fetched after the player's. With no
+//! player reading the file nothing is held, so a reader is never stuck.
+//!
+//! A Matroska file's embedded subtitles don't wait for that: the scan reads
+//! `/<token>/subs/<id>/<file>/<name>` instead, a live view of the subtitle
+//! blocks the cache already holds (mkv.rs), which fetches nothing.
 
+use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::net::SocketAddr;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use librqbit::Session;
 use librqbit::api::TorrentIdOrHash;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+
+/// What a request that isn't the player's reads of a stream cache's file
+/// before it is held behind the player: a file's header or index, a
+/// seek-bar preview's picture.
+const FREE: u64 = 16 << 20;
+/// How far past the player such a request may read.
+const MARGIN: u64 = 8 << 20;
 
 pub(crate) struct Server {
     pub addr: SocketAddr,
     pub token: String,
+    shared: Arc<Shared>,
 }
 
 impl Server {
@@ -29,22 +54,40 @@ impl Server {
             .context("start the local stream server")?;
         let addr = listener.local_addr()?;
         let token: String = rand::random::<[u8; 16]>().iter().map(|b| format!("{b:02x}")).collect();
-        let shared = Arc::new(Shared { session, token: token.clone(), port: addr.port() });
+        let shared = Arc::new(Shared {
+            session,
+            token: token.clone(),
+            port: addr.port(),
+            players: Mutex::new(HashMap::new()),
+            moved: Notify::new(),
+            views: Mutex::new(HashMap::new()),
+        });
+        let accepting = shared.clone();
         rt.spawn(async move {
             loop {
                 let Ok((sock, _)) = listener.accept().await else { continue };
-                let shared = shared.clone();
+                let shared = accepting.clone();
                 tokio::spawn(async move {
                     let _ = sock.set_nodelay(true);
                     let _ = serve(sock, shared).await;
                 });
             }
         });
-        Ok(Server { addr, token })
+        Ok(Server { addr, token, shared })
     }
 
     pub(crate) fn url(&self, id: usize, file: usize, name: &str) -> String {
         format!("http://{}/{}/{id}/{file}/{}", self.addr, self.token, encode(name))
+    }
+
+    /// The live view of a Matroska file's subtitle blocks (mkv.rs).
+    pub(crate) fn subs_url(&self, id: usize, file: usize, name: &str) -> String {
+        format!("http://{}/{}/subs/{id}/{file}/{}", self.addr, self.token, encode(name))
+    }
+
+    /// A subtitle view being read: (clusters read, subtitle blocks found).
+    pub(crate) fn view_counts(&self, id: usize, file: usize) -> Option<(u64, u64)> {
+        self.shared.views.lock().unwrap_or_else(|e| e.into_inner()).get(&(id, file)).copied()
     }
 }
 
@@ -52,6 +95,46 @@ struct Shared {
     session: Weak<Session>,
     token: String,
     port: u16,
+    /// Stream caches: where the player reads each file, (torrent, file) ->
+    /// byte offset, from its latest request.
+    players: Mutex<HashMap<(usize, usize), u64>>,
+    /// The player read on (wakes the requests held behind it).
+    moved: Notify,
+    /// Subtitle views being read: (torrent, file) -> (clusters read, subtitle blocks).
+    views: Mutex<HashMap<(usize, usize), (u64, u64)>>,
+}
+
+impl Shared {
+    fn player_at(&self, id: usize, file: usize) -> Option<u64> {
+        self.players.lock().unwrap_or_else(|e| e.into_inner()).get(&(id, file)).copied()
+    }
+
+    fn player_moved(&self, id: usize, file: usize, at: u64) {
+        self.players.lock().unwrap_or_else(|e| e.into_inner()).insert((id, file), at);
+        self.moved.notify_waiters();
+    }
+
+    /// Waits until a request that isn't the player's may read at `at`.
+    async fn wait_for_player(&self, id: usize, file: usize, at: u64) -> std::io::Result<()> {
+        loop {
+            // Made before the check, so a move between the two still wakes it.
+            let moved = self.moved.notified();
+            if may_read(at, self.player_at(id, file)) {
+                return Ok(());
+            }
+            // Stream mode ended (the torrent went away): nothing to wait for.
+            if self.session.upgrade().and_then(|s| s.get(TorrentIdOrHash::Id(id))).is_none() {
+                return Err(std::io::Error::other("the torrent went away"));
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(1), moved).await;
+        }
+    }
+}
+
+/// Whether a request that isn't the player's, past its `FREE` bytes, may read
+/// at `at` with the player reading at `player` (None: no player, nothing held).
+fn may_read(at: u64, player: Option<u64>) -> bool {
+    player.is_none_or(|p| at < p.saturating_add(MARGIN))
 }
 
 struct Request {
@@ -68,10 +151,28 @@ async fn serve(sock: TcpStream, shared: Arc<Shared>) -> std::io::Result<()> {
     let mut rd = BufReader::new(rd);
     loop {
         let Some(req) = read_request(&mut rd).await? else { return Ok(()) };
-        let keep = !req.close;
-        match respond(&req, &shared, &mut wr).await {
-            Ok(()) if keep => continue,
-            _ => return Ok(()),
+        if req.close {
+            // Nothing more comes on this connection, so reading it tells when
+            // the client hangs up: a reply held behind the player, or waiting
+            // for a piece, ends with it (and its stream stops being fetched).
+            tokio::select! {
+                _ = respond(&req, &shared, &mut wr) => {}
+                _ = hung_up(&mut rd) => {}
+            }
+            return Ok(());
+        }
+        if respond(&req, &shared, &mut wr).await.is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// Returns once the client has closed the connection.
+async fn hung_up<R: AsyncRead + Unpin>(rd: &mut R) {
+    let mut buf = [0u8; 64];
+    while let Ok(n) = rd.read(&mut buf).await {
+        if n == 0 {
+            return;
         }
     }
 }
@@ -139,8 +240,10 @@ async fn respond(req: &Request, shared: &Shared, wr: &mut tokio::net::tcp::Owned
     if req.method != "GET" && req.method != "HEAD" {
         return status(wr, "405 Method Not Allowed", "Allow: GET, HEAD\r\n").await;
     }
-    let Some((id, file)) = route(&req.path, &shared.token) else {
-        return status(wr, "404 Not Found", "").await;
+    let (id, file) = match route(&req.path, &shared.token) {
+        Some(Route::File(id, file)) => (id, file),
+        Some(Route::Subs(id, file)) => return subtitle_view(req, shared, wr, id, file).await,
+        None => return status(wr, "404 Not Found", "").await,
     };
     let Some(session) = shared.session.upgrade() else {
         return status(wr, "503 Service Unavailable", "").await;
@@ -183,30 +286,114 @@ async fn respond(req: &Request, shared: &Shared, wr: &mut tokio::net::tcp::Owned
     if start > 0 {
         stream.seek(SeekFrom::Start(start)).await?;
     }
+    // Stream mode: the player's reads mark where it is; others are held behind.
+    let cache = handle.is_stream_cache();
+    let player = cache && !req.close;
+    let held = cache && req.close;
+    if player {
+        shared.player_moved(id, file, start);
+    }
     wr.write_all(head.as_bytes()).await?;
-    let mut left = end - start;
+    let mut at = start;
     let mut buf = vec![0u8; 256 * 1024];
-    while left > 0 {
-        let want = buf.len().min(left as usize);
+    let mut low = false;
+    while at < end {
+        let mut want = buf.len().min((end - at) as usize);
+        if held && at - start >= FREE {
+            if !low {
+                stream.set_low_priority(true);
+                low = true;
+            }
+            shared.wait_for_player(id, file, at).await?;
+            // No further than the margin in one read (the player may have
+            // gone back since: then one byte, and the next read waits).
+            if let Some(p) = shared.player_at(id, file) {
+                want = want.min(p.saturating_add(MARGIN).saturating_sub(at).max(1) as usize);
+            }
+        }
         let n = stream.read(&mut buf[..want]).await?;
         if n == 0 {
             return Err(std::io::Error::other("stream ended early"));
         }
         wr.write_all(&buf[..n]).await?;
-        left -= n as u64;
+        at += n as u64;
+        if player {
+            shared.player_moved(id, file, at);
+        }
     }
     Ok(())
 }
 
-/// "/<token>/<id>/<file>/<name>" -> (id, file).
-fn route(path: &str, token: &str) -> Option<(usize, usize)> {
+/// Stream mode: a live Matroska view of a file's subtitle tracks for Veyra's
+/// subtitle scan (mkv.rs). It holds only what the cache has, so nothing is
+/// fetched for it; it grows as the player's reads fetch more, and ends once
+/// every cluster has been seen, or with the stream. A live view can't seek:
+/// no length, no ranges.
+async fn subtitle_view(req: &Request, shared: &Shared, wr: &mut tokio::net::tcp::OwnedWriteHalf, id: usize, file: usize) -> std::io::Result<()> {
+    let torrent = |shared: &Shared| shared.session.upgrade().and_then(|s| s.get(TorrentIdOrHash::Id(id))).filter(|t| t.is_stream_cache());
+    if torrent(shared).is_none() {
+        return status(wr, "404 Not Found", "").await;
+    }
+    if req.range.is_some() && !matches!(parse_range(req.range.as_deref(), u64::MAX), Ok((0, _))) {
+        return status(wr, "416 Range Not Satisfiable", "").await;
+    }
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: video/x-matroska\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    wr.write_all(head.as_bytes()).await?;
+    if req.method == "HEAD" {
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
+    let mut view = crate::mkv::View::new();
+    loop {
+        // The stream ended: so does the view (the scan keeps what it read).
+        let Some(t) = torrent(shared) else { return Ok(()) };
+        // The fonts and the rest of the file's start come with the player's
+        // first reads; past that, the view starts without what isn't here.
+        let patient = started.elapsed() < Duration::from_secs(20);
+        let (back, step) = tokio::task::spawn_blocking(move || {
+            let step = crate::mkv::CacheFile::new(t, file)
+                .map_err(std::io::Error::other)
+                .and_then(|mut src| view.step(&mut src, patient));
+            (view, step)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        view = back;
+        shared.views.lock().unwrap_or_else(|e| e.into_inner()).insert((id, file), (view.clusters, view.blocks));
+        let out = step?;
+        if !out.is_empty() {
+            wr.write_all(&out).await?;
+        }
+        if view.finished() {
+            return Ok(());
+        }
+        // Soon after the player's reads: Veyra shows new lines at most a
+        // second apart, so the view shouldn't add much to that.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Route {
+    /// "/<token>/<id>/<file>/<name>": the file.
+    File(usize, usize),
+    /// "/<token>/subs/<id>/<file>/<name>": its subtitle view.
+    Subs(usize, usize),
+}
+
+fn route(path: &str, token: &str) -> Option<Route> {
     let mut parts = path.trim_start_matches('/').split('/');
     if parts.next()? != token {
         return None;
     }
-    let id = parts.next()?.parse().ok()?;
+    let mut next = parts.next()?;
+    let subs = next == "subs";
+    if subs {
+        next = parts.next()?;
+    }
+    let id = next.parse().ok()?;
     let file = parts.next()?.parse().ok()?;
-    Some((id, file))
+    Some(if subs { Route::Subs(id, file) } else { Route::File(id, file) })
 }
 
 /// The byte range to send, end exclusive. Err: unsatisfiable.
@@ -282,10 +469,22 @@ mod tests {
     }
 
     #[test]
+    fn readers_wait_for_the_player_only_past_the_margin() {
+        assert!(may_read(500 << 20, None), "no player: nothing is held");
+        assert!(may_read(0, Some(0)));
+        assert!(may_read((10 << 20) + MARGIN - 1, Some(10 << 20)));
+        assert!(!may_read((10 << 20) + MARGIN, Some(10 << 20)));
+        assert!(!may_read(300 << 20, Some(10 << 20)));
+        assert!(may_read(u64::MAX - 1, Some(u64::MAX - 5)), "no overflow at the end");
+    }
+
+    #[test]
     fn routes() {
-        assert_eq!(route("/abc/3/1/x.mkv", "abc"), Some((3, 1)));
+        assert_eq!(route("/abc/3/1/x.mkv", "abc"), Some(Route::File(3, 1)));
+        assert_eq!(route("/abc/subs/3/1/x.mkv", "abc"), Some(Route::Subs(3, 1)));
         assert_eq!(route("/abd/3/1/x.mkv", "abc"), None);
         assert_eq!(route("/abc/x/1/x.mkv", "abc"), None);
+        assert_eq!(route("/abc/subs/x/1/x.mkv", "abc"), None);
     }
 
     #[test]

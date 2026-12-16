@@ -26,7 +26,7 @@ extern "C" {
 #define VEYRA_API __declspec(dllimport)
 #endif
 
-#define VEYRA_CAPI_VERSION 8u
+#define VEYRA_CAPI_VERSION 9u
 
 typedef struct veyra_engine veyra_engine;
 
@@ -260,6 +260,11 @@ VEYRA_API int veyra_sub_select(veyra_engine* e, int32_t index);           /* -1 
 VEYRA_API int veyra_sub_select_secondary(veyra_engine* e, int32_t index);
 VEYRA_API int veyra_sub_secondary(veyra_engine* e);                       /* index or -1 */
 VEYRA_API int veyra_sub_add_file(veyra_engine* e, const char* path_utf8);  /* .srt .ass .ssa .vtt .sup .idx ... */
+/* v9: reads the open file's own subtitle tracks from path_utf8 instead (a
+ * file or an http:// URL holding the same tracks), in place of what was read
+ * from the video so far. VRV's stream mode points it at a Matroska view of
+ * only the subtitle blocks already fetched, so the scan fetches nothing. */
+VEYRA_API int veyra_sub_scan(veyra_engine* e, const char* path_utf8);
 /* First usable track in this language is picked by default ("en", "ja", ...). */
 VEYRA_API int veyra_sub_set_language(veyra_engine* e, const char* lang);
 /* Viewer style: size multiplier (1.0 = default), background box, extra bottom

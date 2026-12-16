@@ -1,6 +1,12 @@
 //! The torrent engine: one rqbit session inside VRV, on its own tokio runtime.
 //! Every method blocks the calling thread (VRV calls them from worker threads,
 //! never from the UI thread for the slow ones: `resolve` and `add`).
+//!
+//! Stream mode (`stream`): a torrent played without keeping it. Its files go to
+//! a cache in the state folder, `stream\<info hash>`; rqbit fetches only what
+//! the player reads next (see cache.rs) and drops what was watched once the
+//! cache is over its size (`trim_stream`). The cache is deleted when the
+//! torrent is removed, and by `shutdown` and `start` for any left over.
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -123,6 +129,8 @@ pub struct Status {
     /// The folder the torrent's files are in.
     pub folder: PathBuf,
     pub files: Vec<FileStatus>,
+    /// Played in stream mode: nothing of it is kept (see `Engine::stream`).
+    pub stream: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,7 +160,44 @@ pub struct Engine {
     server: crate::stream::Server,
     seed: Arc<AtomicBool>,
     interface: Option<String>,
+    /// Where stream mode's caches go: `<state_dir>\stream`.
+    stream_dir: PathBuf,
     rt: tokio::runtime::Runtime,
+}
+
+/// What `Engine::stream` started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Streamed {
+    /// A stream cache: nothing is kept.
+    Cache(Id),
+    /// The torrent is already a download here, so it plays from that, and
+    /// nothing about it changed (rqbit holds a torrent once).
+    Download(Id),
+}
+
+/// Where the player is, for `Engine::trim_stream`.
+#[derive(Clone, Debug)]
+pub struct Trim {
+    /// The file playing.
+    pub file: usize,
+    /// Where the player is in it, in bytes.
+    pub playhead: u64,
+    /// The file's average bitrate (its size over its duration); 0 if unknown.
+    pub bytes_per_sec: u64,
+    /// The most the cache may hold, in bytes.
+    pub cap: u64,
+    /// The next episode in the same torrent, whose start and end stay.
+    pub next: Option<usize>,
+    /// Files that stay whole: the playing file's subtitle files (the player
+    /// read them from the disk). Any other file's pieces go.
+    pub keep: Vec<usize>,
+}
+
+/// A path under a folder, ignoring case (Windows).
+fn is_under(path: &Path, dir: &Path) -> bool {
+    let (p, d) = (path.to_string_lossy().to_lowercase(), dir.to_string_lossy().to_lowercase());
+    let d = d.trim_end_matches(['\\', '/']);
+    p.len() > d.len() && p.starts_with(d) && matches!(p.as_bytes()[d.len()], b'\\' | b'/')
 }
 
 fn bps(kib: Option<u32>) -> Option<NonZeroU32> {
@@ -239,10 +284,27 @@ impl Engine {
             server,
             seed: Arc::new(AtomicBool::new(cfg.seed)),
             interface: cfg.interface.clone(),
+            stream_dir: cfg.state_dir.join("stream"),
             rt,
         };
+        engine.sweep_streams();
         engine.spawn_seed_policy();
         Ok(engine)
+    }
+
+    /// Deletes stream caches left by a run that didn't end cleanly (rqbit
+    /// brings their torrents back, without the stream setting), and whatever
+    /// else is in the folder: everything there is a cache.
+    fn sweep_streams(&self) {
+        let left: Vec<Id> = self.session.with_torrents(|it| {
+            it.filter(|(_, h)| is_under(h.output_folder(), &self.stream_dir)).map(|(id, _)| Id(id)).collect()
+        });
+        for id in left {
+            let _ = self.remove(id, true);
+        }
+        if self.stream_dir.is_absolute() && self.stream_dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.stream_dir);
+        }
     }
 
     /// The interface traffic is held to, if any.
@@ -278,7 +340,7 @@ impl Engine {
                 let done: Vec<Arc<ManagedTorrent>> = session.with_torrents(|it| {
                     it.filter(|(_, h)| {
                         let s = h.stats();
-                        matches!(s.state, TorrentStatsState::Live) && s.finished
+                        matches!(s.state, TorrentStatsState::Live) && s.finished && !h.is_stream_cache()
                     })
                     .map(|(_, h)| h.clone())
                     .collect()
@@ -370,6 +432,10 @@ impl Engine {
             initial_peers: (!listing.peers.is_empty()).then(|| listing.peers.clone()),
             ..Default::default()
         };
+        // Downloading a torrent that is streaming: the cache makes way.
+        if let Some(id) = self.find(&listing.info_hash).filter(|id| self.is_stream(*id)) {
+            self.remove(id, true)?;
+        }
         let session = &self.session;
         let add = AddTorrent::TorrentFileBytes(listing.torrent.clone());
         self.rt.block_on(async move {
@@ -395,6 +461,30 @@ impl Engine {
     pub fn stream_url(&self, id: Id, file: usize) -> Result<String> {
         let name = self.file_name(id, file)?;
         Ok(self.server.url(id.0, file, &name))
+    }
+
+    /// Stream mode: where Veyra's subtitle scan reads a Matroska file's
+    /// embedded subtitles without fetching anything: a live view of the
+    /// subtitle blocks already here (stream.rs, mkv.rs). None for a file that
+    /// isn't a stream cache's, isn't Matroska, has no subtitle tracks, or whose
+    /// start isn't here (`prepare` fetches it): the scan reads the file then.
+    pub fn subtitle_url(&self, id: Id, file: usize) -> Result<Option<String>> {
+        let h = self.handle(id)?;
+        if !h.is_stream_cache() {
+            return Ok(None);
+        }
+        let mut src = crate::mkv::CacheFile::new(h, file)?;
+        if crate::mkv::probe(&mut src)?.is_none() {
+            return Ok(None);
+        }
+        let name = self.file_name(id, file)?;
+        Ok(Some(self.server.subs_url(id.0, file, &name)))
+    }
+
+    /// A subtitle view being read (see `subtitle_url`): (clusters read,
+    /// subtitle blocks found).
+    pub fn subtitle_view_counts(&self, id: Id, file: usize) -> Option<(u64, u64)> {
+        self.server.view_counts(id.0, file)
     }
 
     fn file_name(&self, id: Id, file: usize) -> Result<String> {
@@ -454,12 +544,143 @@ impl Engine {
         })
     }
 
+    /// Stream mode: plays file `file` without keeping it. The torrent goes to a
+    /// cache in the state folder and fetches only what the player reads next
+    /// (`set_stream_window`), never the rest; `trim_stream` keeps the cache
+    /// under its size; `remove` deletes it. A torrent that is already a stream
+    /// moves to `file`; one that is a download stays as it is.
+    pub fn stream(&self, listing: &Listing, file: usize) -> Result<Streamed> {
+        if let Some(id) = self.find(&listing.info_hash) {
+            if !self.is_stream(id) {
+                return Ok(Streamed::Download(id));
+            }
+            self.stream_switch(id, file)?;
+            return Ok(Streamed::Cache(id));
+        }
+        let folder = self.stream_dir.join(listing.info_hash.to_lowercase());
+        let opts = AddTorrentOptions {
+            only_files: Some(vec![file]),
+            output_folder: Some(folder.to_string_lossy().into_owned()),
+            overwrite: true,
+            initial_peers: (!listing.peers.is_empty()).then(|| listing.peers.clone()),
+            stream_cache: true,
+            ..Default::default()
+        };
+        let session = &self.session;
+        let add = AddTorrent::TorrentFileBytes(listing.torrent.clone());
+        self.rt.block_on(async move {
+            match session.add_torrent(add, Some(opts)).await? {
+                AddTorrentResponse::Added(id, _) => Ok(Streamed::Cache(Id(id))),
+                AddTorrentResponse::AlreadyManaged(id, _) => Ok(Streamed::Download(Id(id))),
+                AddTorrentResponse::ListOnly(_) => bail!("unexpected list-only response"),
+            }
+        })
+    }
+
+    /// Whether torrent `id` is a stream cache (also one rqbit brought back
+    /// from a run that didn't end cleanly).
+    pub fn is_stream(&self, id: Id) -> bool {
+        self.handle(id).is_ok_and(|h| h.is_stream_cache() || is_under(h.output_folder(), &self.stream_dir))
+    }
+
+    /// A stream cache moves on to another of its files (the next episode of a
+    /// batch): only that one is wanted, and the pieces outside it go.
+    pub fn stream_switch(&self, id: Id, file: usize) -> Result<()> {
+        self.set_files(id, &[file])?;
+        let h = self.handle(id)?;
+        let (span, piece_len, total_len) = span_of(&h, file)?;
+        let drop = crate::cache::outside(&h.have_pieces()?, piece_len, total_len, span);
+        h.forget_pieces(&drop)?;
+        Ok(())
+    }
+
+    /// How far ahead of the player a stream cache fetches, in bytes (see
+    /// `cache::window`).
+    pub fn set_stream_window(&self, id: Id, bytes: u64) -> Result<()> {
+        self.handle(id)?.set_stream_window(bytes);
+        Ok(())
+    }
+
+    /// Keeps a stream cache under `t.cap` (see `cache::trim`). Returns the
+    /// bytes it dropped.
+    pub fn trim_stream(&self, id: Id, t: &Trim) -> Result<u64> {
+        let h = self.handle(id)?;
+        let (file, piece_len, total_len) = span_of(&h, t.file)?;
+        let next = match t.next {
+            Some(n) => Some(span_of(&h, n)?.0),
+            None => None,
+        };
+        let keep = t.keep.iter().map(|&k| span_of(&h, k).map(|s| s.0)).collect::<Result<Vec<_>>>()?;
+        let have = h.have_pieces()?;
+        let drop = crate::cache::trim(&crate::cache::Now {
+            piece_len,
+            total_len,
+            have: &have,
+            cap: t.cap,
+            file,
+            playhead: t.playhead,
+            window: h.stream_window(),
+            behind: crate::cache::behind(t.bytes_per_sec, t.cap),
+            next,
+            keep: &keep,
+        });
+        if drop.is_empty() {
+            return Ok(0);
+        }
+        h.forget_pieces(&drop)
+    }
+
+    /// What reads torrent `id` now: (file, byte offset in it) for each open
+    /// stream (the player, a subtitle scan, a seek-bar preview).
+    pub fn readers(&self, id: Id) -> Result<Vec<(usize, u64)>> {
+        Ok(self.handle(id)?.stream_positions())
+    }
+
+    /// The parts of file `file` on disk, as fractions of it (0 to 1), for the
+    /// seek bar.
+    pub fn fetched(&self, id: Id, file: usize) -> Result<Vec<(f32, f32)>> {
+        let h = self.handle(id)?;
+        let len = h
+            .with_metadata(|m| m.file_infos.get(file).map(|f| f.len))?
+            .with_context(|| format!("torrent {} has no file {file}", id.0))?;
+        Ok(crate::cache::fractions(&h.have_ranges(file)?, len))
+    }
+
+    /// Fetches the start and end of file `file` in the background (the next
+    /// episode, so it opens at once), as `prepare` would, without waiting.
+    pub fn prefetch(&self, id: Id, file: usize) -> Result<()> {
+        use tokio::io::AsyncSeekExt;
+        let h = self.handle(id)?;
+        let len = h
+            .with_metadata(|m| m.file_infos.get(file).map(|f| f.len))?
+            .with_context(|| format!("torrent {} has no file {file}", id.0))?;
+        self.rt.spawn(async move {
+            let work = async {
+                let mut s = h.clone().stream(file).await?;
+                let mut buf = vec![0u8; 256 * 1024];
+                skip(&mut s, &mut buf, len.min(crate::cache::HEAD)).await?;
+                let tail = len.min(crate::cache::TAIL);
+                s.seek(std::io::SeekFrom::Start(len - tail)).await?;
+                skip(&mut s, &mut buf, tail).await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(600), work).await;
+        });
+        Ok(())
+    }
+
     pub fn torrents(&self) -> Vec<Status> {
-        self.session.with_torrents(|it| it.map(|(id, h)| status_of(id, h)).collect())
+        self.session.with_torrents(|it| it.map(|(id, h)| self.status_of(id, h)).collect())
     }
 
     pub fn status(&self, id: Id) -> Option<Status> {
-        self.session.get(TorrentIdOrHash::Id(id.0)).map(|h| status_of(id.0, &h))
+        self.session.get(TorrentIdOrHash::Id(id.0)).map(|h| self.status_of(id.0, &h))
+    }
+
+    fn status_of(&self, id: usize, h: &Arc<ManagedTorrent>) -> Status {
+        let mut st = status_of(id, h);
+        st.stream = h.is_stream_cache() || is_under(&st.folder, &self.stream_dir);
+        st
     }
 
     pub fn find(&self, info_hash: &str) -> Option<Id> {
@@ -492,14 +713,29 @@ impl Engine {
         }
     }
 
-    /// Removes a torrent; with `delete_files`, its downloaded files too.
+    /// Removes a torrent; with `delete_files`, its downloaded files too. A
+    /// stream cache always goes with its files and folder.
     pub fn remove(&self, id: Id, delete_files: bool) -> Result<()> {
-        self.rt.block_on(self.session.delete(TorrentIdOrHash::Id(id.0), delete_files))
+        let cache = self
+            .handle(id)
+            .ok()
+            .map(|h| h.output_folder().to_path_buf())
+            .filter(|f| is_under(f, &self.stream_dir));
+        let delete_files = delete_files || cache.is_some();
+        self.rt.block_on(self.session.delete(TorrentIdOrHash::Id(id.0), delete_files))?;
+        if let Some(folder) = cache {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        Ok(())
     }
 
-    /// Pauses every torrent (rqbit saves where each one is) and stops the
-    /// session: no more connections. The engine can't be used after this.
+    /// Deletes the stream caches, then pauses every torrent (rqbit saves where
+    /// each one is) and stops the session: no more connections. The engine
+    /// can't be used after this.
     pub fn shutdown(&self) {
+        for t in self.torrents().into_iter().filter(|t| t.stream) {
+            let _ = self.remove(t.id, true);
+        }
         let session = self.session.clone();
         self.rt.block_on(async move {
             let _ = tokio::time::timeout(Duration::from_secs(3), session.stop()).await;
@@ -509,6 +745,20 @@ impl Engine {
     pub(crate) fn handle(&self, id: Id) -> Result<Arc<ManagedTorrent>> {
         self.session.get(TorrentIdOrHash::Id(id.0)).with_context(|| format!("no torrent {}", id.0))
     }
+}
+
+/// File `file`'s place in the torrent, the piece size and the torrent's size.
+fn span_of(h: &ManagedTorrent, file: usize) -> Result<(crate::cache::Span, u64, u64)> {
+    h.with_metadata(|m| {
+        m.file_infos.get(file).map(|f| {
+            (
+                crate::cache::Span { offset: f.offset_in_torrent, len: f.len },
+                m.lengths().default_piece_length() as u64,
+                m.lengths().total_length(),
+            )
+        })
+    })?
+    .with_context(|| format!("no file {file}"))
 }
 
 /// Reads and drops `left` bytes (fewer at the end of the stream).
@@ -575,5 +825,23 @@ fn status_of(id: usize, h: &Arc<ManagedTorrent>) -> Status {
         uploaded: st.uploaded_bytes,
         folder: h.output_folder().to_path_buf(),
         files,
+        stream: h.is_stream_cache(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_under;
+    use std::path::Path;
+
+    #[test]
+    fn under_a_folder_ignores_case_and_needs_a_separator() {
+        let d = Path::new(r"C:\Data\torrents\stream");
+        assert!(is_under(Path::new(r"c:\data\Torrents\STREAM\abc"), d));
+        assert!(is_under(Path::new(r"C:\Data\torrents\stream\abc\x.mkv"), d));
+        assert!(is_under(Path::new(r"C:\Data\torrents\stream\abc"), Path::new(r"C:\Data\torrents\stream\")));
+        assert!(!is_under(Path::new(r"C:\Data\torrents\streams\abc"), d));
+        assert!(!is_under(d, d));
+        assert!(!is_under(Path::new(r"D:\Videos\VRV Downloads\abc"), d));
     }
 }

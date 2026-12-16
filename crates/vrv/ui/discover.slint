@@ -734,6 +734,7 @@ component HitRow inherits Rectangle {
     in property <FindHit> hit;
     callback play();
     callback download();
+    callback stream();
     callback page();
     min-height: 62px;
     border-radius: 10px;
@@ -793,6 +794,17 @@ component HitRow inherits Rectangle {
                 }
             }
         }
+        // Plays it without keeping it (a hidden cache, deleted after).
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                text: "Stream";
+                icon: Icons.stream;
+                clicked => {
+                    root.stream();
+                }
+            }
+        }
         VerticalLayout {
             alignment: center;
             Btn {
@@ -817,6 +829,7 @@ export component FindModal inherits Rectangle {
     callback plugin(int);
     callback play(string);
     callback download(string);
+    callback stream(string);
     callback page(string);
     callback plugins-folder();
     callback close();
@@ -974,6 +987,9 @@ export component FindModal inherits Rectangle {
                             }
                             download => {
                                 root.download(h.link);
+                            }
+                            stream => {
+                                root.stream(h.link);
                             }
                             page => {
                                 root.page(h.page);

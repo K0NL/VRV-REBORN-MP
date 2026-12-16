@@ -66,6 +66,9 @@ where
     pub peer_has_piece: P,
     /// Returns true if the piece can be stolen (e.g., not locked for writing).
     pub can_steal: S,
+    /// VRV: a stream cache fetches nothing but `priority_pieces` (the stream windows), so the
+    /// queued pieces of the selected files are left alone.
+    pub windows_only: bool,
 }
 
 /// Coordinates piece download state.
@@ -144,14 +147,16 @@ impl PieceTracker {
 
         // Then check naturally ordered queued pieces
         // Note: iter_queued_pieces only returns pieces in queue_pieces (not in-flight)
-        let queued: Vec<_> = self
-            .chunks
-            .iter_queued_pieces(req.file_priorities, req.file_infos)
-            .collect();
+        if !req.windows_only {
+            let queued: Vec<_> = self
+                .chunks
+                .iter_queued_pieces(req.file_priorities, req.file_infos)
+                .collect();
 
-        for piece in queued {
-            if (req.peer_has_piece)(piece) {
-                return self.reserve_piece(piece, req.peer);
+            for piece in queued {
+                if (req.peer_has_piece)(piece) {
+                    return self.reserve_piece(piece, req.peer);
+                }
             }
         }
 
@@ -309,6 +314,12 @@ impl PieceTracker {
             .update_file_have_on_piece_completed(piece_id, file_id, file_info)
     }
 
+    /// VRV: a stream cache forgets a piece it no longer needs (see ChunkTracker::forget_piece).
+    /// A piece in flight is left alone. Returns true if it was forgotten.
+    pub fn forget_piece(&mut self, piece: ValidPieceIndex, file_infos: &FileInfos) -> bool {
+        !self.inflight.contains_key(&piece) && self.chunks.forget_piece(piece, file_infos)
+    }
+
     /// Flush the have pieces bitfield to disk.
     pub fn flush_have_pieces(&mut self, flush_async: bool) -> anyhow::Result<()> {
         self.chunks.get_have_pieces_mut().flush(flush_async)
@@ -396,6 +407,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true, // Peer has all pieces
             can_steal: |_| true,
+            windows_only: false,
         });
 
         // Should reserve piece 0 (first in queue)
@@ -429,6 +441,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |p| p.get() >= 2,
             can_steal: |_| true,
+            windows_only: false,
         });
 
         match result {
@@ -457,6 +470,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         });
 
         let piece = match result {
@@ -490,6 +504,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         });
 
         let piece = match result {
@@ -518,6 +533,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |p| p == piece, // Only has the failed piece
             can_steal: |_| true,
+            windows_only: false,
         });
 
         match result2 {
@@ -547,6 +563,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         }) {
             AcquireResult::Reserved(p) => p,
             _ => panic!("Expected Reserved"),
@@ -559,6 +576,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         }) {
             AcquireResult::Reserved(p) => p,
             _ => panic!("Expected Reserved"),
@@ -573,6 +591,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         }) {
             AcquireResult::Reserved(p) => p,
             _ => panic!("Expected Reserved"),
@@ -612,6 +631,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         });
         tracker.acquire_piece(AcquireRequest {
             peer: peer(1),
@@ -621,6 +641,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         });
 
         assert_eq!(tracker.inflight_count(), 2);
@@ -638,6 +659,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         });
 
         // Should get piece 0 again (was requeued)
@@ -676,6 +698,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         });
 
         // Should get piece 3 (first priority piece)
@@ -702,6 +725,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| false, // Peer has nothing
             can_steal: |_| true,
+            windows_only: false,
         });
 
         match result {
@@ -750,6 +774,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         }) {
             AcquireResult::Reserved(p) => {
                 assert_eq!(p.get(), 0);
@@ -766,6 +791,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |_| true,
             can_steal: |_| true,
+            windows_only: false,
         }) {
             AcquireResult::Reserved(p) => {
                 assert_eq!(p.get(), 4);
@@ -788,6 +814,7 @@ mod tests {
             file_infos: &file_infos,
             peer_has_piece: |p| p.get() == 4, // Peer B only has piece 4
             can_steal: |_| true,
+            windows_only: false,
         });
 
         // Should steal piece 4 (which peer B has), NOT piece 0 (which peer B doesn't have)
@@ -800,5 +827,77 @@ mod tests {
             }
             _ => panic!("Expected Stolen, got {:?}", result),
         }
+    }
+
+    // VRV: a stream cache takes pieces from the stream windows only. With no window that
+    // wants anything, a peer gets nothing, even though the selected file has queued pieces.
+    #[test]
+    fn test_windows_only_takes_nothing_but_the_windows() {
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(10));
+        let file_infos = make_test_file_infos(10);
+        let file_priorities = vec![0];
+        let p = |i| Lengths::new(16384 * 10, 16384).unwrap().validate_piece_index(i).unwrap();
+
+        let result = tracker.acquire_piece(AcquireRequest {
+            peer: peer(1),
+            peer_avg_time: None,
+            priority_pieces: std::iter::empty(),
+            file_priorities: &file_priorities,
+            file_infos: &file_infos,
+            peer_has_piece: |_| true,
+            can_steal: |_| true,
+            windows_only: true,
+        });
+        assert!(matches!(result, AcquireResult::NoneAvailable), "{result:?}");
+
+        let result = tracker.acquire_piece(AcquireRequest {
+            peer: peer(1),
+            peer_avg_time: None,
+            priority_pieces: [p(7), p(8)].into_iter(),
+            file_priorities: &file_priorities,
+            file_infos: &file_infos,
+            peer_has_piece: |_| true,
+            can_steal: |_| true,
+            windows_only: true,
+        });
+        assert!(matches!(result, AcquireResult::Reserved(x) if x == p(7)), "{result:?}");
+    }
+
+    // VRV: a piece in flight is never forgotten; a piece we have is, and is queued again.
+    #[test]
+    fn test_forget_piece_leaves_pieces_in_flight_alone() {
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(4));
+        let file_infos = make_test_file_infos(4);
+        let file_priorities = vec![0];
+        let acquire = |tracker: &mut PieceTracker| match tracker.acquire_piece(AcquireRequest {
+            peer: peer(1),
+            peer_avg_time: None,
+            priority_pieces: std::iter::empty(),
+            file_priorities: &file_priorities,
+            file_infos: &file_infos,
+            peer_has_piece: |_| true,
+            can_steal: |_| true,
+            windows_only: false,
+        }) {
+            AcquireResult::Reserved(p) => p,
+            r => panic!("{r:?}"),
+        };
+
+        let done = acquire(&mut tracker);
+        tracker.take_inflight(done);
+        tracker.mark_piece_hash_ok(done);
+        let flying = acquire(&mut tracker);
+
+        assert!(!tracker.forget_piece(flying, &file_infos));
+        assert!(tracker.is_inflight(flying));
+        assert!(tracker.forget_piece(done, &file_infos));
+        assert!(!tracker.chunks().is_piece_have(done));
+        assert_eq!(tracker.chunks().get_hns().have_bytes, 0);
+        // It comes back from the queue.
+        let again: Vec<_> = tracker
+            .chunks()
+            .iter_queued_pieces(&file_priorities, &file_infos)
+            .collect();
+        assert!(again.contains(&done), "{again:?}");
     }
 }

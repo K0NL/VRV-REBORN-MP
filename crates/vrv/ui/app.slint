@@ -1,7 +1,7 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView } from "structs.slint";
+import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView, SeekPart } from "structs.slint";
 import { T, Icon, Btn } from "widgets.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
 import { DownloadsPage } from "downloads.slint";
@@ -116,6 +116,8 @@ export component MainWindow inherits Window {
     in property <string> graph-area;
     in property <string> graph-refs;
     in property <[float]> chapter-marks;
+    // A torrent file's parts on this PC, for the seek bar.
+    in property <[SeekPart]> fetched-parts;
     in property <string> skip-label;
     in property <string> rate-label: "1×";
     in property <UpNextView> upnext;
@@ -304,6 +306,7 @@ export component MainWindow inherits Window {
     callback dl-pick-toggle(int);
     callback dl-pick-all(bool);
     callback dl-pick-confirm(bool);
+    callback dl-pick-stream();
     callback dl-pick-cancel();
     callback dl-pick-folder();
     callback dl-clear-finished();
@@ -318,6 +321,7 @@ export component MainWindow inherits Window {
     callback dl-change-folder();
     callback dl-up-limit(int);
     callback dl-down-limit(int);
+    callback dl-cache(int);
     callback dl-seed(bool);
     callback dl-show-folders(bool);
     callback dl-forward(bool);
@@ -342,6 +346,7 @@ export component MainWindow inherits Window {
     callback find-plugin(int);
     callback find-play(string);
     callback find-download(string);
+    callback find-stream(string);
     callback find-page(string);
     callback find-plugins-folder();
     callback find-close();
@@ -664,6 +669,9 @@ export component MainWindow inherits Window {
                         pick-confirm(play) => {
                             root.dl-pick-confirm(play);
                         }
+                        pick-stream => {
+                            root.dl-pick-stream();
+                        }
                         pick-cancel => {
                             root.dl-pick-cancel();
                         }
@@ -709,6 +717,9 @@ export component MainWindow inherits Window {
                         }
                         down-limit(i) => {
                             root.dl-down-limit(i);
+                        }
+                        cache(i) => {
+                            root.dl-cache(i);
                         }
                         seed(on) => {
                             root.dl-seed(on);
@@ -847,6 +858,7 @@ export component MainWindow inherits Window {
             graph-area: graph-area;
             graph-refs: graph-refs;
             chapter-marks: chapter-marks;
+            fetched-parts: fetched-parts;
             skip-label: skip-label;
             rate-label: rate-label;
             upnext: upnext;
@@ -1036,6 +1048,9 @@ export component MainWindow inherits Window {
             }
             download(l) => {
                 root.find-download(l);
+            }
+            stream(l) => {
+                root.find-stream(l);
             }
             page(p) => {
                 root.find-page(p);

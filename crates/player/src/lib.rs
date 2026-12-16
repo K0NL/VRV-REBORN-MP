@@ -673,6 +673,13 @@ impl Engine {
         let c = CString::new(path).map_err(|_| Error::Arg)?;
         check(unsafe { sys::veyra_sub_add_file(self.raw, c.as_ptr()) })
     }
+    /// Reads the open file's own subtitle tracks from `source` (a file or an
+    /// http:// URL holding the same tracks) instead of the video: VRV's stream
+    /// mode gives a view of only the subtitles already fetched.
+    pub fn scan_subtitles(&self, source: &str) -> Result<(), Error> {
+        let c = CString::new(source).map_err(|_| Error::Arg)?;
+        check(unsafe { sys::veyra_sub_scan(self.raw, c.as_ptr()) })
+    }
     /// Preferred subtitle language for the default pick ("en", "ja", ...).
     pub fn set_subtitle_language(&self, lang: &str) -> Result<(), Error> {
         let c = CString::new(lang).map_err(|_| Error::Arg)?;

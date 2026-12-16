@@ -1,10 +1,12 @@
 //! VRV's torrent engine: rqbit (librqbit) inside the app, with every peer,
 //! tracker and DHT connection held to one network interface when asked
 //! (normally the VPN's; see third_party/README.md for the Windows patch).
+pub mod cache;
 mod engine;
+mod mkv;
 pub mod http;
 pub mod natpmp;
 pub mod net;
 mod stream;
 
-pub use engine::{Config, Engine, FileEntry, FileStatus, Id, Listing, State, Status};
+pub use engine::{Config, Engine, FileEntry, FileStatus, Id, Listing, State, Status, Streamed, Trim};

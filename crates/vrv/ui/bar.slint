@@ -5,6 +5,7 @@
 // controls under the video in a window.
 import { Theme, Icons, Fmt } from "theme.slint";
 import { T, Btn, IconBtn, Slider, TrackBtn } from "widgets.slint";
+import { SeekPart } from "structs.slint";
 
 export component ControlsWindow inherits Window {
     no-frame: true;
@@ -28,6 +29,7 @@ export component ControlsWindow inherits Window {
     in property <bool> episodes-on;
     in property <bool> enhance-on;
     in property <[float]> chapter-marks;
+    in property <[SeekPart]> fetched-parts;
     in property <string> skip-label;
     in property <string> rate-label: "1×";
     // The main window's toasts are under the video in fullscreen: the latest shows here.
@@ -170,6 +172,7 @@ export component ControlsWindow inherits Window {
                 maximum: 1000;
                 step: 1;
                 marks: chapter-marks;
+                fetched: fetched-parts;
                 value: duration > 0 ? position / duration * 1000 : 0;
                 released(v) => {
                     root.seek-to(v / 1000 * duration);

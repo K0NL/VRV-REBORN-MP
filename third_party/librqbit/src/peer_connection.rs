@@ -46,6 +46,11 @@ pub trait PeerConnectionHandler {
     fn should_transmit_have(&self, id: ValidPieceIndex) -> bool;
     fn on_uploaded_bytes(&self, bytes: u32);
     fn read_chunk(&self, chunk: &ChunkInfo, buf: &mut [u8]) -> anyhow::Result<()>;
+    /// VRV: after read_chunk, is the piece still ours? A stream cache may have forgotten
+    /// it meanwhile, and then what was read isn't the piece, so it isn't sent.
+    fn chunk_still_had(&self, _chunk: &ChunkInfo) -> bool {
+        true
+    }
     fn update_my_extended_handshake(
         &self,
         _handshake: &mut ExtendedHandshake<ByteBuf>,
@@ -444,6 +449,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                                 })
                                 .await
                                 .map_err(Error::ReadChunk)?;
+                            if !self.handler.chunk_still_had(&chunk) {
+                                trace!(?chunk, "piece forgotten while read for upload, not sent");
+                                continue;
+                            }
                         }
 
                         uploaded_add = Some(chunk.size);

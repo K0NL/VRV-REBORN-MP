@@ -301,6 +301,13 @@ pub struct AddTorrentOptions {
 
     // Custom trackers
     pub trackers: Option<Vec<String>>,
+
+    /// VRV: a stream cache. It fetches only what its streams read next (see
+    /// `ManagedTorrent::set_stream_window`), never the rest of the selected files, and
+    /// may forget pieces it played (`ManagedTorrent::forget_pieces`). Peers asking for a
+    /// piece it forgot are ignored instead of dropped.
+    #[serde(default)]
+    pub stream_cache: bool,
 }
 
 pub struct ListOnlyResponse {
@@ -1404,6 +1411,7 @@ impl Session {
                 session: Arc::downgrade(self),
                 magnet_name: name,
                 client_name_and_version: self.client_name_and_version.clone(),
+                stream_cache: crate::torrent_state::StreamCache::new(opts.stream_cache),
             });
 
             let initializing = Arc::new(TorrentStateInitializing::new(

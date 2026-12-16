@@ -25,3 +25,5 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros"] }
+# The stream-mode test checks the cache's disk space (GetCompressedFileSizeW).
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

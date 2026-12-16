@@ -5,6 +5,8 @@ pub mod stats;
 mod streaming;
 pub mod utils;
 
+pub(crate) use streaming::StreamCache;
+
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -195,6 +197,9 @@ pub struct ManagedTorrentShared {
     pub(crate) magnet_name: Option<String>,
 
     pub(crate) client_name_and_version: String,
+
+    // VRV: see streaming::StreamCache.
+    pub(crate) stream_cache: StreamCache,
 }
 
 impl ManagedTorrentShared {

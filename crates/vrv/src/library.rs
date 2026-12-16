@@ -199,6 +199,14 @@ pub struct TorrentPrefs {
     /// them: while torrents start, an episode there waits for them too.
     #[serde(default)]
     pub saved_in: Vec<String>,
+    /// Stream mode: the most its hidden cache may hold, in MiB (it drops
+    /// what you've watched to stay under it).
+    #[serde(default = "stream_cache_mb")]
+    pub stream_cache_mb: u32,
+}
+
+fn stream_cache_mb() -> u32 {
+    4096
 }
 
 impl Default for TorrentPrefs {
@@ -212,6 +220,7 @@ impl Default for TorrentPrefs {
             port_forward: true,
             show_folders: true,
             saved_in: Vec::new(),
+            stream_cache_mb: stream_cache_mb(),
         }
     }
 }

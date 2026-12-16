@@ -189,4 +189,7 @@ export struct DlPick { open: bool, name: string, files: [DlPickFile], total: str
 // The page's header: download folder, network (nets: interfaces to choose
 // from), the add flow's status line.
 export struct DlView { folder: string, net: string, net-tone: int, nets: [Opt], net-index: int, can-retry: bool, busy: bool, status: string, warn: bool,
-    limit-opts: [Opt], up-index: int, down-index: int, seed: bool, forward: bool, show-folders: bool }
+    limit-opts: [Opt], up-index: int, down-index: int, seed: bool, forward: bool, show-folders: bool, cache-opts: [Opt], cache-index: int }
+// A part of a torrent file that is on this PC, as fractions of the file (0..1):
+// the seek bar shows it while the file downloads or streams.
+export struct SeekPart { start: float, end: float }

@@ -307,6 +307,32 @@ impl<'a> FileOps<'a> {
         Ok(())
     }
 
+    /// VRV: gives back the disk space of a piece a stream cache forgot (see
+    /// `TorrentStorage::discard`), in every file the piece spans.
+    pub fn discard_piece(&self, piece_index: ValidPieceIndex) -> anyhow::Result<()> {
+        let lengths = self.torrent.lengths();
+        let mut absolute_offset = lengths.piece_offset(piece_index);
+        let mut remaining = lengths.piece_length(piece_index) as u64;
+        for (file_idx, file_info) in self.file_infos.iter().enumerate() {
+            if absolute_offset >= file_info.len {
+                absolute_offset -= file_info.len;
+                continue;
+            }
+            let in_file = (file_info.len - absolute_offset).min(remaining);
+            if !file_info.attrs.padding {
+                self.files
+                    .discard(file_idx, absolute_offset, in_file)
+                    .with_context(|| format!("error freeing piece {piece_index} in file {file_idx}"))?;
+            }
+            remaining -= in_file;
+            if remaining == 0 {
+                break;
+            }
+            absolute_offset = 0;
+        }
+        Ok(())
+    }
+
     pub fn write_chunk(
         &self,
         who_sent: PeerHandle,

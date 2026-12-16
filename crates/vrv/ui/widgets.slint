@@ -1,7 +1,7 @@
 // Controls styled after the web UI (.btn, .icon-btn, .toggle, .seg, select,
 // input[type=range], .chip, .badge, .progress, .track-btn).
 import { Theme, Icons } from "theme.slint";
-import { Opt } from "structs.slint";
+import { Opt, SeekPart } from "structs.slint";
 
 // Text in the app's colour and size (Slint's default text colour is the style's).
 export component T inherits Text {
@@ -322,6 +322,8 @@ export component Slider inherits Rectangle {
     in property <bool> enabled: true;
     // Chapter starts, 0..1 along the track.
     in property <[float]> marks;
+    // A torrent file's parts on this PC, 0..1 along the track.
+    in property <[SeekPart]> fetched;
     out property <bool> dragging: ta.pressed;
     out property <float> drag-value;
     // Where the mouse is over the track (for seek previews).
@@ -344,6 +346,12 @@ export component Slider inherits Rectangle {
         height: 4px;
         border-radius: 2px;
         background: #26324f;
+        for p in fetched: Rectangle {
+            x: parent.width * p.start;
+            width: Math.max(1px, parent.width * (p.end - p.start));
+            height: 100%;
+            background: #ffffff38;
+        }
         Rectangle {
             x: 0;
             width: parent.width * pct;

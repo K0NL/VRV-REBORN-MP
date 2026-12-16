@@ -5,6 +5,10 @@
 //! VRV keeps the file's path as its identity (resume, library, up next) and
 //! gives Veyra the stream's URL. Files of a torrent you didn't choose exist on
 //! disk too (rqbit creates every file, empty), so the library hides them.
+//!
+//! Stream mode plays a torrent without keeping it: the engine fetches into a
+//! hidden cache only what the player reads next (torrent::Engine::stream).
+//! Such a torrent isn't one of your downloads, so the page doesn't list it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +34,21 @@ pub fn download_dir(p: &TorrentPrefs) -> PathBuf {
 /// rqbit's own files: the torrent list, resume data, DHT nodes.
 pub fn state_dir() -> PathBuf {
     crate::library::data_dir().join("torrents")
+}
+
+/// Stream mode's hidden caches (torrent::Engine::stream).
+pub fn stream_dir() -> PathBuf {
+    state_dir().join("stream")
+}
+
+/// Deletes the stream caches a VRV that didn't end cleanly left behind. At
+/// launch, before torrents run: the engine forgets their torrents when it
+/// starts, but it may not start (its network isn't connected).
+pub fn sweep_stream_cache() {
+    let d = stream_dir();
+    if d.is_dir() {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 /// rqbit saved torrents in an earlier run (start at launch to carry on).
@@ -94,6 +113,8 @@ pub struct FileRef {
     pub index: usize,
     pub wanted: bool,
     pub complete: bool,
+    /// In a stream's cache (stream mode).
+    pub stream: bool,
 }
 
 /// A torrent's details, waiting for you to choose files.
@@ -142,8 +163,12 @@ pub fn is_under(path: &str, dir: &str) -> bool {
 
 /// The folders outside the download folder that these torrents save into.
 pub fn folders_outside(statuses: &[torrent::Status], download: &str) -> Vec<String> {
-    let mut out: Vec<String> =
-        statuses.iter().map(|t| t.folder.to_string_lossy().into_owned()).filter(|f| !is_under(f, download)).collect();
+    let mut out: Vec<String> = statuses
+        .iter()
+        .filter(|t| !t.stream)
+        .map(|t| t.folder.to_string_lossy().into_owned())
+        .filter(|f| !is_under(f, download))
+        .collect();
     out.sort_by_key(|f| f.to_lowercase());
     out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     out
@@ -252,7 +277,7 @@ impl Torrents {
             for f in &t.files {
                 self.files.insert(
                     key(&t.folder.join(&f.path)),
-                    FileRef { id: t.id, index: f.index, wanted: f.wanted, complete: f.len > 0 && f.done >= f.len },
+                    FileRef { id: t.id, index: f.index, wanted: f.wanted, complete: f.len > 0 && f.done >= f.len, stream: t.stream },
                 );
             }
         }
@@ -270,8 +295,10 @@ impl Torrents {
     }
 
     /// A chosen file that isn't complete yet: it plays through the stream.
+    /// So does every file of a stream's cache: what is on disk of it can go
+    /// while it plays (the cache keeps under its size).
     pub fn streaming(&self, path: &str) -> Option<FileRef> {
-        self.file(path).filter(|f| f.wanted && !f.complete)
+        self.file(path).filter(|f| f.stream || (f.wanted && !f.complete))
     }
 
     /// A torrent's file you didn't choose (an empty or partial file on disk).
@@ -347,12 +374,17 @@ impl Torrents {
             seed: p.seed,
             forward: p.port_forward,
             show_folders: p.show_folders,
+            cache_opts: ModelRc::new(VecModel::from(
+                CACHE_SIZES.iter().map(|(v, l)| Opt { value: v.to_string().into(), label: (*l).into() }).collect::<Vec<_>>(),
+            )),
+            cache_index: CACHE_SIZES.iter().enumerate().min_by_key(|(_, (v, _))| v.abs_diff(p.stream_cache_mb)).map(|(i, _)| i as i32).unwrap_or(0),
         }
     }
 
     pub fn rows(&self) -> Vec<DlRow> {
         self.statuses
             .iter()
+            .filter(|t| !t.stream)
             .map(|t| {
                 let pct = if t.total > 0 { (t.done as f64 * 100.0 / t.total as f64) as f32 } else { 0.0 };
                 let (state, tone) = match &t.state {
@@ -516,6 +548,14 @@ pub const LIMITS: &[(u32, &str)] = &[
     (10240, "10 MB/s"),
     (25600, "25 MB/s"),
 ];
+
+/// Stream mode's cache sizes offered: MiB and their labels.
+pub const CACHE_SIZES: &[(u32, &str)] = &[(1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB"), (8192, "8 GB"), (16384, "16 GB")];
+
+/// The most a stream's cache may hold, in bytes.
+pub fn stream_cap(p: &TorrentPrefs) -> u64 {
+    u64::from(p.stream_cache_mb.max(256)) << 20
+}
 
 /// The offered limit closest to `kib`.
 fn limit_index(kib: u32) -> i32 {

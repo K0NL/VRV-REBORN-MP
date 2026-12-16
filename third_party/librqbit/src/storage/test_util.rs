@@ -30,6 +30,8 @@ pub(crate) fn piece(id: u32) -> ValidPieceIndex {
 pub(crate) struct Probe {
     /// The pieces on_piece_completed() was called for, in order.
     pub completed: Mutex<Vec<u32>>,
+    /// The (file, offset, len) discard() was called with, in order.
+    pub discarded: Mutex<Vec<(usize, u64, u64)>>,
 }
 
 impl TorrentStorage for Probe {
@@ -69,6 +71,11 @@ impl TorrentStorage for Probe {
         self.completed.lock().push(piece_index.get());
         Ok(())
     }
+
+    fn discard(&self, file_id: usize, offset: u64, len: u64) -> anyhow::Result<()> {
+        self.discarded.lock().push((file_id, offset, len));
+        Ok(())
+    }
 }
 
 // Everything a wrapper has to pass through to the storage it wraps and can't decide on
@@ -80,5 +87,12 @@ pub(crate) fn assert_forwards_defaults<S: TorrentStorage>(storage: &S, probe: &P
         vec![1],
         "on_piece_completed() didn't reach the storage: a store that makes a piece \
          visible there never gets told"
+    );
+    storage.discard(1, 2, 3).unwrap();
+    assert_eq!(
+        *probe.discarded.lock(),
+        vec![(1, 2, 3)],
+        "discard() didn't reach the storage: a stream cache that forgets a piece never \
+         gets its disk space back"
     );
 }
