@@ -1,9 +1,46 @@
 // Home, Library, Show and Settings pages (web UI: homePage/libraryPage/
 // showPage/settingsPage in app.js).
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, Spotlight } from "structs.slint";
+import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, Spotlight, TmdbInfo } from "structs.slint";
 import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu } from "widgets.slint";
 import { Art, H1, H2, Lede, WideCard, PosterCard, PosterGrid, EmptyBox, ListItem, SpotlightCard, CardSize } from "cards.slint";
+
+// A key pasted in Settings: shown as dots, Enter saves it.
+component KeyBox inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    callback accepted(string);
+    height: 34px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.blue : Theme.line;
+    background: Theme.well;
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 14px;
+        selection-background-color: #2f8bff80;
+        single-line: true;
+        input-type: password;
+        accepted => {
+            root.accepted(self.text);
+        }
+    }
+    if root.text == "": T {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.placeholder;
+        color: Theme.faint;
+        font-size: 13px;
+        overflow: elide;
+    }
+}
 
 // What to watch: the show you watched last, the rest you're part way
 // through, what came into your folders lately and shows you haven't
@@ -827,6 +864,11 @@ export component SettingsPage inherits Rectangle {
     callback update-auto(bool);
     callback meta-enabled(bool);
     callback meta-refresh();
+    // TMDB (Discover's Films and TV): your own key, saved once TMDB takes it.
+    in property <TmdbInfo> tmdb;
+    in-out property <string> tmdb-key;
+    callback tmdb-key-save(string);
+    callback tmdb-key-remove();
     callback add-folder();
     callback remove-folder(string);
     callback nv-setup();
@@ -1274,7 +1316,7 @@ export component SettingsPage inherits Rectangle {
                 wrap: word-wrap;
             }
             sec-info := H2 {
-                text: "Show info from AniList, MyAnimeList and Kitsu";
+                text: "Show info from AniList, MyAnimeList, Kitsu and TMDB";
             }
             VerticalLayout {
                 spacing: 8px;
@@ -1323,6 +1365,57 @@ export component SettingsPage inherits Rectangle {
                             root.meta-refresh();
                         }
                     }
+                }
+                // Films and TV in Discover come from TMDB, with a key.
+                ListItem {
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        T {
+                            text: "Films and TV in Discover, from TMDB";
+                        }
+                        T {
+                            text: tmdb.status;
+                            color: tmdb.warn ? Theme.warn : Theme.faint;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if tmdb.own: VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: "Remove my key";
+                            kind: "ghost";
+                            clicked => {
+                                root.tmdb-key-remove();
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    KeyBox {
+                        width: 470px;
+                        text <=> root.tmdb-key;
+                        placeholder: tmdb.own ? "Another key of your own" : "Your own key: TMDB's API Read Access Token, or its API key";
+                        accepted(k) => {
+                            root.tmdb-key-save(k);
+                        }
+                    }
+                    Btn {
+                        text: tmdb.checking ? "Checking…" : "Save";
+                        enabled: !tmdb.checking;
+                        clicked => {
+                            root.tmdb-key-save(root.tmdb-key);
+                        }
+                    }
+                }
+                T {
+                    text: "Discover's Films and TV ask TMDB (api.themoviedb.org) for lists, searches and the titles you open; posters come from image.tmdb.org. VRV keeps them only while it runs. A key of your own is free: make an account on themoviedb.org, then Settings > API.";
+                    color: Theme.faint;
+                    font-size: 12px;
+                    wrap: word-wrap;
                 }
             }
             sec-library := H2 {
@@ -1507,6 +1600,30 @@ export component SettingsPage inherits Rectangle {
             }
             Lede {
                 text: "VRV (REBORN MP) · personal build. Video engine: Veyra (GPL-3.0, Likely7/Veyra-NRVideo). Interface: Slint (GPL-3.0). NVIDIA DLSS, RTX Video SDK and Video Effects SDK under NVIDIA’s licences. Logs: %APPDATA%\\VRV-REBORN\\logs";
+            }
+            Lede {
+                text: "Anime information comes from AniList, MyAnimeList (through Jikan) and Kitsu.";
+            }
+            // TMDB's terms: its logo (smaller than VRV's own) and its notice.
+            HorizontalLayout {
+                padding-top: 10px;
+                spacing: 14px;
+                alignment: start;
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 2px;
+                    Image {
+                        source: @image-url("credits/tmdb.svg");
+                        // The logo's own shape: 190.24 by 81.52.
+                        height: 24px;
+                        width: 56px;
+                        image-fit: contain;
+                    }
+                }
+                Lede {
+                    horizontal-stretch: 1;
+                    text: "Film and TV information and pictures in Discover come from TMDB (The Movie Database). VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.";
+                }
             }
         }
     }

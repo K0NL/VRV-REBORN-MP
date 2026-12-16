@@ -183,6 +183,15 @@ Discover
    show by its other titles.
 3. "Play" streams that episode (from a batch, only that episode's file is
    downloaded). "Download" adds it to Downloads with that episode ticked.
+4. Films and TV, the tabs next to "Discover", come from TMDB: what's
+   trending, in theaters or airing, coming soon, popular and top rated, a
+   search, and filters for genres, year and the order. A show's page has a
+   season menu and lists the episodes that are out. "Find" there starts
+   with a plugin that finds torrents by IMDb id (Torrentio, Comet or
+   StremThru Torz, from the unofficial plugins) and searches by the id
+   ("tt0903747 S01E05"); the title is one click away.
+5. TMDB's lists need a key. VRV comes with one. To use your own (free at
+   themoviedb.org > Settings > API), paste it in Settings > Show info.
 
 
 Rename to AniList names

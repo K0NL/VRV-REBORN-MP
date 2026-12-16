@@ -44,6 +44,9 @@ pub struct Finder {
     /// start, or a plugin put in the folder, doesn't change the choice.
     pub chosen: String,
     category: Option<String>,
+    /// The plugin (by path) and category shown before a film's or show's
+    /// Find switched them (see use_for_films).
+    saved: Option<(Option<PathBuf>, Option<String>)>,
     pub busy: bool,
     status: Option<(String, bool)>,
     hits: Vec<search::Hit>,
@@ -84,10 +87,44 @@ impl Finder {
 
     pub fn choose_plugin(&mut self, i: i32) {
         if let Some(p) = usize::try_from(i).ok().and_then(|i| self.plugins.get(i)) {
-            self.chosen = p.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.chosen = file_name(p);
             self.plugin = i as usize;
             self.category = None;
         }
+    }
+
+    /// Find for a film or a show (from TMDB) uses the plugin chosen last for
+    /// those (`chosen`, a file name); without one, or when it's gone, one
+    /// that finds by IMDb id unless the one shown does. The plugin shown
+    /// before is put back by `restore` when that Find closes, and the anime
+    /// choice (`self.chosen`) stays as it is.
+    pub fn use_for_films(&mut self, chosen: &str) {
+        if self.saved.is_none() {
+            self.saved = Some((self.plugin().map(|p| p.path.clone()), self.category.clone()));
+        }
+        let named = |p: &search::Plugin| !chosen.is_empty() && file_name(p).eq_ignore_ascii_case(chosen);
+        let by_imdb = || if self.plugin().is_some_and(|p| p.by_imdb) { None } else { self.plugins.iter().position(|p| p.by_imdb) };
+        if let Some(i) = self.plugins.iter().position(named).or_else(by_imdb) {
+            self.plugin = i;
+            self.category = None;
+        }
+    }
+
+    /// A plugin picked in a film's or show's Find: shown now, and its file
+    /// name returned to keep for films and TV.
+    pub fn pick_for_films(&mut self, i: i32) -> Option<String> {
+        let p = usize::try_from(i).ok().and_then(|i| self.plugins.get(i))?;
+        let name = file_name(p);
+        self.plugin = i as usize;
+        self.category = None;
+        Some(name)
+    }
+
+    /// The plugin and category shown before a film's or show's Find.
+    pub fn restore(&mut self) {
+        let Some((path, category)) = self.saved.take() else { return };
+        self.plugin = which(&self.plugins, path.as_deref(), &self.chosen);
+        self.category = category;
     }
 
     pub fn choose_category(&mut self, i: i32) {
@@ -171,6 +208,10 @@ fn which(plugins: &[search::Plugin], shown: Option<&std::path::Path>, chosen: &s
     shown.and_then(|s| plugins.iter().position(|p| p.path == s)).or_else(|| plugins.iter().position(named)).unwrap_or(0)
 }
 
+fn file_name(p: &search::Plugin) -> String {
+    p.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 fn title(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -234,7 +275,7 @@ mod tests {
     #[test]
     fn the_plugin_chosen_last_stays_chosen() {
         let list = |names: &[&str]| -> Vec<search::Plugin> {
-            names.iter().map(|n| search::Plugin { path: format!(r"C:\p\{n}").into(), name: n.to_string(), categories: Vec::new() }).collect()
+            names.iter().map(|n| search::Plugin { path: format!(r"C:\p\{n}").into(), name: n.to_string(), categories: Vec::new(), by_imdb: false }).collect()
         };
         let before = list(&["nekoBT.toml", "nyaasi.toml"]);
         // Films and shows added: comet.toml now comes first in the folder.
@@ -250,6 +291,39 @@ mod tests {
         // The chosen file was removed: the first.
         assert_eq!(super::which(&after, None, "gone.toml"), 0);
         assert_eq!(super::which(&[], None, "nyaasi.toml"), 0);
+    }
+
+    #[test]
+    fn films_and_shows_keep_their_own_plugin() {
+        let plugin = |n: &str, by_imdb: bool| search::Plugin { path: format!(r"C:\p\{n}").into(), name: n.into(), categories: Vec::new(), by_imdb };
+        let all = vec![plugin("comet.toml", true), plugin("nekoBT.toml", false), plugin("nyaasi.toml", false), plugin("torrentio.toml", true)];
+        let mut f = super::Finder { plugins: all, chosen: "nyaasi.toml".into(), ..Default::default() };
+        f.plugin = 2;
+        f.choose_category(0);
+        // Nothing kept for films yet: the first that finds by IMDb id.
+        f.use_for_films("");
+        assert_eq!(f.plugin().unwrap().name, "comet.toml");
+        // Picked in that Find: kept for films, the anime choice stays.
+        assert_eq!(f.pick_for_films(3).as_deref(), Some("torrentio.toml"));
+        assert_eq!(f.chosen, "nyaasi.toml");
+        // Closed: Nyaa again, with its category.
+        f.restore();
+        assert_eq!(f.plugin().unwrap().name, "nyaasi.toml");
+        assert_eq!(f.category(), "all");
+        // Next time: the one kept for films.
+        f.use_for_films("TORRENTIO.toml");
+        assert_eq!(f.plugin().unwrap().name, "torrentio.toml");
+        f.restore();
+        // One shown that finds by IMDb id already stays when none is kept.
+        f.plugin = 0;
+        f.use_for_films("");
+        assert_eq!(f.plugin().unwrap().name, "comet.toml");
+        f.restore();
+        assert_eq!(f.plugin().unwrap().name, "comet.toml");
+        // No plugin finds by IMDb id: the one shown stays.
+        let mut g = super::Finder { plugins: vec![plugin("nyaasi.toml", false)], ..Default::default() };
+        g.use_for_films("");
+        assert_eq!(g.plugin().unwrap().name, "nyaasi.toml");
     }
 
     /// Every plugin in a folder against its real site, the way Search runs

@@ -26,6 +26,7 @@ mod series;
 mod shell;
 mod status;
 mod subs;
+mod tmdb;
 mod torrents;
 mod update;
 mod video;

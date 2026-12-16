@@ -1,7 +1,7 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView, SeekPart } from "structs.slint";
+import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
 import { T, Icon, Btn } from "widgets.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
 import { DownloadsPage } from "downloads.slint";
@@ -86,6 +86,9 @@ export component MainWindow inherits Window {
     in-out property <bool> show-desc-open;
     in property <[Feature]> features;
     in property <MetaInfo> meta;
+    // Settings > Show info: the TMDB key (the box's text, and what VRV says).
+    in property <TmdbInfo> tmdb-info;
+    in-out property <string> tmdb-key;
     // ---- player ----
     in property <bool> player-visible;
     in property <bool> fullscreen;
@@ -339,6 +342,10 @@ export component MainWindow inherits Window {
     callback discover-filter(string, int);
     callback discover-year-edited(string);
     callback discover-more();
+    callback discover-kind(string);
+    callback discover-season(int);
+    callback tmdb-key-save(string);
+    callback tmdb-key-remove();
     callback discover-find(int);
     callback discover-library(string);
     callback find-search(string);
@@ -608,6 +615,13 @@ export component MainWindow inherits Window {
                         more => {
                             root.discover-more();
                         }
+                        kind(k) => {
+                            root.discover-kind(k);
+                        }
+                        key-settings => {
+                            root.settings-jump = "info";
+                            root.navigate("settings");
+                        }
                     }
                     if page == "discover-show": DiscoverShowPage {
                         show: dshow;
@@ -623,6 +637,9 @@ export component MainWindow inherits Window {
                         }
                         back => {
                             root.navigate("discover");
+                        }
+                        season(i) => {
+                            root.discover-season(i);
                         }
                     }
                     if page == "downloads": DownloadsPage {
@@ -735,6 +752,14 @@ export component MainWindow inherits Window {
                         jump <=> root.settings-jump;
                         features: features;
                         meta: meta;
+                        tmdb: tmdb-info;
+                        tmdb-key <=> root.tmdb-key;
+                        tmdb-key-save(k) => {
+                            root.tmdb-key-save(k);
+                        }
+                        tmdb-key-remove => {
+                            root.tmdb-key-remove();
+                        }
                         folders: folders;
                         nv: nv;
                         bg: bg;

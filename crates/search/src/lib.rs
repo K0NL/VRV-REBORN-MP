@@ -52,6 +52,10 @@ pub struct Plugin {
     /// The keys of M.supported_categories ("anime", "all", ...), sorted;
     /// empty when the plugin doesn't say.
     pub categories: Vec<String>,
+    /// A site description that finds a film or an episode by its IMDb id
+    /// (`url` with {imdb}, or an `episode_url`): searched best with
+    /// "tt0903747 S01E01" rather than a name.
+    pub by_imdb: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -171,7 +175,7 @@ fn describe(path: &Path) -> Result<Plugin> {
         }
     }
     categories.sort();
-    Ok(Plugin { path: path.to_path_buf(), name, categories })
+    Ok(Plugin { path: path.to_path_buf(), name, categories, by_imdb: false })
 }
 
 /// Searches with a plugin. `query` is plain text (VRV encodes it).
@@ -349,7 +353,7 @@ mod tests {
         let p = write(&dir, "demo.lua", DEMO);
         let (list, errors) = plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(list, vec![Plugin { path: p, name: "Demo".into(), categories: vec!["all".into(), "anime".into()] }]);
+        assert_eq!(list, vec![Plugin { path: p, name: "Demo".into(), categories: vec!["all".into(), "anime".into()], by_imdb: false }]);
         let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let seen = asked.clone();
         let fetch: Fetch = Arc::new(move |url: &str| {
@@ -518,7 +522,7 @@ mod tests {
         let p = write(&dir, "demo.toml", JSON_SITE);
         let (list, errors) = plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(list, vec![Plugin { path: p, name: "Demo API".into(), categories: vec![] }]);
+        assert_eq!(list, vec![Plugin { path: p, name: "Demo API".into(), categories: vec![], by_imdb: false }]);
         // Numbers as text, a date in milliseconds, a null link with an info
         // hash, an empty title with another to use, a long description with
         // escapes in it, and a result with nothing to get it by.
@@ -603,7 +607,7 @@ mod tests {
         let p = write(&dir, "pages.toml", PAGE_SITE);
         let (list, errors) = plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(list, vec![Plugin { path: p, name: "pages".into(), categories: vec!["all".into(), "anime".into()] }]);
+        assert_eq!(list, vec![Plugin { path: p, name: "pages".into(), categories: vec!["all".into(), "anime".into()], by_imdb: false }]);
         let magnet = r#"<a href="/download/1001.torrent"><i class="fa"></i></a> <a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=Show&amp;tr=http%3A%2F%2Ftracker.example%3A7777%2Fannounce"><i class="fa"></i></a>"#;
         let torrent = r#"<a href="/download/1002.torrent"><i class="fa"></i></a>"#;
         let table = |rows: String| format!(r#"<html><body><table class="table torrent-list"><thead><tr><th>Category</th><th>Name</th></tr></thead><tbody>{rows}</tbody></table></body></html>"#);
@@ -684,6 +688,7 @@ mod tests {
         write(&dir, "ids.toml", ID_SITE);
         let (list, errors) = plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
+        assert!(list[0].by_imdb, "a site with {{imdb}} in its address finds by IMDb id");
         let streams = r#"{"streams":[
 {"name":"Demo\n4k","title":"Show S01 2160p WEB-DL\nShow  S01E05  Name.mkv\n👤 85 💾 9.53 GB ⚙ Site","infoHash":"a584351126afcf50d32be068f3c9a62550d41ecc","fileIdx":4,
  "behaviorHints":{"bingeGroup":"x","filename":"Show  S01E05  Name.mkv"},

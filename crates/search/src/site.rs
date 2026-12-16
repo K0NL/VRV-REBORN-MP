@@ -328,8 +328,9 @@ pub(crate) fn describe(path: &Path) -> Result<Plugin> {
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let site = load(path).with_context(|| format!("{file} isn’t a site description VRV can use"))?;
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let by_imdb = site.url.contains("{imdb}") || site.episode_url.is_some();
     let name = site.name.filter(|n| !n.trim().is_empty()).unwrap_or(stem);
-    Ok(Plugin { path: path.to_path_buf(), name, categories: site.categories.keys().cloned().collect() })
+    Ok(Plugin { path: path.to_path_buf(), name, categories: site.categories.keys().cloned().collect(), by_imdb })
 }
 
 /// Searches the site a description is of.

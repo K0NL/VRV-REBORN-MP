@@ -129,14 +129,19 @@ A torrent client built in, in Rust ([rqbit](https://github.com/ikatson/rqbit)):
 
 Only download what you have the right to. VRV doesn't come with, recommend or search any site by itself.
 
-### Discover new shows
-- **Discover tab:** what's trending, popular this season, coming next season, all-time popular and top rated on [AniList](https://anilist.co), and a search.
+### Discover anime, films and TV
+- **Anime tab:** what's trending, popular this season, coming next season, all-time popular and top rated on [AniList](https://anilist.co), and a search.
 - **Filters**, with or without a search: genres (a show has every genre you tick), year, season, format (TV, movie, OVA…), status (airing, finished…) and the order (best match, most popular, trending, highest rated, newest, title). Results come 30 at a time, with **Load more** for the next.
 - **A show's page** has its banner, description and genres, and every episode with its title and thumbnail where AniList has them. Shows you already have are marked "In your library".
 - **Find an episode:** **Find** on an episode (or **Find torrents** for the whole show) searches it with your search plugins, over the torrents' network. Results are ranked: the right episode and season first (releases of another episode or season are faded), then 1080p, then seeders, with the **Best match** marked. The show's other names (English, romaji, a sequel's "S2") are one click away.
 - **Play** downloads the episode with the built-in torrent client and plays it while it downloads; from a batch torrent VRV takes only that episode's file. **Download** adds it to Downloads with that episode ticked. **Stream** plays it without keeping it (see **Stream, keep nothing** above).
+- **Films and TV tabs,** from [TMDB](https://www.themoviedb.org): films trending this week, in theaters, coming soon, popular and top rated; shows trending this week, airing today, on this week, popular and top rated. A search, and filters for genres, year and the order (most popular, top rated, newest, A to Z by title). Results come 20 at a time, with **Load more**.
+- **A film's or show's page** has its backdrop, poster, genres and description, and a line with its year, length, score and studio or network. A show's page has a season picker, lists the episodes out so far with their pictures and dates, and says when the next one airs ("Season 4, episode 10 airs in 3 days").
+- **Find by IMDb id:** **Find** on a film, an episode or a whole season starts with a plugin that finds by IMDb id (such as the unofficial Torrentio, Comet and StremThru Torz descriptions) and searches `tt0903747 S01E05`; the title is one click away. VRV remembers the plugin you pick for films and TV apart from the one for anime. From a pack of several seasons, VRV ticks only the season you picked, or that season's episode.
+- **A TMDB key:** TMDB's lists need one. The installer comes with a key, and **Settings → Show info** takes your own (free at themoviedb.org → Settings → API), which then goes first. VRV asks TMDB about a key before keeping it.
+- Your library still gets its show info from AniList: films and live-action shows in your folders aren't matched on TMDB yet.
 
-AniList gets the list queries and what you search for, nothing about your files or what you watch. VRV comes with no search plugins.
+AniList gets the list queries and what you search for, nothing about your files or what you watch, and TMDB gets the same for films and TV. Pictures from TMDB are kept only while VRV runs. VRV comes with no search plugins.
 
 ### NVIDIA setup inside the app
 NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in-the-download)). **Settings → NVIDIA features → Set up NVIDIA features** fetches them:
@@ -265,6 +270,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | **Veyra 2.2.3 additions** | ✅ On a 1080p episode | With **1:1 Deblur** (Medium), **VFG 2X** with **720p motion detail**, **screen-edge repair** and **anti-flicker** all on, the engine log showed each one running: Deblur on NVIDIA's VSR 1.8.3 at 1920×1080 in and out, VFG working out motion at 720p, the edge repair on every generated frame (about 0.05 ms each). 48 fps out, no warnings |
 | **GPU priority, keep-awake** | ✅ High (the default) | High was in effect while a video played (engine log `requested=4 … actual=4`). With Realtime chosen while OBS ran, VRV asked for High and Settings said why. VRV's own log showed the screen and PC kept awake while the video played and let go on pause |
 | **Discover** | ✅ Works | Live from AniList: the five rows in one request (20 shows each), search, and a show's page with its 28 episode titles and thumbnails |
+| **Films and TV (TMDB)** | ✅ Live, on a test copy | With a TMDB key built in: both tabs' five lists (20 titles each) and genre names, a name search (`dune`), a filtered one (Animation · 2024), and the pages of Breaking Bad (a season switch: 7, then 16 episodes), Tulsa King (on air: "Season 4, episode 10 airs in 3 days", 9 of its 10 episodes out) and Star Wars. Find over the ProtonVPN adapter with Comet: `tt0076759` (60 results) and `tt11691774 S06E02` (55, the 2 for other episodes faded). A film out tomorrow by the PC's date (not UTC's) showed as Upcoming. The key box: a non-key, and a key TMDB refused (not kept). Tests: a season's usual episode length, one season's files from a pack, the built-in key's masking |
 | **Find: search, rank, play** | ✅ On the test PC | A real search with a user's plugin over the ProtonVPN adapter: 48 results for one episode. A sequel's releases with more seeders came first, so the ranking now reads seasons (a test is built from that search). Play on a three-episode batch from a local seeder downloaded only episode 2 and streamed it |
 | **Rename to AniList names** | ✅ On a copy of a library's names | A copy of the test PC's library as empty files with the real folder and file names (21 shows, 1,084 files). The 15 shows without a warning: 561 renames, each checked on disk, and a second look offered nothing more for them. The 6 with a wrong or missing match came unticked and were left alone. Watch progress, show settings and matches followed the files. **Undo** put all 561 names back: the folder tree was identical to before. Also checked: **Rename…** on one show; an episode a torrent (from a seeder on this PC) had saved into a show's folder kept its name, as did the folders it is in; and the state VRV is left in when it's closed during a rename, set up by hand (at the next start its records moved to the new names) |
 | **Videos from File Explorer, drag and drop** | ✅ On a test copy | Started with a video named on the command line, from the video's folder as Explorer does: it played 1.2–2.3 s after starting. A second start with another video handed it over in 0.14 s and ended without a window; the open VRV played it and came to the front. A start while the open VRV was closing waited for it to end, then played. A VRV with another data folder ran alongside. Drops onto the picture, sent the way Windows sends them: a subtitle file loaded and was picked, a video with a subtitle played with it, a text file got a message. Tests cover the handoff, the closing case and the installer's list of video types |
@@ -281,6 +287,7 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 - Installing "for all users" (into Program Files). The in-app NVIDIA setup needs to write next to the app, so it asks you to reinstall per user.
 - Torrents (downloads and Stream) with real peers through Proton VPN (a plugin search through it works), and Proton's real port forwarding.
 - **Rename to AniList names** on real video files: it has run on a copy of a library's folder and file names (empty files), not on a library itself.
+- **Films and TV:** downloading an episode or a season from a torrent of several seasons. Which files are ticked is covered by tests, not run on a real torrent.
 - **From Veyra 2.2.3:** the RTX Video SR strength and NIS sharpening sliders and the High model's motion detail on a video (their settings are checked by tests against the engine), and the **Automatic** and **Realtime** GPU priority choices while a video plays (OBS was running, so VRV kept them at High, as it should).
 
 Found a problem? Please open an issue with your GPU, what you did, and `%APPDATA%\VRV-REBORN\logs\engine.log`.
@@ -345,6 +352,8 @@ cargo build -p vrv --release
 cargo test -p vrv -p nvsetup --release
 
 # 8. The public installer (no NVIDIA files) -> C:\anime-build\dist\public\VRV-REBORN-MP-Setup.exe
+#    A TMDB key in C:\anime-build\tmdb-key.txt (your own, free at themoviedb.org) is built in;
+#    without one, Discover's Films and TV ask for a key in Settings
 cargo xtask package --public --installer
 ```
 
@@ -357,7 +366,8 @@ cargo xtask package --public --installer
 ```
 crates/
   vrv/        The app: Rust + Slint (ui/*.slint). Library, metadata, Discover and Find
-              (src/discover.rs), library folder watching (src/watch.rs), seasons on
+              (src/discover.rs), films and TV from TMDB (src/tmdb.rs),
+              library folder watching (src/watch.rs), seasons on
               one card (src/series.rs), renaming to AniList's names (src/rename.rs),
               updates (src/update.rs), player, drawer,
               seek previews (src/preview.rs), NVIDIA setup page (src/nvidia.rs)
@@ -390,6 +400,7 @@ unofficial-search-plugins-for-rqbit/
 - **[rqbit](https://github.com/ikatson/rqbit)** by Igor Katson is the torrent engine (Apache-2.0), with VRV's patch in [`third_party/`](third_party/).
 - **Search plugins:** scripts run on [Lua](https://www.lua.org) 5.4 through [mlua](https://github.com/mlua-rs/mlua) (both MIT). Site descriptions are read with [toml](https://github.com/toml-rs/toml) and [serde_json](https://github.com/serde-rs/json) (MIT or Apache-2.0), web pages with [scraper](https://github.com/rust-scraper/scraper) (ISC) and patterns with [regex](https://github.com/rust-lang/regex) (MIT or Apache-2.0).
 - **Show information:** [AniList](https://anilist.co), [MyAnimeList](https://myanimelist.net) through [Jikan](https://jikan.moe), and [Kitsu](https://kitsu.io).
+- **Film and TV information:** [TMDB](https://www.themoviedb.org). VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB. The TMDB logo in **Settings → About** is TMDB's ([`crates/vrv/ui/credits/`](crates/vrv/ui/credits/)).
 - **Interface:** [Slint](https://slint.dev).
 - **Libraries:** FFmpeg, libass and the others listed in [CREDITS.md](CREDITS.md), with their licences.
 - **NVIDIA:** VRV uses NVIDIA DLSS, the NVIDIA RTX Video SDK and the NVIDIA Video Effects SDK, which you download from NVIDIA under NVIDIA's licences. NVIDIA, GeForce RTX and DLSS are trademarks of NVIDIA Corporation. VRV is not sponsored or endorsed by NVIDIA.

@@ -20,6 +20,24 @@ use std::process::Command;
 use crate::util::{app_dir, copy, copy_tree, mkdir, run as run_cmd, today};
 use crate::{Args, Result, msvc};
 
+/// The key in tmdb-key.txt: its first line with text, without the spaces and
+/// quotes around it (or a byte-order mark).
+fn tmdb_key(text: &str) -> Option<&str> {
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .map(|l| l.trim().trim_matches(|c| c == '"' || c == '\'').trim())
+        .find(|l| !l.is_empty())
+}
+
+/// The key as the exe gets it: "x1:" and hex, its bytes mixed with a mask
+/// (vrv's tmdb::unmask undoes it), so the exe doesn't hold it as plain text.
+/// Not a secret: anyone who looks can still find it.
+fn mask(key: &str) -> String {
+    const MASK: &[u8] = b"VRV REBORN MP / TMDB";
+    let hex: String = key.bytes().zip(MASK.iter().cycle()).map(|(b, m)| format!("{:02x}", b ^ m)).collect();
+    format!("x1:{hex}")
+}
+
 /// A running VRV locks its exe; a locked file can still be renamed aside.
 fn move_aside_if_locked(exe: &Path) {
     if exe.is_file() && std::fs::OpenOptions::new().write(true).open(exe).is_err() {
@@ -49,6 +67,19 @@ pub fn run(args: &Args) -> Result {
         Some(v) => build.env("VRV_VERSION", v),
         None => build.env_remove("VRV_VERSION"),
     };
+    // TMDB's key for Discover's Films and TV (VRV_TMDB_KEY): <root>\tmdb-key.txt,
+    // outside the repository, so it's never committed. Never printed.
+    let key_file = root.join("tmdb-key.txt");
+    match std::fs::read_to_string(&key_file).ok().as_deref().and_then(tmdb_key) {
+        Some(k) => {
+            build.env("VRV_TMDB_KEY", mask(k));
+            eprintln!("TMDB key: from {}", key_file.display());
+        }
+        None => {
+            build.env_remove("VRV_TMDB_KEY");
+            eprintln!("TMDB key: none ({} not found or empty); Films and TV will need a key of the user's own", key_file.display());
+        }
+    }
     run_cmd(&mut build, "cargo build")?;
 
     if stage.exists() {
@@ -222,4 +253,15 @@ fn count(dir: &Path) -> (u64, u64) {
         }
     }
     acc
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_tmdb_key_is_read_and_masked() {
+        assert_eq!(super::tmdb_key("\u{feff}\n  \"abc\" \r\nother\n"), Some("abc"));
+        assert_eq!(super::tmdb_key(" \n\n"), None);
+        // The same as vrv's test (tmdb.rs: keys).
+        assert_eq!(super::mask("abc"), "x1:373035");
+    }
 }

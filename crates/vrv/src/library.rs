@@ -54,6 +54,9 @@ pub struct Store {
     /// Settings > Updates.
     #[serde(default)]
     pub updates: UpdatePrefs,
+    /// Discover's films and TV (TMDB).
+    #[serde(default)]
+    pub discover: DiscoverPrefs,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -207,6 +210,10 @@ pub struct TorrentPrefs {
     /// start with it, not with whichever file comes first in the folder.
     #[serde(default)]
     pub search_plugin: String,
+    /// The plugin chosen last in Find for a film or a show (from TMDB), by
+    /// its file name: those find best by IMDb id, anime by name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub film_plugin: String,
 }
 
 fn stream_cache_mb() -> u32 {
@@ -226,8 +233,17 @@ impl Default for TorrentPrefs {
             saved_in: Vec::new(),
             stream_cache_mb: stream_cache_mb(),
             search_plugin: String::new(),
+            film_plugin: String::new(),
         }
     }
+}
+
+/// Discover: your own TMDB key (Settings > Show info), used before the one
+/// VRV's installer carries.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscoverPrefs {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tmdb_key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

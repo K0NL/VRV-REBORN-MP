@@ -3,7 +3,7 @@
 // (src/discover.rs, src/app.rs) fills everything in and does every action.
 import { Theme, Icons } from "theme.slint";
 import { Opt, ShowCard, DiscoverRow, DiscoverGenre, DiscoverView, DiscoverDetail, DiscoverEp, FindHit, FindView } from "structs.slint";
-import { T, Icon, Btn, IconBtn, Select, ScrollThumb, SideRow, SearchBox } from "widgets.slint";
+import { T, Icon, Btn, IconBtn, Select, Seg, ScrollThumb, SideRow, SearchBox } from "widgets.slint";
 import { Art, H1, H2, Lede, PosterCard, PosterGrid, EmptyBox, CardSize } from "cards.slint";
 
 // The genre filter: a button like Select's that opens a grid of genres to
@@ -198,6 +198,10 @@ export component DiscoverPage inherits Rectangle {
     callback filter(string, int);
     callback year-edited(string);
     callback more();
+    // Anime, Films or TV ("anime", "movie", "tv").
+    callback kind(string);
+    // Films and TV need a key: Settings > Show info.
+    callback key-settings();
     // The filter bar fits a 960 px window when its boxes are narrower.
     property <bool> narrow: root.width < 1120px;
     property <length> select-w: narrow ? 118px : 136px;
@@ -210,19 +214,45 @@ export component DiscoverPage inherits Rectangle {
             padding-right: 34px;
             padding-top: 28px;
             padding-bottom: 60px;
-            H1 {
-                text: "Discover";
+            HorizontalLayout {
+                spacing: 24px;
+                alignment: start;
+                H1 {
+                    text: "Discover";
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Seg {
+                        width: 270px;
+                        options: [{ value: "anime", label: "Anime" }, { value: "movie", label: "Films" }, { value: "tv", label: "TV" }];
+                        value: view.kind;
+                        selected(v) => {
+                            root.kind(v);
+                        }
+                    }
+                }
             }
             Lede {
-                text: "New and popular anime from AniList. Open a show to find its episodes with your search plugins.";
+                text: view.lede;
             }
-            HorizontalLayout {
+            if view.needs-key: VerticalLayout {
+                padding-top: 28px;
+                EmptyBox {
+                    title: "Films and TV need a TMDB key";
+                    body: view.key-note;
+                    action: "Open Settings";
+                    act => {
+                        root.key-settings();
+                    }
+                }
+            }
+            if !view.needs-key: HorizontalLayout {
                 padding-top: 18px;
                 spacing: 8px;
                 alignment: start;
                 SearchBox {
                     width: Math.min(560px, root.width - 300px);
-                    placeholder: "Search AniList for a show…";
+                    placeholder: view.placeholder;
                     text <=> root.query;
                     accepted(t) => {
                         root.search(t);
@@ -243,7 +273,7 @@ export component DiscoverPage inherits Rectangle {
                     }
                 }
             }
-            HorizontalLayout {
+            if !view.needs-key: HorizontalLayout {
                 padding-top: 10px;
                 spacing: 8px;
                 alignment: start;
@@ -266,7 +296,9 @@ export component DiscoverPage inherits Rectangle {
                         root.year-edited(t);
                     }
                 }
-                Select {
+                // AniList's own filters (TMDB's lists have only genre, year
+                // and sort here).
+                if view.anime: Select {
                     width: select-w;
                     options: view.seasons;
                     index: view.season-index;
@@ -274,7 +306,7 @@ export component DiscoverPage inherits Rectangle {
                         root.filter("season", i);
                     }
                 }
-                Select {
+                if view.anime: Select {
                     width: select-w;
                     options: view.formats;
                     index: view.format-index;
@@ -282,7 +314,7 @@ export component DiscoverPage inherits Rectangle {
                         root.filter("format", i);
                     }
                 }
-                Select {
+                if view.anime: Select {
                     width: select-w + 4px;
                     options: view.statuses;
                     index: view.status-index;
@@ -307,7 +339,7 @@ export component DiscoverPage inherits Rectangle {
                     }
                 }
             }
-            if view.status != "": HorizontalLayout {
+            if view.status != "" && !view.needs-key: HorizontalLayout {
                 padding-top: 16px;
                 spacing: 12px;
                 alignment: start;
@@ -471,13 +503,16 @@ export component DiscoverShowPage inherits Rectangle {
     callback find(int);
     callback open-library(string);
     callback back();
+    // A TMDB show's season picked (its place in show.seasons).
+    callback season(int);
     fl := Flickable {
         content-width: self.width;
         content-height: content.height;
         content := Rectangle {
             width: fl.width;
             height: lay.preferred-height;
-            // AniList banner, fading into the page (as on a library show).
+            // The banner (AniList's, or TMDB's backdrop), fading into the
+            // page (as on a library show).
             if show.has-banner: Rectangle {
                 x: 0;
                 y: 0;
@@ -515,7 +550,7 @@ export component DiscoverShowPage inherits Rectangle {
                 if !show.found: VerticalLayout {
                     padding-top: 40px;
                     EmptyBox {
-                        title: show.loading ? "Loading from AniList…" : "Show not found";
+                        title: show.loading ? "Loading from " + show.source + "…" : "Not found on " + show.source;
                         body: show.error;
                         action: "Back to Discover";
                         act => {
@@ -626,7 +661,7 @@ export component DiscoverShowPage inherits Rectangle {
                             spacing: 10px;
                             alignment: start;
                             if show.can-find: Btn {
-                                text: "Find torrents";
+                                text: show.find-label;
                                 kind: "primary";
                                 icon: Icons.search;
                                 clicked => {
@@ -653,9 +688,31 @@ export component DiscoverShowPage inherits Rectangle {
                 if show.found: VerticalLayout {
                     padding-top: 8px;
                     spacing: 6px;
-                    if episodes.length > 0: H2 {
+                    if episodes.length > 0 && show.seasons.length == 0: H2 {
                         text: "Episodes";
                         count: episodes.length;
+                    }
+                    // A TMDB show: its seasons to pick from, beside the heading.
+                    if show.seasons.length > 0: HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        H2 {
+                            text: "Episodes";
+                            count: episodes.length;
+                        }
+                        VerticalLayout {
+                            padding-top: 26px;
+                            padding-bottom: 10px;
+                            alignment: center;
+                            Select {
+                                width: 200px;
+                                options: show.seasons;
+                                index: show.season-index;
+                                selected(i) => {
+                                    root.season(i);
+                                }
+                            }
+                        }
                     }
                     if show.ep-note != "": T {
                         text: show.ep-note;

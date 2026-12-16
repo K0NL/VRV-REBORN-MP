@@ -822,15 +822,32 @@ fn res_order(r: Option<u32>) -> u8 {
 /// seeders, then resolution, then the most seeders. The first one, when it
 /// fits and has seeders, is the best match.
 pub fn rank(hits: Vec<search::Hit>, episode: Option<u32>, season: Option<u32>) -> Vec<Ranked> {
-    let mut v: Vec<Ranked> = hits
-        .into_iter()
-        .map(|hit| {
-            let eps = torrent_eps(&hit.name);
-            let res = resolution(&hit.name);
-            let s = season_in(&hit.name);
-            Ranked { fit: season_fit(fit(eps, episode), s, season), eps, res, season: s, hit, best: false }
-        })
-        .collect();
+    order(
+        hits.into_iter()
+            .map(|hit| {
+                let eps = torrent_eps(&hit.name);
+                let res = resolution(&hit.name);
+                let s = season_in(&hit.name);
+                Ranked { fit: season_fit(fit(eps, episode), s, season), eps, res, season: s, hit, best: false }
+            })
+            .collect(),
+    )
+}
+
+/// Results for a film: each one is the film (numbers in a film's name, "Dune
+/// 2", aren't episodes).
+pub fn rank_film(hits: Vec<search::Hit>) -> Vec<Ranked> {
+    order(
+        hits.into_iter()
+            .map(|hit| {
+                let res = resolution(&hit.name);
+                Ranked { fit: Fit::Exact, eps: Eps::Unknown, res, season: None, hit, best: false }
+            })
+            .collect(),
+    )
+}
+
+fn order(mut v: Vec<Ranked>) -> Vec<Ranked> {
     v.sort_by(|a, b| {
         a.fit.cmp(&b.fit).then((a.hit.seeds == 0).cmp(&(b.hit.seeds == 0))).then(res_order(a.res).cmp(&res_order(b.res))).then(b.hit.seeds.cmp(&a.hit.seeds))
     });
@@ -845,15 +862,19 @@ pub fn rank(hits: Vec<search::Hit>, episode: Option<u32>, season: Option<u32>) -
 /// subtitles follow when the download starts. True when that is exactly one
 /// file, so it can start without asking; otherwise the likely files stay
 /// ticked for you to choose.
-pub fn choose_episode(files: &[torrent::FileEntry], on: &mut [bool], episode: Option<u32>) -> bool {
+pub fn choose_episode(files: &[torrent::FileEntry], on: &mut [bool], episode: Option<u32>, season: Option<u32>) -> bool {
     let videos: Vec<usize> = files.iter().enumerate().filter(|(_, f)| crate::torrents::is_video(&f.path)).map(|(i, _)| i).collect();
     if videos.len() <= 1 {
         return videos.len() == 1;
     }
+    let name = |i: usize| Path::new(&files[i].path).file_name().and_then(|s| s.to_str()).unwrap_or("");
     let number = |i: usize| Path::new(&files[i].path).file_stem().and_then(|s| s.to_str()).and_then(crate::library::episode_number);
-    let target = episode.or_else(|| videos.iter().filter_map(|&i| number(i)).min());
+    // A show's season (from TMDB): a file whose name says another season
+    // isn't it (a pack of every season has an episode 5 in each).
+    let in_season = |i: usize| season.is_none_or(|s| season_in(name(i)).is_none_or(|x| x == s));
+    let target = episode.or_else(|| videos.iter().filter(|&&i| in_season(i)).filter_map(|&i| number(i)).min());
     let chosen: Vec<usize> = match target {
-        Some(t) => videos.iter().copied().filter(|&i| number(i) == Some(t)).collect(),
+        Some(t) => videos.iter().copied().filter(|&i| number(i) == Some(t) && in_season(i)).collect(),
         None => vec![videos[0]],
     };
     for o in on.iter_mut() {
@@ -865,6 +886,23 @@ pub fn choose_episode(files: &[torrent::FileEntry], on: &mut [bool], episode: Op
     chosen.len() == 1
 }
 
+/// A whole season picked (from TMDB) in a pack of several: only that
+/// season's videos stay ticked; a file that names no season stays as it was.
+/// False, changing nothing, when no file names that season.
+pub fn choose_season(files: &[torrent::FileEntry], on: &mut [bool], season: u32) -> bool {
+    let name = |f: &torrent::FileEntry| Path::new(&f.path).file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    let videos: Vec<usize> = files.iter().enumerate().filter(|(_, f)| crate::torrents::is_video(&f.path)).map(|(i, _)| i).collect();
+    if !videos.iter().any(|&i| season_in(&name(&files[i])) == Some(season)) {
+        return false;
+    }
+    for &i in &videos {
+        if season_in(&name(&files[i])).is_some_and(|s| s != season) {
+            on[i] = false;
+        }
+    }
+    true
+}
+
 /// What to do once a torrent picked in Find has its details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Intent {
@@ -874,6 +912,9 @@ pub struct Intent {
     pub stream: bool,
     /// The show's AniList id (its episode goes in its folder if you have it).
     pub anilist: Option<i64>,
+    /// A show's season, from TMDB: in a pack of several seasons, the
+    /// episode's file is the one of this season.
+    pub season: Option<u32>,
 }
 
 /// The Discover tab's state.
@@ -1032,17 +1073,24 @@ impl Discover {
     }
 }
 
-/// The torrent search window for one show (and episode).
+/// The torrent search window for one show (and episode), or one film.
 pub struct Find {
     /// The show's title, for the window's heading.
     pub show: String,
-    /// Its AniList id.
-    pub anilist: i64,
-    /// Names to search with (the first is used first).
+    /// An anime's AniList id.
+    pub anilist: Option<i64>,
+    /// The chips above the results: a name each…
     pub titles: Vec<String>,
+    /// …and the search it runs (the first is run first).
+    pub queries: Vec<String>,
     pub episode: Option<u32>,
     /// The show's season (None: first or only).
     pub season: Option<u32>,
+    /// From TMDB (a film or a show): `queries` is [by IMDb id, by name], or
+    /// [by name] when TMDB has no IMDb id for it.
+    pub tmdb: bool,
+    /// A film: every result is the whole of it.
+    pub film: bool,
     pub query: String,
     pub busy: bool,
     pub status: Option<(String, bool)>,
@@ -1054,13 +1102,17 @@ pub struct Find {
 impl Find {
     pub fn new(show: &Show, episode: Option<u32>) -> Find {
         let titles = show.search_titles();
-        let query = torrent_query(titles.first().map(String::as_str).unwrap_or(show.title()), episode);
+        let queries: Vec<String> = titles.iter().map(|t| torrent_query(t, episode)).collect();
+        let query = queries.first().cloned().unwrap_or_else(|| torrent_query(show.title(), episode));
         Find {
             show: show.title().to_string(),
-            anilist: show.id,
+            anilist: Some(show.id),
             titles,
+            queries,
             episode,
             season: show.season(),
+            tmdb: false,
+            film: false,
             query,
             busy: false,
             status: None,
@@ -1069,10 +1121,51 @@ impl Find {
         }
     }
 
+    /// Find for a film, a show's season or one of its episodes, from TMDB.
+    /// `by_imdb`: the plugin it starts with finds by IMDb id.
+    pub fn for_title(t: &crate::tmdb::Title, season: Option<u32>, episode: Option<u32>, by_imdb: bool) -> Find {
+        let (by_id, by_name) = t.searches(season, episode);
+        let (titles, queries) = match by_id {
+            Some(id) => (vec!["By IMDb id".to_string(), t.name.clone()], vec![id, by_name]),
+            None => (vec![t.name.clone()], vec![by_name]),
+        };
+        let film = t.id.kind == crate::tmdb::Kind::Movie;
+        let mut f = Find {
+            show: t.name.clone(),
+            anilist: None,
+            titles,
+            queries,
+            episode: episode.filter(|_| !film),
+            season: season.filter(|_| !film),
+            tmdb: true,
+            film,
+            query: String::new(),
+            busy: false,
+            status: None,
+            hits: Vec::new(),
+            generation: 0,
+        };
+        f.query = f.query_for(by_imdb).unwrap_or_default();
+        f
+    }
+
+    /// A film's or a show's search for a plugin that finds by IMDb id or by
+    /// name; None for an anime's (its names suit both).
+    pub fn query_for(&self, by_imdb: bool) -> Option<String> {
+        if !self.tmdb {
+            return None;
+        }
+        let i = if by_imdb { 0 } else { self.queries.len().saturating_sub(1) };
+        self.queries.get(i).cloned()
+    }
+
     pub fn subtitle(&self) -> String {
-        match self.episode {
-            Some(e) => format!("Episode {e}"),
-            None => "Whole show".into(),
+        match (self.film, self.tmdb, self.season, self.episode) {
+            (true, ..) => "Film".into(),
+            (_, true, Some(s), Some(e)) => format!("Season {s}, episode {e}"),
+            (_, true, Some(s), None) => format!("Season {s}"),
+            (_, _, _, Some(e)) => format!("Episode {e}"),
+            _ => "Whole show".into(),
         }
     }
 
@@ -1084,7 +1177,7 @@ impl Find {
         self.busy = false;
         match r {
             Ok(hits) => {
-                self.hits = rank(hits, self.episode, self.season);
+                self.hits = if self.film { rank_film(hits) } else { rank(hits, self.episode, self.season) };
                 self.hits.truncate(60);
                 let fitting = self.hits.iter().filter(|h| h.fit != Fit::Other).count();
                 self.status = Some((
@@ -1406,17 +1499,84 @@ mod tests {
             f(3, "Show S1/[G] Show - 02 (1080p).ass"),
         ];
         let mut on = vec![true; 4];
-        assert!(choose_episode(&files, &mut on, Some(2)));
+        assert!(choose_episode(&files, &mut on, Some(2), None));
         assert_eq!(on, [false, true, false, false]);
         // The whole show, to play: its first episode.
-        assert!(choose_episode(&files, &mut on, None));
+        assert!(choose_episode(&files, &mut on, None, None));
         assert_eq!(on, [true, false, false, false]);
         // Not in it: nothing ticked, you choose.
-        assert!(!choose_episode(&files, &mut on, Some(9)));
+        assert!(!choose_episode(&files, &mut on, Some(9), None));
         assert_eq!(on, [false; 4]);
         // One video: nothing to choose.
         let mut on = vec![true];
-        assert!(choose_episode(&files[..1], &mut on, Some(7)));
+        assert!(choose_episode(&files[..1], &mut on, Some(7), None));
+        // A pack of every season (a show from TMDB): the season's episode.
+        // A file that names no season may be it.
+        let pack = vec![
+            f(0, "Show S01-S02/Season 1/Show.S01E05.1080p.mkv"),
+            f(1, "Show S01-S02/Season 2/Show.S02E05.1080p.mkv"),
+            f(2, "Show S01-S02/Season 2/Show.S02E06.1080p.mkv"),
+        ];
+        let mut on = vec![true; 3];
+        assert!(choose_episode(&pack, &mut on, Some(5), Some(2)));
+        assert_eq!(on, [false, true, false]);
+        assert!(choose_episode(&pack, &mut on, None, Some(2)), "the season's first episode, to play");
+        assert_eq!(on, [false, true, false]);
+        assert!(!choose_episode(&pack, &mut on, Some(5), None), "no season: both episode 5s stay for you to choose");
+        let plain = vec![f(0, "Show/Show - 05.mkv"), f(1, "Show/Show - 06.mkv")];
+        let mut on = vec![true; 2];
+        assert!(choose_episode(&plain, &mut on, Some(5), Some(2)));
+        // A whole season to download from that pack: its files, and a file
+        // naming no season (an extra, say) as it was.
+        let mut pack = pack;
+        pack.push(f(3, "Show S01-S02/Extras/Behind the scenes.mkv"));
+        let mut on = vec![true, true, true, false];
+        assert!(choose_season(&pack, &mut on, 2));
+        assert_eq!(on, [false, true, true, false]);
+        let mut on = vec![true; 4];
+        assert!(!choose_season(&pack, &mut on, 3), "no file of season 3: all as they were");
+        assert_eq!(on, [true; 4]);
+        assert!(!choose_season(&plain, &mut [true, true], 1));
+    }
+
+    #[test]
+    fn find_for_films_and_shows() {
+        let show = crate::tmdb::Title {
+            id: crate::tmdb::Id { kind: crate::tmdb::Kind::Tv, id: 1396 },
+            name: "Demo Show".into(),
+            date: "2008-01-20".into(),
+            imdb: "tt0903747".into(),
+            full: true,
+            ..Default::default()
+        };
+        let f = Find::for_title(&show, Some(1), Some(5), true);
+        assert_eq!((f.query.as_str(), f.subtitle(), f.titles.len()), ("tt0903747 S01E05", "Season 1, episode 5".to_string(), 2));
+        assert_eq!(f.query_for(false).as_deref(), Some("Demo Show S01E05"));
+        let f = Find::for_title(&show, Some(2), None, false);
+        assert_eq!((f.query.as_str(), f.subtitle()), ("Demo Show S02", "Season 2".to_string()));
+        // TMDB has no IMDb id for it: by name for every plugin.
+        let mut no_id = show.clone();
+        no_id.imdb.clear();
+        let f = Find::for_title(&no_id, Some(1), Some(1), true);
+        assert_eq!((f.query.as_str(), f.titles.len()), ("Demo Show S01E01", 1));
+        let film = crate::tmdb::Title {
+            id: crate::tmdb::Id { kind: crate::tmdb::Kind::Movie, id: 11 },
+            name: "Demo Film".into(),
+            date: "1977-05-25".into(),
+            imdb: "tt0076759".into(),
+            ..Default::default()
+        };
+        let mut f = Find::for_title(&film, Some(1), Some(3), true);
+        assert_eq!((f.query.as_str(), f.subtitle(), f.season, f.episode), ("tt0076759", "Film".to_string(), None, None));
+        // Every result is the film: none is faded as "another episode".
+        f.generation = 1;
+        f.done(1, Ok(vec![hit("Demo Film 2 (1977) 720p", 5), hit("Demo.Film.1977.1080p.BluRay", 40), hit("Demo Film 1977 2160p", 0)]));
+        assert_eq!(f.hits[0].hit.name, "Demo.Film.1977.1080p.BluRay");
+        assert!(f.hits[0].best && f.hits.iter().all(|h| h.fit == Fit::Exact));
+        assert_eq!(f.hits[1].badges(), ["720p"]);
+        // An anime's Find keeps its query whatever the plugin.
+        let anime = Find::new(&Show::from_json(&frieren()).unwrap(), Some(5));
+        assert_eq!(anime.query_for(true), None);
     }
 
     #[test]

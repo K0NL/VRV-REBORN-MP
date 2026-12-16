@@ -157,23 +157,33 @@ export struct RenameView {
 // is) to 0.9; busy while a new one is read; error when one couldn't be.
 export struct BgView { on: bool, name: string, dim: float, busy: bool, error: string }
 
-// ---- Discover (AniList) and finding a show's episodes with search plugins ----
+// ---- Discover (AniList, TMDB) and finding a show's episodes with search plugins ----
 export struct DiscoverRow { title: string, shows: [ShowCard] }
 export struct DiscoverGenre { label: string, on: bool }
 // The Discover tab: its rows, or a search's results (results-mode), and the
 // filter bar. The *-index fields pick from the matching option lists.
+// kind: "anime" (AniList; anime: its season, format and status filters
+// show), "movie" or "tv" (TMDB). needs-key: Films and TV have no key TMDB
+// takes (key-note says so, in place of the lists).
 export struct DiscoverView {
     loading: bool, status: string, warn: bool, rows: [DiscoverRow],
     results-mode: bool, searching: bool, heading: string, results: [ShowCard], stale: bool, more: bool, more-error: string,
     genres: [DiscoverGenre], genres-text: string, year-bad: bool,
     seasons: [Opt], season-index: int, formats: [Opt], format-index: int,
     statuses: [Opt], status-index: int, sorts: [Opt], sort-index: int, filtered: bool,
+    kind: string, anime: bool, needs-key: bool, key-note: string, lede: string, placeholder: string,
 }
+// A show's or film's page. source: "AniList" or "TMDB". seasons: a TMDB
+// show's (season-index: the one shown); find-label: the button at the top.
 export struct DiscoverDetail {
     found: bool, loading: bool, error: string, id: string, title: string, romaji: string, facts: string, genres: [string], desc: string,
     banner: image, has-banner: bool, img: image, has-img: bool, c1: color, c2: color, initials: string,
     airing: string, library-key: string, can-find: bool, ep-note: string,
+    seasons: [Opt], season-index: int, find-label: string, source: string,
 }
+// Settings > Show info: TMDB's key (own: yours is saved; checking: TMDB is
+// being asked about one).
+export struct TmdbInfo { status: string, warn: bool, own: bool, checking: bool }
 export struct DiscoverEp { n: int, label: string, title: string, thumb: image, has-thumb: bool }
 export struct FindHit { name: string, cjk: bool, info: string, badges: [string], best: bool, dim: bool, link: string, page: string }
 export struct FindView {

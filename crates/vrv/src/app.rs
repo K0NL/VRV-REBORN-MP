@@ -23,11 +23,13 @@ use crate::meta::{self, MetaEvent, MetaStore};
 use crate::presets::{self, PRESETS};
 use crate::rename;
 use crate::series;
+use crate::tmdb;
 use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
     AudioOut, BgView, ChainNode, ChainRow, ChipItem, ContinueCard, ControlsWindow, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
-    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, Spotlight, SubView, TrackItem, UpdateView,
+    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, Spotlight, SubView, TmdbInfo, TrackItem,
+    UpdateView,
     VrrView,
 };
 
@@ -359,6 +361,8 @@ enum Page {
     Discover,
     /// A Discover show's page, by AniList id.
     DiscoverShow(i64),
+    /// A film's or a show's page on Discover's Films or TV tab (TMDB).
+    TmdbTitle(crate::tmdb::Id),
     Downloads,
     Settings,
 }
@@ -609,6 +613,15 @@ pub struct App {
     /// Counts filter changes: a search waits 400 ms and goes only if this is
     /// still its number (several genres ticked in a row make one request).
     discover_wait: u64,
+    /// Discover's Films and TV tabs (TMDB): lists, searches, title pages.
+    tmdb: crate::tmdb::Tmdb,
+    tmdb_jobs: Sender<crate::tmdb::Job>,
+    /// The Discover tab on screen: None for Anime (AniList), else Films or TV.
+    discover_kind: Option<crate::tmdb::Kind>,
+    /// Settings > Show info: what the last TMDB key check said (text,
+    /// warning), and the key being checked (saved if TMDB takes it).
+    tmdb_note: Option<(String, bool)>,
+    tmdb_checking: Option<String>,
     /// Find: the torrent search window for a Discover show.
     find: Option<crate::discover::Find>,
     /// What to do with the torrent Find added once its details come: the
@@ -706,6 +719,9 @@ pub fn run() {
     rename_recover(&mut store, &mut meta_store, &data_dir);
     let meta_jobs = meta::spawn_worker(meta_store.cache_dir.clone(), |e: MetaEvent| {
         let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.on_meta(e)));
+    });
+    let tmdb_jobs = crate::tmdb::spawn_worker(|answer: crate::tmdb::Answer| {
+        let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.on_tmdb(answer)));
     });
     set_static_options(&ui);
     wire(&ui);
@@ -833,6 +849,11 @@ pub fn run() {
             library_changes: 0,
             discover: Default::default(),
             discover_wait: 0,
+            tmdb: Default::default(),
+            tmdb_jobs,
+            discover_kind: None,
+            tmdb_note: None,
+            tmdb_checking: None,
             find: None,
             torrent_intent: None,
             updater: Default::default(),
@@ -1059,17 +1080,29 @@ fn wire(ui: &MainWindow) {
     ui.on_dl_get(|l| with_app(move |a| a.dl_add(l.to_string())));
     ui.on_discover_search(|q| with_app(move |a| a.discover_search(q.to_string())));
     ui.on_discover_clear(|| with_app(|a| a.discover_clear()));
+    // A card's key: "movie:550" or "tv:1399" from TMDB, an AniList id alone.
     ui.on_discover_open(|k| {
-        if let Ok(id) = k.parse::<i64>() {
+        if let Some(id) = crate::tmdb::Id::parse(&k) {
+            with_app(move |a| a.tmdb_title(id));
+        } else if let Ok(id) = k.parse::<i64>() {
             with_app(move |a| a.discover_show(id));
         }
     });
+    ui.on_discover_kind(|k| with_app(move |a| a.discover_set_kind(crate::tmdb::Kind::parse(&k))));
+    ui.on_discover_season(|i| with_app(move |a| a.tmdb_season(i)));
+    ui.on_tmdb_key_save(|k| with_app(move |a| a.tmdb_key_save(k.to_string())));
+    ui.on_tmdb_key_remove(|| with_app(|a| a.tmdb_key_remove()));
     ui.on_discover_retry(|| with_app(|a| a.discover_retry()));
     ui.on_discover_filter(|kind, i| with_app(move |a| a.discover_filter(kind.as_str(), i)));
     ui.on_discover_year_edited(|t| with_app(move |a| a.discover_year(t.as_str())));
     ui.on_discover_more(|| with_app(|a| a.discover_more()));
-    // 0: the whole show.
-    ui.on_discover_find(|n| with_app(move |a| a.find_open(u32::try_from(n).ok().filter(|n| *n > 0))));
+    // 0: the whole show (a TMDB show: the season shown; a film: the film).
+    ui.on_discover_find(|n| {
+        with_app(move |a| {
+            let n = u32::try_from(n).ok().filter(|n| *n > 0);
+            if matches!(a.page, Page::TmdbTitle(_)) { a.tmdb_find(n) } else { a.find_open(n) }
+        })
+    });
     ui.on_discover_library(|k| with_app(move |a| a.navigate(Page::Show(k.to_string()))));
     ui.on_find_search(|q| with_app(move |a| a.find_search(q.to_string())));
     ui.on_find_title(|i| with_app(move |a| a.find_title(i)));
@@ -1567,7 +1600,12 @@ impl App {
         if let Ok(link) = std::env::var("VRV_TEST_FIND_GET") {
             let episode = std::env::var("VRV_TEST_FIND").ok().and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > 0);
             let id = std::env::var("VRV_TEST_FIND_ID").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-            self.find = Some(discover::Find::new(&discover::Show { id, romaji: "Test".into(), ..Default::default() }, episode));
+            let mut f = discover::Find::new(&discover::Show { id, romaji: "Test".into(), ..Default::default() }, episode);
+            // VRV_TEST_FIND_SEASON=<n>: a show's season from TMDB (no AniList id).
+            if let Some(s) = std::env::var("VRV_TEST_FIND_SEASON").ok().and_then(|v| v.parse::<u32>().ok()) {
+                (f.anilist, f.tmdb, f.season) = (None, true, Some(s));
+            }
+            self.find = Some(f);
             self.find_get(link, std::env::var_os("VRV_TEST_FIND_DOWNLOAD").is_none(), std::env::var_os("VRV_TEST_FIND_STREAM").is_some());
         }
         // VRV_TEST_SEARCH=<text>: searches with the first plugin.
@@ -1656,6 +1694,11 @@ impl App {
             "settings" => self.navigate(Page::Settings),
             "downloads" => self.navigate(Page::Downloads),
             "discover" => self.navigate(Page::Discover),
+            // discover:movie or discover:tv: the Films or TV tab.
+            s if s.starts_with("discover:") => {
+                self.discover_kind = crate::tmdb::Kind::parse(&s["discover:".len()..]);
+                self.navigate(Page::Discover);
+            }
             // discover-show:<AniList id>; VRV_TEST_FIND=<episode> (0: the whole
             // show) opens Find on it once AniList has answered.
             s if s.starts_with("discover-show:") => {
@@ -1663,6 +1706,21 @@ impl App {
                     self.discover_show(id);
                     if let Some(n) = std::env::var("VRV_TEST_FIND").ok().and_then(|v| v.parse::<u32>().ok()) {
                         Timer::single_shot(Duration::from_secs(6), move || with_app(move |a| a.find_open((n > 0).then_some(n))));
+                    }
+                }
+            }
+            // tmdb:<movie:id or tv:id>: a film's or a show's page; with
+            // VRV_TEST_TMDB_SEASON=<n> that season shows; VRV_TEST_FIND=<episode>
+            // (0: the season, or the film) opens Find on it once TMDB answered.
+            s if s.starts_with("tmdb:") => {
+                if let Some(id) = crate::tmdb::Id::parse(&s["tmdb:".len()..]) {
+                    self.discover_kind = Some(id.kind);
+                    if let Some(n) = std::env::var("VRV_TEST_TMDB_SEASON").ok().and_then(|v| v.parse::<u32>().ok()) {
+                        self.tmdb.season_shown.insert(id.id, n);
+                    }
+                    self.tmdb_title(id);
+                    if let Some(n) = std::env::var("VRV_TEST_FIND").ok().and_then(|v| v.parse::<u32>().ok()) {
+                        Timer::single_shot(Duration::from_secs(6), move || with_app(move |a| a.tmdb_find((n > 0).then_some(n))));
                     }
                 }
             }
@@ -1874,7 +1932,7 @@ impl App {
                 Page::Library => "library",
                 Page::Show(_) => "show",
                 Page::Discover => "discover",
-                Page::DiscoverShow(_) => "discover-show",
+                Page::DiscoverShow(_) | Page::TmdbTitle(_) => "discover-show",
                 Page::Downloads => "downloads",
                 Page::Settings => "settings",
             }));
@@ -1893,6 +1951,14 @@ impl App {
         match self.page {
             Page::Discover => self.discover_open(),
             Page::DiscoverShow(_) => self.render_dshow(),
+            Page::TmdbTitle(_) => self.render_tshow(),
+            Page::Settings => {
+                // What VRV said about a key you saved earlier is old news now.
+                if self.tmdb_checking.is_none() {
+                    self.tmdb_note = None;
+                }
+                self.render_tmdb_settings()
+            }
             _ => {}
         }
     }
@@ -2630,6 +2696,7 @@ impl App {
                     a.render_match_results();
                     a.render_discover();
                     a.render_dshow();
+                    a.render_tshow();
                 })
             });
         }
@@ -3282,6 +3349,9 @@ impl App {
 
     /// The tab opened: its rows, fetched again after a quarter of an hour.
     fn discover_open(&mut self) {
+        if let Some(kind) = self.discover_kind {
+            return self.tmdb_open(kind);
+        }
         if self.discover.needs_rows() {
             self.discover.loading = true;
             let _ = self.meta_jobs.send(meta::Job::Discover { request: discover::Request::Rows });
@@ -3291,6 +3361,14 @@ impl App {
 
     fn discover_retry(&mut self) {
         // A failed page of results: that page again.
+        if let Some(kind) = self.discover_kind {
+            let s = self.tmdb.shelf(kind);
+            if s.search.is_some() && s.search_error.is_some() {
+                return self.discover_more();
+            }
+            self.tmdb.shelf_mut(kind).loaded = None;
+            return self.discover_open();
+        }
         if self.discover.search.is_some() && self.discover.search_error.is_some() {
             return self.discover_more();
         }
@@ -3298,9 +3376,17 @@ impl App {
         self.discover_open();
     }
 
+    /// The search box's text, for the tab on screen.
+    fn discover_text(&mut self, text: String) {
+        match self.discover_kind {
+            Some(kind) => self.tmdb.shelf_mut(kind).filters.text = text,
+            None => self.discover.filters.text = text,
+        }
+    }
+
     /// Enter in the search box, or Search: now, with the filters as set.
     fn discover_search(&mut self, q: String) {
-        self.discover.filters.text = q.trim().to_string();
+        self.discover_text(q.trim().to_string());
         self.discover_apply();
     }
 
@@ -3308,6 +3394,14 @@ impl App {
     fn discover_apply(&mut self) {
         // A search still waiting for its 400 ms is this one.
         self.discover_wait += 1;
+        if let Some(kind) = self.discover_kind {
+            let f = self.tmdb.shelf(kind).filters.clone();
+            if let Some(request) = self.tmdb.search_for(kind, f) {
+                tlog(&format!("discover: asks TMDB for {request:?}"));
+                self.tmdb_send(request);
+            }
+            return self.render_discover();
+        }
         if let Some(request) = self.discover.search_for(self.discover.filters.clone()) {
             tlog(&format!("discover: asks for {request:?}"));
             let _ = self.meta_jobs.send(meta::Job::Discover { request });
@@ -3318,8 +3412,8 @@ impl App {
     /// A filter changed: drawn now, searched once nothing has changed for
     /// 400 ms. The text is what the search box holds, even before Enter.
     fn discover_soon(&mut self) {
-        if let Some(ui) = self.ui() {
-            self.discover.filters.text = ui.get_discover_query().trim().to_string();
+        if let Some(text) = self.ui().map(|ui| ui.get_discover_query().trim().to_string()) {
+            self.discover_text(text);
         }
         self.discover_wait += 1;
         let n = self.discover_wait;
@@ -3337,6 +3431,25 @@ impl App {
     /// "season", "format", "status", "sort" (that choice), "clear" (all).
     fn discover_filter(&mut self, kind: &str, i: i32) {
         let i = usize::try_from(i).unwrap_or(0);
+        if let Some(media) = self.discover_kind {
+            let s = self.tmdb.shelf_mut(media);
+            match kind {
+                "genre" => s.toggle_genre(i),
+                "genres" => s.filters.genres.clear(),
+                // A name search has one order (TMDB's best match): the sort
+                // picked stays for the lists.
+                "sort" if s.filters.text.trim().is_empty() => s.filters.sort = i.min(tmdb::sorts(media).len() - 1),
+                "clear" => {
+                    s.filters.clear();
+                    s.year_bad = false;
+                    if let Some(ui) = self.ui() {
+                        ui.set_discover_year(ss(""));
+                    }
+                }
+                _ => return,
+            }
+            return self.discover_soon();
+        }
         let f = &mut self.discover.filters;
         match kind {
             "genre" => f.toggle_genre(i),
@@ -3360,28 +3473,42 @@ impl App {
     /// The year box changed: a year (or empty) searches; a year still being
     /// typed waits; anything else only marks the box.
     fn discover_year(&mut self, text: &str) {
-        let year = match discover::year_text(text) {
+        let (bad, year) = match self.discover_kind {
+            Some(kind) => {
+                let s = self.tmdb.shelf_mut(kind);
+                (&mut s.year_bad, &mut s.filters.year)
+            }
+            None => (&mut self.discover.year_bad, &mut self.discover.filters.year),
+        };
+        let new = match discover::year_text(text) {
             discover::YearText::Any => None,
             discover::YearText::Year(y) => Some(y),
             discover::YearText::Typing => {
-                self.discover.year_bad = false;
+                *bad = false;
                 return self.render_discover();
             }
             discover::YearText::Bad => {
-                self.discover.year_bad = true;
+                *bad = true;
                 return self.render_discover();
             }
         };
-        self.discover.year_bad = false;
-        if self.discover.filters.year == year {
+        *bad = false;
+        if *year == new {
             return self.render_discover();
         }
-        self.discover.filters.year = year;
+        *year = new;
         self.discover_soon();
     }
 
     /// Load more: the next page of results.
     fn discover_more(&mut self) {
+        if let Some(kind) = self.discover_kind {
+            if let Some(request) = self.tmdb.next_page(kind) {
+                tlog(&format!("discover: asks TMDB for {request:?}"));
+                self.tmdb_send(request);
+            }
+            return self.render_discover();
+        }
         if let Some(request) = self.discover.next_page() {
             tlog(&format!("discover: asks for {request:?}"));
             let _ = self.meta_jobs.send(meta::Job::Discover { request });
@@ -3392,9 +3519,16 @@ impl App {
     /// Back to the lists: no text, no filters.
     fn discover_clear(&mut self) {
         self.discover_wait += 1;
-        self.discover.filters = discover::Filters::default();
-        self.discover.year_bad = false;
-        self.discover.search_for(discover::Filters::default());
+        if let Some(kind) = self.discover_kind {
+            let s = self.tmdb.shelf_mut(kind);
+            s.filters = tmdb::Filters::default();
+            s.year_bad = false;
+            self.tmdb.search_for(kind, tmdb::Filters::default());
+        } else {
+            self.discover.filters = discover::Filters::default();
+            self.discover.year_bad = false;
+            self.discover.search_for(discover::Filters::default());
+        }
         if let Some(ui) = self.ui() {
             ui.set_discover_query(ss(""));
             ui.set_discover_year(ss(""));
@@ -3440,10 +3574,25 @@ impl App {
                 }
                 self.discover_search(arg.to_string());
             }
-            "genre" => match discover::GENRES.iter().position(|g| g.eq_ignore_ascii_case(arg)) {
-                Some(i) => self.discover_filter("genre", i as i32),
-                None => tlog(&format!("discover step: no genre {arg:?}")),
+            // kind:<anime | movie | tv>: that tab.
+            "kind" => self.discover_set_kind(tmdb::Kind::parse(arg)),
+            // open:<a card's key>: "movie:11", "tv:1396" or an AniList id.
+            "open" => match tmdb::Id::parse(arg) {
+                Some(id) => self.tmdb_title(id),
+                None => self.discover_show(arg.parse().unwrap_or(0)),
             },
+            // tvseason:<index in the list>: a show's season, on its page.
+            "tvseason" => self.tmdb_season(arg.parse().unwrap_or(0)),
+            "genre" => {
+                let found = match self.discover_kind {
+                    Some(kind) => self.tmdb.shelf(kind).genres.iter().position(|g| g.1.eq_ignore_ascii_case(arg)),
+                    None => discover::GENRES.iter().position(|g| g.eq_ignore_ascii_case(arg)),
+                };
+                match found {
+                    Some(i) => self.discover_filter("genre", i as i32),
+                    None => tlog(&format!("discover step: no genre {arg:?}")),
+                }
+            }
             "year" => {
                 if let Some(ui) = self.ui() {
                     ui.set_discover_year(ss(arg));
@@ -3483,6 +3632,9 @@ impl App {
     fn render_discover(&mut self) {
         if self.page != Page::Discover {
             return;
+        }
+        if let Some(kind) = self.discover_kind {
+            return self.render_tmdb_discover(kind);
         }
         let pick = |ids: &[i64], d: &discover::Discover| -> Vec<discover::Show> { ids.iter().filter_map(|i| d.shows.get(i).cloned()).collect() };
         let rows: Vec<(&str, Vec<discover::Show>)> = self.discover.rows.iter().map(|(t, ids)| (*t, pick(ids, &self.discover))).collect();
@@ -3528,6 +3680,10 @@ impl App {
             sorts: opts(discover::SORTS),
             sort_index: index(f.sort, discover::SORTS.len()),
             filtered: f.filtered(),
+            kind: ss("anime"),
+            anime: true,
+            lede: ss("New and popular anime from AniList. Open a show to find its episodes with your search plugins."),
+            placeholder: ss("Search AniList for a show…"),
             ..Default::default()
         };
         let (loading, results_mode, searching, more, stale) = (d.loading, d.search.is_some(), d.searching, d.more, d.stale());
@@ -3560,7 +3716,7 @@ impl App {
         let error = self.discover.page_error.as_ref().filter(|(i, _)| *i == id).map(|(_, e)| e.clone()).unwrap_or_default();
         let Some(s) = self.discover.shows.get(&id).cloned() else {
             if let Some(ui) = self.ui() {
-                ui.set_dshow(DiscoverDetail { found: false, loading, error: ss(error), ..Default::default() });
+                ui.set_dshow(DiscoverDetail { found: false, loading, error: ss(error), source: ss("AniList"), ..Default::default() });
                 ui.set_dshow_eps(model(Vec::new()));
             }
             return;
@@ -3619,10 +3775,456 @@ impl App {
             can_find: s.status != "NOT_YET_RELEASED",
             ep_note: ss(ep_note),
             title: ss(title),
+            find_label: ss("Find torrents"),
+            source: ss("AniList"),
+            ..Default::default()
         };
         let Some(ui) = self.ui() else { return };
         ui.set_dshow(detail);
         ui.set_dshow_eps(model(eps));
+    }
+
+    // ------------------------------------------------- Films and TV (TMDB)
+
+    /// The key Films and TV use: your own, else the one VRV carries.
+    fn tmdb_auth(&self) -> Option<tmdb::Auth> {
+        tmdb::key_for(&self.store.discover.tmdb_key)
+    }
+
+    /// Sends a request to TMDB (false without a key).
+    fn tmdb_send(&mut self, request: tmdb::Request) -> bool {
+        let Some(auth) = self.tmdb_auth() else { return false };
+        self.tmdb_jobs.send(tmdb::Job { request, auth }).is_ok()
+    }
+
+    /// Anime, Films or TV, picked above Discover. Each keeps its own search;
+    /// the boxes show the one picked.
+    fn discover_set_kind(&mut self, kind: Option<tmdb::Kind>) {
+        if self.discover_kind == kind {
+            return;
+        }
+        // A search still waiting for its 400 ms was the other tab's.
+        self.discover_wait += 1;
+        self.discover_kind = kind;
+        let (text, year) = match kind {
+            Some(k) => {
+                let f = &self.tmdb.shelf(k).filters;
+                (f.text.clone(), f.year)
+            }
+            None => (self.discover.filters.text.clone(), self.discover.filters.year),
+        };
+        if let Some(ui) = self.ui() {
+            ui.set_discover_query(ss(text));
+            ui.set_discover_year(ss(year.map(|y| y.to_string()).unwrap_or_default()));
+            ui.set_discover_scroll(0.0);
+        }
+        self.discover_open();
+    }
+
+    /// The Films or TV tab opened: its rows, fetched again after a quarter
+    /// of an hour.
+    fn tmdb_open(&mut self, kind: tmdb::Kind) {
+        if self.tmdb.shelf(kind).needs_rows() && self.tmdb_send(tmdb::Request::Rows(kind)) {
+            self.tmdb.shelf_mut(kind).loading = true;
+        }
+        self.render_discover();
+    }
+
+    /// A film's or a show's page: drawn at once from its card, completed
+    /// when TMDB answers (then a show's season's episodes).
+    fn tmdb_title(&mut self, id: tmdb::Id) {
+        let full = self.tmdb.titles.get(&id).is_some_and(|t| t.full);
+        let req = tmdb::Request::Title(id);
+        if !full && !self.tmdb.pending.contains(&req) && self.tmdb_send(req.clone()) {
+            self.tmdb.pending.insert(req);
+        }
+        self.tmdb_season_load(id);
+        self.navigate(Page::TmdbTitle(id));
+    }
+
+    /// The season a show's page shows (the one picked, else the airing or
+    /// first one): its episodes asked for if they weren't read yet.
+    fn tmdb_season_load(&mut self, id: tmdb::Id) {
+        let Some(t) = self.tmdb.titles.get(&id).filter(|t| t.full && id.kind == tmdb::Kind::Tv) else { return };
+        let list = t.season_list();
+        let picked = self.tmdb.season_shown.get(&id.id).copied().filter(|s| list.iter().any(|x| x.number == *s));
+        let Some(season) = picked.or_else(|| t.first_season()) else { return };
+        self.tmdb.season_shown.insert(id.id, season);
+        let req = tmdb::Request::Season(id.id, season);
+        if self.tmdb.episodes(id.id, season).is_none() && !self.tmdb.pending.contains(&req) && self.tmdb_send(req.clone()) {
+            self.tmdb.pending.insert(req);
+        }
+    }
+
+    /// A season picked on a show's page (its place in the season list).
+    fn tmdb_season(&mut self, i: i32) {
+        let Page::TmdbTitle(id) = self.page else { return };
+        let Some(t) = self.tmdb.titles.get(&id) else { return };
+        let Some(season) = usize::try_from(i).ok().and_then(|i| t.season_list().get(i).map(|s| s.number)) else { return };
+        self.tmdb.season_shown.insert(id.id, season);
+        self.tmdb_season_load(id);
+        if let Some(ui) = self.ui() {
+            ui.set_dshow_scroll(0.0);
+        }
+        self.render_tshow();
+    }
+
+    fn on_tmdb(&mut self, answer: tmdb::Answer) {
+        let tmdb::Answer { request, results } = answer;
+        if request == tmdb::Request::Check {
+            return self.tmdb_checked(results.into_iter().next());
+        }
+        let failed: Vec<String> = results.iter().filter_map(|r| r.as_ref().err().cloned()).collect();
+        if !self.tmdb.accept(&request, results) {
+            tlog(&format!("tmdb: dropped {request:?}"));
+            return;
+        }
+        if !failed.is_empty() {
+            tlog(&format!("tmdb: {request:?}: {failed:?}"));
+        }
+        match &request {
+            tmdb::Request::Rows(_) | tmdb::Request::Search(..) => {
+                if let tmdb::Request::Rows(kind) = &request {
+                    let s = self.tmdb.shelf(*kind);
+                    let counts: Vec<String> = s.rows.iter().map(|(t, ids)| format!("{t} {}", ids.len())).collect();
+                    tlog(&format!("tmdb: {} lists: {}; {} genres", kind.plural(), counts.join(", "), s.genres.len()));
+                }
+                if let tmdb::Request::Search(kind, ..) = &request {
+                    let s = self.tmdb.shelf(*kind);
+                    tlog(&format!("tmdb: page {} of a {} search: {} in all, more {}", s.page, kind.path(), s.results.len(), s.more));
+                    // A name search filtered by genre kept nothing of that page: the next one.
+                    if let Some(next) = self.tmdb.keep_looking(*kind) {
+                        self.tmdb_send(next);
+                    }
+                }
+                self.render_discover();
+            }
+            tmdb::Request::Title(id) => {
+                self.tmdb_season_load(*id);
+                if self.page == Page::TmdbTitle(*id) {
+                    self.render_tshow();
+                }
+            }
+            tmdb::Request::Season(show, _) => {
+                if matches!(self.page, Page::TmdbTitle(id) if id.id == *show && id.kind == tmdb::Kind::Tv) {
+                    self.render_tshow();
+                }
+            }
+            tmdb::Request::Check => {}
+        }
+        if self.page == Page::Settings {
+            self.render_tmdb_settings();
+        }
+    }
+
+    fn tmdb_card(&mut self, t: &tmdb::Title, today: &str) -> ShowCard {
+        let (c1, c2) = art::colors(&t.name);
+        let img = self.art.url(&tmdb::image(&t.poster, tmdb::POSTER), Kind::Cover);
+        ShowCard {
+            key: ss(t.id.key()),
+            initials: ss(art::initials(&t.name)),
+            title: ss(&t.name),
+            sub: ss(t.card_sub(today)),
+            preset: false,
+            has_img: img.is_some(),
+            img: img.unwrap_or_default(),
+            c1,
+            c2,
+        }
+    }
+
+    fn render_tmdb_discover(&mut self, kind: tmdb::Kind) {
+        let today = tmdb::today();
+        let s = self.tmdb.shelf(kind);
+        let titles = &self.tmdb.titles;
+        let pick = |ids: &[tmdb::Id]| -> Vec<tmdb::Title> { ids.iter().filter_map(|i| titles.get(i).cloned()).collect() };
+        let rows: Vec<(&str, Vec<tmdb::Title>)> = s.rows.iter().map(|(t, ids)| (*t, pick(ids))).collect();
+        let results = pick(&s.results);
+        let what = kind.plural();
+        // The first page's state shows under the search box; a later page's
+        // error shows where Load more was.
+        let first = s.page == 0;
+        let (status, warn) = if let Some(f) = &s.search {
+            match (&s.search_error, s.searching, results.is_empty()) {
+                (Some(e), _, _) if first => (e.clone(), true),
+                (_, true, true) => ("Searching TMDB…".to_string(), false),
+                (_, true, _) if first => ("Searching TMDB…".to_string(), false),
+                (None, false, true) if f.filtered() => (format!("No {what} on TMDB have all of these. Try fewer filters."), false),
+                (None, false, true) => ("Nothing found on TMDB. Try another name, or the original title.".into(), false),
+                _ => (String::new(), false),
+            }
+        } else if let Some(e) = &s.error {
+            (e.clone(), true)
+        } else if s.loading && rows.iter().all(|(_, t)| t.is_empty()) {
+            ("Loading from TMDB…".into(), false)
+        } else {
+            (String::new(), false)
+        };
+        let more_error = if first { String::new() } else { s.search_error.clone().unwrap_or_default() };
+        let heading = match &s.search {
+            Some(f) if !f.text.trim().is_empty() => format!("Results for {}", s.summary(f, kind)),
+            Some(f) => s.summary(f, kind),
+            None => String::new(),
+        };
+        let f = &s.filters;
+        let genres: Vec<DiscoverGenre> = s.genres.iter().map(|(id, name)| DiscoverGenre { label: ss(name), on: f.genres.contains(id) }).collect();
+        // A name search has one order: TMDB's best match.
+        let by_name = !f.text.trim().is_empty();
+        let sorts = if by_name { opts([("", "Best match")]) } else { opts(tmdb::sorts(kind).iter().copied()) };
+        let sort_index = if by_name { 0 } else { f.sort.min(tmdb::sorts(kind).len() - 1) as i32 };
+        let own = tmdb::Auth::from_key(&self.store.discover.tmdb_key).is_some();
+        let key_note = match (self.tmdb_auth().is_some(), self.tmdb.refused, own) {
+            (false, ..) => "Films and TV come from TMDB (The Movie Database), which needs a key. Add yours in Settings > Show info: it's free at themoviedb.org.",
+            (true, true, true) => "TMDB didn't take your key. Add another in Settings > Show info, or remove yours.",
+            (true, true, false) => "TMDB didn't take the key VRV carries. Add your own in Settings > Show info: it's free at themoviedb.org.",
+            _ => "",
+        };
+        let bar = DiscoverView {
+            genres: model(genres),
+            genres_text: ss(s.genres_label()),
+            year_bad: s.year_bad,
+            sorts,
+            sort_index,
+            filtered: f.filtered(),
+            kind: ss(kind.path()),
+            anime: false,
+            needs_key: !key_note.is_empty(),
+            key_note: ss(key_note),
+            lede: ss(match kind {
+                tmdb::Kind::Movie => "Popular and new films, from TMDB. Open one to find it with your search plugins.",
+                tmdb::Kind::Tv => "Shows on TV and streaming, from TMDB. Open one to find its episodes with your search plugins.",
+            }),
+            placeholder: ss(format!("Search TMDB for a {}…", if kind == tmdb::Kind::Movie { "film" } else { "show" })),
+            ..Default::default()
+        };
+        let (loading, results_mode, searching, more, stale) = (s.loading, s.search.is_some(), s.searching, s.more, s.stale());
+        let mut row_models = Vec::new();
+        for (title, list) in rows.into_iter().filter(|(_, l)| !l.is_empty()) {
+            let cards: Vec<ShowCard> = list.iter().map(|t| self.tmdb_card(t, &today)).collect();
+            row_models.push(DiscoverRow { title: ss(title), shows: model(cards) });
+        }
+        let results: Vec<ShowCard> = results.iter().map(|t| self.tmdb_card(t, &today)).collect();
+        let Some(ui) = self.ui() else { return };
+        ui.set_discover(DiscoverView {
+            loading,
+            status: ss(status),
+            warn,
+            rows: model(row_models),
+            results_mode,
+            searching,
+            heading: ss(heading),
+            results: model(results),
+            stale,
+            more,
+            more_error: ss(more_error),
+            ..bar
+        });
+    }
+
+    /// A film's or a show's page; a show's has the season picked and its
+    /// episodes out so far, each with Find.
+    fn render_tshow(&mut self) {
+        let Page::TmdbTitle(id) = self.page else { return };
+        let today = tmdb::today();
+        let loading = self.tmdb.pending.contains(&tmdb::Request::Title(id));
+        let error = self.tmdb.page_error.as_ref().filter(|(i, _)| *i == id).map(|(_, e)| e.clone()).unwrap_or_default();
+        let Some(mut t) = self.tmdb.titles.get(&id).cloned() else {
+            if let Some(ui) = self.ui() {
+                ui.set_dshow(DiscoverDetail { found: false, loading, error: ss(error), source: ss("TMDB"), ..Default::default() });
+                ui.set_dshow_eps(model(Vec::new()));
+            }
+            return;
+        };
+        let (c1, c2) = art::colors(&t.name);
+        let img = self.art.url(&tmdb::image(&t.poster, tmdb::POSTER), Kind::Cover);
+        let banner = self.art.url(&tmdb::image(&t.backdrop, tmdb::BACKDROP), Kind::Banner);
+        let seasons = t.season_list();
+        let shown = self.tmdb.season_shown.get(&id.id).copied();
+        let at = seasons.iter().position(|s| Some(s.number) == shown);
+        let mut eps = Vec::new();
+        let mut ep_note = String::new();
+        let mut can_find = !t.upcoming(&today);
+        let mut find_label = "Find torrents".to_string();
+        if id.kind == tmdb::Kind::Tv {
+            match (shown, at) {
+                (Some(n), Some(i)) => {
+                    let season_out = !seasons[i].date.is_empty() && seasons[i].date.as_str() <= today.as_str();
+                    find_label = if n == 0 { "Find the specials".into() } else { format!("Find season {n}") };
+                    let episodes = self.tmdb.episodes(id.id, n).cloned();
+                    match episodes {
+                        Some(all) => {
+                            let out = tmdb::out(&all, season_out, &today);
+                            can_find = !out.is_empty();
+                            // The facts line's episode length: this season's usual one.
+                            if t.runtime.is_none() {
+                                t.runtime = tmdb::typical_minutes(&out);
+                            }
+                            for e in out.iter().take(500) {
+                                let th = if e.still.is_empty() { None } else { self.art.url(&tmdb::image(&e.still, tmdb::STILL), Kind::Thumb) };
+                                let title = match (e.name.is_empty(), e.date.is_empty()) {
+                                    (false, false) => format!("{} · {}", e.name, e.date),
+                                    (false, true) => e.name.clone(),
+                                    _ => e.date.clone(),
+                                };
+                                eps.push(DiscoverEp {
+                                    n: e.number as i32,
+                                    label: ss(format!("Episode {}", e.number)),
+                                    title: ss(title),
+                                    has_thumb: th.is_some(),
+                                    thumb: th.unwrap_or_default(),
+                                });
+                            }
+                            ep_note = match (out.len(), all.len() - out.len()) {
+                                (0, 0) => "TMDB lists no episodes for this season yet.".into(),
+                                (0, _) => "No episode of this season is out yet.".into(),
+                                (n, _) if n > 500 => format!("500 of {n} episodes listed; for another one, use Find above and add its number."),
+                                (_, 0) => String::new(),
+                                (_, 1) => "One more isn't out yet.".into(),
+                                (_, later) => format!("{later} more aren't out yet."),
+                            };
+                        }
+                        None => {
+                            can_find = season_out;
+                            ep_note = match &self.tmdb.season_error {
+                                Some(((show, s), e)) if *show == id.id && *s == n => e.clone(),
+                                _ => "Loading the episodes…".into(),
+                            };
+                        }
+                    }
+                }
+                _ if t.full => {
+                    can_find = false;
+                    ep_note = "TMDB lists no seasons for this show yet.".into();
+                }
+                // Its seasons aren't in yet: Find waits for them.
+                _ => can_find = false,
+            }
+        } else if t.upcoming(&today) {
+            ep_note = "Not out yet, so there's nothing to find.".into();
+        }
+        let detail = DiscoverDetail {
+            found: true,
+            loading,
+            error: ss(error),
+            id: ss(id.key()),
+            romaji: ss(if t.original != t.name { t.original.as_str() } else { "" }),
+            facts: ss(t.facts()),
+            genres: model(t.genres.iter().map(ss).collect()),
+            desc: ss(&t.overview),
+            has_banner: banner.is_some(),
+            banner: banner.unwrap_or_default(),
+            has_img: img.is_some(),
+            img: img.unwrap_or_default(),
+            c1,
+            c2,
+            initials: ss(art::initials(&t.name)),
+            airing: ss(t.airing_text(&today)),
+            library_key: ss(""),
+            can_find,
+            ep_note: ss(ep_note),
+            title: ss(&t.name),
+            seasons: model(seasons.iter().map(|s| Opt { value: ss(s.number.to_string()), label: ss(s.label()) }).collect()),
+            season_index: at.map_or(0, |i| i as i32),
+            find_label: ss(find_label),
+            source: ss("TMDB"),
+        };
+        let Some(ui) = self.ui() else { return };
+        ui.set_dshow(detail);
+        ui.set_dshow_eps(model(eps));
+    }
+
+    /// Find for the film or show on screen: a show's episode `n` of the
+    /// season shown, or the whole season; a film. It starts with the plugin
+    /// chosen last for films and TV (one that finds by IMDb id, if none was).
+    fn tmdb_find(&mut self, episode: Option<u32>) {
+        let Page::TmdbTitle(id) = self.page else { return };
+        let Some(t) = self.tmdb.titles.get(&id).cloned() else { return };
+        self.finder.reload();
+        self.finder.use_for_films(&self.store.torrents.film_plugin);
+        let by_imdb = self.finder.plugin().is_some_and(|p| p.by_imdb);
+        let season = self.tmdb.season_shown.get(&id.id).copied();
+        let f = discover::Find::for_title(&t, season, episode, by_imdb);
+        let query = f.query.clone();
+        self.find = Some(f);
+        if let Some(ui) = self.ui() {
+            ui.set_find_query(ss(&query));
+        }
+        self.find_search(query);
+    }
+
+    // ------------------------------------------- Settings > Show info: TMDB
+
+    /// Save in Settings: TMDB is asked about the key first; it's kept once
+    /// TMDB takes it.
+    fn tmdb_key_save(&mut self, text: String) {
+        let key = tmdb::clean_key(&text).to_string();
+        match tmdb::Auth::from_key(&key) {
+            None if key.is_empty() => self.tmdb_note = Some(("Paste your key in the box first.".into(), true)),
+            None => {
+                self.tmdb_note = Some((
+                    "That isn't a TMDB key. Copy the API Read Access Token (a long text with two dots in it) or the API key (32 letters and digits) from themoviedb.org > Settings > API.".into(),
+                    true,
+                ))
+            }
+            Some(auth) => {
+                self.tmdb_checking = Some(key);
+                self.tmdb_note = Some(("Asking TMDB about the key…".into(), false));
+                let _ = self.tmdb_jobs.send(tmdb::Job { request: tmdb::Request::Check, auth });
+            }
+        }
+        self.render_tmdb_settings();
+    }
+
+    /// TMDB's answer about a key from Settings.
+    fn tmdb_checked(&mut self, result: Option<Result<Value, String>>) {
+        let Some(key) = self.tmdb_checking.take() else { return };
+        match result {
+            Some(Ok(_)) => {
+                self.store.discover.tmdb_key = key;
+                self.store.save();
+                self.tmdb.refused = false;
+                self.tmdb_note = Some(("TMDB took your key: Films and TV use it now.".into(), false));
+                // Lists that failed with the old key load again.
+                for kind in [tmdb::Kind::Movie, tmdb::Kind::Tv] {
+                    let s = self.tmdb.shelf_mut(kind);
+                    if s.error.is_some() {
+                        s.loaded = None;
+                    }
+                }
+                if let Some(ui) = self.ui() {
+                    ui.set_tmdb_key(ss(""));
+                }
+            }
+            Some(Err(e)) if e == tmdb::KEY_REFUSED => self.tmdb_note = Some(("TMDB didn't take that key: check that you copied all of it.".into(), true)),
+            Some(Err(e)) => self.tmdb_note = Some((format!("{e} The key isn't saved: try Save again."), true)),
+            None => {}
+        }
+        self.render_tmdb_settings();
+    }
+
+    fn tmdb_key_remove(&mut self) {
+        self.store.discover.tmdb_key.clear();
+        self.store.save();
+        self.tmdb.refused = false;
+        self.tmdb_note = Some((
+            if tmdb::built_in().is_some() { "Your key is removed: Films and TV use VRV's own again." } else { "Your key is removed." }.into(),
+            false,
+        ));
+        self.render_tmdb_settings();
+    }
+
+    fn render_tmdb_settings(&mut self) {
+        let own = tmdb::Auth::from_key(&self.store.discover.tmdb_key).is_some();
+        let (status, warn) = match (&self.tmdb_note, own, tmdb::built_in().is_some(), self.tmdb.refused) {
+            (Some(n), ..) => n.clone(),
+            (None, true, _, true) => ("TMDB didn't take your key: add another, or remove it.".into(), true),
+            (None, false, true, true) => ("TMDB didn't take VRV's own key: add yours.".into(), true),
+            (None, true, _, false) => ("Uses your own key.".into(), false),
+            (None, false, true, false) => ("Uses VRV's own key; you can add yours instead.".into(), false),
+            (None, false, false, _) => ("No key yet: Discover's Films and TV need one.".into(), true),
+        };
+        let Some(ui) = self.ui() else { return };
+        ui.set_tmdb_info(TmdbInfo { status: ss(status), warn, own, checking: self.tmdb_checking.is_some() });
     }
 
     // ---------------------------------------------------------------- Find
@@ -3679,21 +4281,41 @@ impl App {
         });
     }
 
-    /// One of the show's names, picked above the results.
+    /// One of the show's names (or a film's or show's IMDb id), picked above
+    /// the results.
     fn find_title(&mut self, i: i32) {
-        let Some(f) = &self.find else { return };
-        let Some(t) = f.titles.get(i as usize) else { return };
-        let query = discover::torrent_query(t, f.episode);
+        let Some(query) = self.find.as_ref().and_then(|f| f.queries.get(usize::try_from(i).ok()?).cloned()) else { return };
         if let Some(ui) = self.ui() {
             ui.set_find_query(ss(&query));
         }
         self.find_search(query);
     }
 
+    /// A plugin picked in Find. For a film or a show it's kept as the one for
+    /// films and TV, and the search becomes the one for that kind of plugin
+    /// (by IMDb id or by name) unless you typed your own.
     fn find_plugin(&mut self, i: i32) {
-        self.finder.choose_plugin(i);
-        self.keep_plugin_choice();
-        let q = self.find.as_ref().map(|f| f.query.clone()).unwrap_or_default();
+        let Some(f) = self.find.as_ref() else { return };
+        if f.tmdb {
+            if let Some(name) = self.finder.pick_for_films(i)
+                && self.store.torrents.film_plugin != name
+            {
+                self.store.torrents.film_plugin = name;
+                self.store.save();
+            }
+        } else {
+            self.finder.choose_plugin(i);
+            self.keep_plugin_choice();
+        }
+        let Some(f) = self.find.as_ref() else { return };
+        let by_imdb = self.finder.plugin().is_some_and(|p| p.by_imdb);
+        let q = match f.query_for(by_imdb) {
+            Some(q) if f.queries.contains(&f.query) => q,
+            _ => f.query.clone(),
+        };
+        if let Some(ui) = self.ui() {
+            ui.set_find_query(ss(&q));
+        }
         self.find_search(q);
     }
 
@@ -3707,7 +4329,11 @@ impl App {
     }
 
     fn find_close(&mut self) {
-        self.find = None;
+        // A film's or a show's Find showed the plugin for films and TV: the
+        // one shown before comes back (Downloads > Search's, anime's).
+        if self.find.take().is_some_and(|f| f.tmdb) {
+            self.finder.restore();
+        }
         self.render_find();
         if let Some(ui) = self.ui() {
             ui.invoke_focus_keys();
@@ -3724,10 +4350,11 @@ impl App {
             return;
         }
         let episode = self.find.as_ref().and_then(|f| f.episode);
-        let anilist = self.find.as_ref().map(|f| f.anilist);
+        let anilist = self.find.as_ref().and_then(|f| f.anilist);
+        let season = self.find.as_ref().filter(|f| f.tmdb).and_then(|f| f.season);
         let link = link.trim().trim_matches('"').to_string();
         self.find_close();
-        self.torrent_intent = Some((link.clone(), discover::Intent { episode, play, anilist, stream }));
+        self.torrent_intent = Some((link.clone(), discover::Intent { episode, play, anilist, stream, season }));
         self.navigate(Page::Downloads);
         self.dl_add(link);
     }
@@ -6660,7 +7287,11 @@ impl App {
                 self.torrents.pick = Some(torrents::Pick { listing, on, folder: None, show_folder, anilist });
                 // From Find: only the episode's file, and Play starts it.
                 if let (Some(i), Some(p)) = (intent, self.torrents.pick.as_mut()) {
-                    let one = (i.play || i.stream || i.episode.is_some()) && discover::choose_episode(&p.listing.files, &mut p.on, i.episode);
+                    // A whole season (TMDB) to download: in a pack of several, its files.
+                    if let (None, Some(s), false, false) = (i.episode, i.season, i.play, i.stream) {
+                        discover::choose_season(&p.listing.files, &mut p.on, s);
+                    }
+                    let one = (i.play || i.stream || i.episode.is_some()) && discover::choose_episode(&p.listing.files, &mut p.on, i.episode, i.season);
                     if i.stream && one {
                         self.dl_pick_stream();
                         return;
