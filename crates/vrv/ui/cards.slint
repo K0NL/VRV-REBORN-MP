@@ -1,7 +1,7 @@
-// Library cards and page headings (web UI: .wide-card, .poster, .grid, h1/h2).
+// Cards (posters, continue watching, the spotlight) and page headings.
 import { Theme, Icons } from "theme.slint";
 import { ContinueCard, ShowCard, Spotlight } from "structs.slint";
-import { T, Icon, ProgressBar, Badge, Btn } from "widgets.slint";
+import { T, Icon, ProgressBar, Badge, Btn, Overline } from "widgets.slint";
 
 // Sizes cards share with the rows and grids that place them.
 export global CardSize {
@@ -24,14 +24,16 @@ export component Art inherits Rectangle {
     // picture is clipped square and its corners stick out of the card.
     border-radius: 0px;
     clip: true;
-    background: @linear-gradient(160deg, c2 0%, #0b1222 75%);
+    background: @linear-gradient(160deg, c2 0%, #0a1020 78%);
     if !has-img: Rectangle {
         property <length> r: (parent.width * 1.2 + parent.height * 0.9) * 0.36;
         x: parent.width * 0.2 - r;
         y: -r;
         width: r * 2;
         height: r * 2;
-        background: @radial-gradient(circle, c1 0%, c1.transparentize(1) 100%);
+        // Clear by 70%: a circle gradient reaches the box's far corner, so
+        // at 100% it would still show where the square box ends.
+        background: @radial-gradient(circle, c1 0%, c1.transparentize(1) 70%);
     }
     if has-img: Image {
         width: parent.width;
@@ -43,41 +45,84 @@ export component Art inherits Rectangle {
         x: 14px;
         y: parent.height - self.height - 12px;
         text: initials;
+        font-family: Theme.font-display;
         font-size: initials-size;
         font-weight: 800;
     }
 }
 
+// A page's title.
 export component H1 inherits VerticalLayout {
     in property <string> text;
-    padding-bottom: 6px;
+    padding-bottom: 4px;
     T {
         text: root.text;
-        font-size: 28px;
-        font-weight: 700;
+        font-family: Theme.font-display;
+        font-size: 30px;
+        font-weight: 800;
         overflow: elide;
     }
 }
 
-// h2 with its 30 px top / 14 px bottom margin and an optional count.
+// A section's title, its count, and a link at the right ("See all").
 export component H2 inherits HorizontalLayout {
     in property <string> text;
     in property <int> count: -1;
-    padding-top: 30px;
+    in property <string> link;
+    callback link-clicked();
+    padding-top: 34px;
     padding-bottom: 14px;
     spacing: 10px;
-    alignment: start;
     T {
         text: root.text;
-        font-size: 18px;
+        font-family: Theme.font-display;
+        font-size: 20px;
         font-weight: 700;
     }
-    if count >= 0: T {
-        text: "\{count}";
-        font-size: 13px;
-        font-weight: 500;
-        color: Theme.faint;
-        vertical-alignment: bottom;
+    if count >= 0: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 22px;
+            width: count-text.preferred-width + 16px;
+            border-radius: 11px;
+            background: #ffffff0f;
+            count-text := T {
+                text: "\{root.count}";
+                font-size: 12px;
+                font-weight: 650;
+                color: Theme.muted;
+            }
+        }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+    }
+    if link != "": Rectangle {
+        width: link-row.preferred-width;
+        link-row := HorizontalLayout {
+            spacing: 4px;
+            T {
+                text: root.link;
+                font-size: 13px;
+                font-weight: 600;
+                color: link-ta.has-hover ? Theme.sky : Theme.blue;
+            }
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    d: Icons.chevron-right;
+                    width: 14px;
+                    height: 14px;
+                    color: link-ta.has-hover ? Theme.sky : Theme.blue;
+                }
+            }
+        }
+        link-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.link-clicked();
+            }
+        }
     }
 }
 
@@ -87,6 +132,25 @@ export component Lede inherits T {
     vertical-alignment: top;
 }
 
+// A round play button in the logo's gradient.
+component PlayDisc inherits Rectangle {
+    in property <length> size: 52px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: Theme.grad-btn;
+    drop-shadow-blur: 22px;
+    drop-shadow-color: #2f8bff80;
+    Icon {
+        x: (parent.width - self.width) / 2 + root.size * 0.04;
+        d: Icons.play;
+        width: root.size * 0.42;
+        height: self.width;
+        filled: true;
+        color: Theme.on-blue;
+    }
+}
+
 // Continue watching card (16:9).
 export component WideCard inherits Rectangle {
     in property <ContinueCard> item;
@@ -94,89 +158,91 @@ export component WideCard inherits Rectangle {
     width: 320px;
     height: 180px;
     Rectangle {
-        y: ta.has-hover ? -2px : 0px;
-        animate y { duration: 150ms; easing: ease; }
+        y: ta.has-hover ? -3px : 0px;
+        animate y { duration: 180ms; easing: ease-out; }
         width: parent.width;
         height: parent.height;
-        border-radius: Theme.radius;
-        clip: true;
+        border-radius: 14px;
         background: Theme.panel;
-        Art {
-            width: parent.width;
-            height: parent.height;
-            img: item.img;
-            has-img: item.has-img;
-            c1: item.c1;
-            c2: item.c2;
-            show-initials: false;
-        }
+        drop-shadow-blur: ta.has-hover ? 26px : 0px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: #00000099;
         Rectangle {
-            background: @linear-gradient(180deg, #05080f00 30%, #05080feb 100%);
-        }
-        // The next episode, not one you're part way through.
-        if item.next: Rectangle {
-            x: 12px;
-            y: 12px;
-            width: next-label.preferred-width + 18px;
-            height: 22px;
-            border-radius: 11px;
-            background: #070a12d9;
-            border-width: 1px;
-            border-color: #4cb8ff66;
-            next-label := T {
-                x: 9px;
+            border-radius: 14px;
+            clip: true;
+            background: Theme.panel;
+            Art {
+                width: parent.width;
                 height: parent.height;
-                text: "Up next";
-                font-size: 11.5px;
-                font-weight: 700;
-                color: Theme.blue;
+                img: item.img;
+                has-img: item.has-img;
+                c1: item.c1;
+                c2: item.c2;
+                show-initials: false;
             }
-        }
-        Rectangle {
-            x: parent.width - 48px;
-            y: 12px;
-            width: 36px;
-            height: 36px;
-            border-radius: 18px;
-            background: #4cb8ffe6;
-            opacity: ta.has-hover ? 1 : 0;
-            animate opacity { duration: 150ms; }
-            Icon {
-                d: Icons.play;
-                filled: true;
-                color: #04101f;
+            Rectangle {
+                background: @linear-gradient(180deg, #070b1400 25%, #070b14f0 100%);
             }
-        }
-        VerticalLayout {
-            x: 14px;
-            width: parent.width - 28px;
-            height: self.preferred-height;
-            y: parent.height - self.height - 14px;
-            T {
-                text: item.show;
-                font-size: 15px;
-                font-weight: 700;
-                overflow: elide;
+            // The next episode, not one you're part way through.
+            if item.next: Rectangle {
+                x: 12px;
+                y: 12px;
+                width: next-label.preferred-width + 20px;
+                height: 24px;
+                border-radius: 12px;
+                background: #070b14d9;
+                border-width: 1px;
+                border-color: #4cb8ff66;
+                next-label := T {
+                    x: 10px;
+                    height: parent.height;
+                    text: "Up next";
+                    font-size: 11.5px;
+                    font-weight: 700;
+                    color: Theme.blue;
+                }
             }
-            T {
-                text: item.ep;
-                font-size: 13px;
-                color: Theme.muted;
-                overflow: elide;
+            PlayDisc {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 18px;
+                opacity: ta.has-hover ? 1 : 0;
+                animate opacity { duration: 160ms; }
             }
-            // The bar's room is kept on every card, so their text lines up.
             VerticalLayout {
-                padding-top: 8px;
-                ProgressBar {
-                    pct: item.pct;
-                    opacity: item.pct > 0 && !item.next ? 1 : 0;
+                x: 14px;
+                width: parent.width - 28px;
+                height: self.preferred-height;
+                y: parent.height - self.height - 14px;
+                spacing: 1px;
+                T {
+                    text: item.show;
+                    font-size: 15px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                T {
+                    text: item.ep;
+                    font-size: 12.5px;
+                    color: #b8c5dd;
+                    overflow: elide;
+                }
+            }
+            // Where you are, along the card's bottom edge.
+            if item.pct > 0 && !item.next: Rectangle {
+                y: parent.height - 3px;
+                height: 3px;
+                background: #ffffff24;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * Math.clamp(item.pct / 100, 0, 1);
+                    background: @linear-gradient(90deg, Theme.blue-2 0%, Theme.sky 100%);
                 }
             }
         }
         Rectangle {
-            border-radius: Theme.radius;
+            border-radius: 14px;
             border-width: 1px;
-            border-color: ta.has-hover ? #4cb8ff80 : Theme.line;
+            border-color: ta.has-hover ? Theme.blue-ring : #ffffff12;
         }
     }
     ta := TouchArea {
@@ -193,8 +259,8 @@ export component SpotlightCard inherits Rectangle {
     in property <Spotlight> item;
     callback play();
     callback open();
-    height: 300px;
-    border-radius: 16px;
+    height: 380px;
+    border-radius: Theme.radius-xl;
     clip: true;
     background: Theme.panel;
     // A wide banner fills the card; with a poster, the show's colours do.
@@ -209,24 +275,36 @@ export component SpotlightCard inherits Rectangle {
     }
     // Dark behind the text (left) and at the bottom edge.
     Rectangle {
-        background: @linear-gradient(90deg, #070a12f5 0%, #070a12c4 36%, #070a1240 70%, #070a1200 100%);
+        background: @linear-gradient(90deg, #070b14fa 0%, #070b14d9 32%, #070b1459 66%, #070b1400 100%);
     }
     Rectangle {
-        background: @linear-gradient(180deg, #070a1200 55%, #070a1299 100%);
+        background: @linear-gradient(180deg, #070b1400 50%, #070b14b3 100%);
     }
     // A poster (not wide) stands at the right, uncropped.
     if item.has-img && !item.wide: Rectangle {
-        y: 24px;
-        height: parent.height - 48px;
+        y: 30px;
+        height: parent.height - 60px;
         width: self.height / 1.5;
-        x: parent.width - self.width - 40px;
-        border-radius: 12px;
-        clip: true;
-        Image {
-            width: parent.width;
-            height: parent.height;
-            source: item.img;
-            image-fit: cover;
+        x: parent.width - self.width - 48px;
+        border-radius: 14px;
+        background: Theme.panel;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #000000b3;
+        Rectangle {
+            border-radius: 14px;
+            clip: true;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: item.img;
+                image-fit: cover;
+            }
+        }
+        Rectangle {
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: #ffffff1f;
         }
     }
     TouchArea {
@@ -236,21 +314,31 @@ export component SpotlightCard inherits Rectangle {
         }
     }
     VerticalLayout {
-        x: 36px;
-        width: Math.min(parent.width * 0.56, 660px);
+        x: 44px;
+        width: Math.min(parent.width * 0.55, 640px);
         height: self.preferred-height;
-        y: (parent.height - self.height) / 2;
-        spacing: 6px;
-        T {
-            text: item.next ? "UP NEXT" : "CONTINUE WATCHING";
-            font-size: 11.5px;
-            font-weight: 800;
-            letter-spacing: 1.2px;
-            color: Theme.blue;
+        y: parent.height - self.height - 40px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: Theme.grad;
+                }
+            }
+            Overline {
+                text: item.next ? "UP NEXT" : "CONTINUE WATCHING";
+            }
         }
         T {
             text: item.show;
-            font-size: 30px;
+            font-family: Theme.font-display;
+            font-size: 38px;
             font-weight: 800;
             wrap: word-wrap;
             overflow: elide;
@@ -258,37 +346,40 @@ export component SpotlightCard inherits Rectangle {
             // Wrapped text asks for all its lines as its minimum: 0 lets it stop
             // at two (the second ends in "…").
             min-height: 0px;
-            max-height: 84px;
+            max-height: 100px;
         }
         T {
             text: item.ep;
-            color: #c9d4ea;
+            font-size: 15px;
+            color: #cfd9ee;
             overflow: elide;
         }
         if item.left != "": HorizontalLayout {
-            padding-top: 6px;
-            spacing: 10px;
+            padding-top: 4px;
+            spacing: 12px;
             alignment: start;
             if item.pct > 0 && !item.next: VerticalLayout {
                 alignment: center;
                 ProgressBar {
-                    width: 220px;
+                    width: 240px;
+                    height: 4px;
                     pct: item.pct;
                 }
             }
             T {
                 text: item.left;
-                font-size: 12.5px;
+                font-size: 13px;
                 color: Theme.muted;
             }
         }
         HorizontalLayout {
             padding-top: 14px;
-            spacing: 10px;
+            spacing: 12px;
             alignment: start;
             Btn {
                 text: item.label;
                 kind: "primary";
+                size: "large";
                 icon: Icons.play;
                 icon-filled: true;
                 clicked => {
@@ -296,8 +387,9 @@ export component SpotlightCard inherits Rectangle {
                 }
             }
             Btn {
-                text: "Show";
-                kind: "ghost";
+                text: "Show details";
+                size: "large";
+                icon: Icons.info;
                 clicked => {
                     root.open();
                 }
@@ -305,22 +397,29 @@ export component SpotlightCard inherits Rectangle {
         }
     }
     Rectangle {
-        border-radius: 16px;
+        border-radius: Theme.radius-xl;
         border-width: 1px;
-        border-color: Theme.line;
+        border-color: #ffffff14;
     }
 }
 
-// Poster card (2:3 art, title, episode count).
+// Poster card (2:3 art, title, episode count). On the art: how much is
+// watched (a line along the bottom), a check when all of it is, and on
+// Discover a check when it is in your library.
 export component PosterCard inherits Rectangle {
     in property <ShowCard> show;
     callback clicked();
     property <length> art-h: self.width * 1.5;
     Rectangle {
-        y: ta.has-hover ? -3px : 0px;
-        animate y { duration: 150ms; easing: ease; }
+        y: ta.has-hover ? -4px : 0px;
+        animate y { duration: 180ms; easing: ease-out; }
         width: parent.width;
         height: art-h;
+        border-radius: Theme.radius;
+        background: Theme.panel;
+        drop-shadow-blur: ta.has-hover ? 28px : 0px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: #000000a6;
         Art {
             width: parent.width;
             height: parent.height;
@@ -331,10 +430,69 @@ export component PosterCard inherits Rectangle {
             c2: show.c2;
             initials: show.initials;
         }
+        if show.pct > 0 && !show.done: Rectangle {
+            x: 10px;
+            y: parent.height - 13px;
+            width: parent.width - 20px;
+            height: 4px;
+            border-radius: 2px;
+            background: #070b14b3;
+            Rectangle {
+                x: 0;
+                width: parent.width * Math.clamp(show.pct / 100, 0, 1);
+                border-radius: 2px;
+                background: @linear-gradient(90deg, Theme.blue-2 0%, Theme.sky 100%);
+            }
+        }
+        if show.done: Rectangle {
+            x: parent.width - self.width - 9px;
+            y: 9px;
+            width: 26px;
+            height: 26px;
+            border-radius: 13px;
+            background: #070b14cc;
+            border-width: 1px;
+            border-color: #4fd6a280;
+            Icon {
+                d: Icons.check;
+                width: 14px;
+                height: 14px;
+                color: Theme.good;
+            }
+        }
+        if show.owned: Rectangle {
+            x: 9px;
+            y: 9px;
+            width: owned-row.preferred-width + 18px;
+            height: 24px;
+            border-radius: 12px;
+            background: #070b14d9;
+            border-width: 1px;
+            border-color: #4cb8ff66;
+            owned-row := HorizontalLayout {
+                x: 8px;
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        d: Icons.check;
+                        width: 12px;
+                        height: 12px;
+                        color: Theme.blue;
+                    }
+                }
+                T {
+                    text: "In library";
+                    font-size: 11.5px;
+                    font-weight: 700;
+                    color: Theme.blue;
+                }
+            }
+        }
         Rectangle {
             border-radius: Theme.radius;
             border-width: 1px;
-            border-color: ta.has-hover ? #4cb8ff8c : Theme.line;
+            border-color: ta.has-hover ? Theme.blue-ring : #ffffff12;
         }
     }
     // The title takes two lines when it needs them, then ends in "…".
@@ -348,6 +506,7 @@ export component PosterCard inherits Rectangle {
         T {
             text: show.title;
             font-weight: 650;
+            color: ta.has-hover ? #ffffff : Theme.text;
             wrap: word-wrap;
             overflow: elide;
             vertical-alignment: top;
@@ -363,11 +522,14 @@ export component PosterCard inherits Rectangle {
             T {
                 text: show.sub;
                 font-size: 12.5px;
-                color: Theme.faint;
+                color: Theme.muted;
                 overflow: elide;
             }
-            if show.preset: Badge {
-                text: "preset";
+            if show.preset: VerticalLayout {
+                alignment: center;
+                Badge {
+                    text: "preset";
+                }
             }
         }
     }
@@ -379,17 +541,18 @@ export component PosterCard inherits Rectangle {
     }
 }
 
-// .grid: auto-fill columns of at least 170 px, 20 px gaps.
+// Auto-fill columns of at least 170 px, 22 px gaps.
 export component PosterGrid inherits Rectangle {
     in property <[ShowCard]> shows;
     callback open(string);
-    property <int> cols: Math.max(1, Math.floor((self.width + 20px) / 190px));
-    property <length> cw: (self.width - 20px * (cols - 1)) / cols;
+    property <length> gap: 22px;
+    property <int> cols: Math.max(1, Math.floor((self.width + gap) / 192px));
+    property <length> cw: (self.width - gap * (cols - 1)) / cols;
     property <length> ch: cw * 1.5 + CardSize.poster-text;
-    height: shows.length == 0 ? 0px : Math.ceil(shows.length / cols) * (ch + 20px) - 20px;
+    height: shows.length == 0 ? 0px : Math.ceil(shows.length / cols) * (ch + gap) - gap;
     for s[i] in shows: PosterCard {
-        x: Math.mod(i, cols) * (cw + 20px);
-        y: Math.floor(i / cols) * (ch + 20px);
+        x: Math.mod(i, cols) * (cw + gap);
+        y: Math.floor(i / cols) * (ch + gap);
         width: cw;
         height: ch;
         show: s;
@@ -399,23 +562,50 @@ export component PosterGrid inherits Rectangle {
     }
 }
 
-// .empty: dashed box with a call to action.
+// An empty page or section: an icon in the logo's ring, what's missing, and
+// up to two things to do about it.
 export component EmptyBox inherits Rectangle {
     in property <string> title;
     in property <string> body;
     in property <string> action;
+    in property <string> action2;
+    in property <string> icon: Icons.library;
     callback act();
-    border-radius: 18px;
+    callback act2();
+    border-radius: Theme.radius-xl;
     border-width: 1px;
-    border-color: #2a3a60;
-    background: #11182980;
+    border-color: Theme.line;
+    background: @linear-gradient(180deg, #0e1526d9 0%, #0a1020b3 100%);
     VerticalLayout {
-        padding: 48px;
-        spacing: 6px;
+        padding: 52px;
+        spacing: 8px;
         alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            padding-bottom: 10px;
+            Rectangle {
+                width: 64px;
+                height: 64px;
+                border-radius: 32px;
+                background: Theme.grad;
+                Rectangle {
+                    width: 60px;
+                    height: 60px;
+                    border-radius: 30px;
+                    background: Theme.panel-2;
+                    Icon {
+                        d: root.icon;
+                        width: 26px;
+                        height: 26px;
+                        color: Theme.blue;
+                    }
+                }
+            }
+        }
         T {
             text: root.title;
-            font-size: 18px;
+            font-family: Theme.font-display;
+            font-size: 20px;
             font-weight: 700;
             horizontal-alignment: center;
         }
@@ -425,32 +615,39 @@ export component EmptyBox inherits Rectangle {
             wrap: word-wrap;
             horizontal-alignment: center;
         }
-        if action != "": HorizontalLayout {
+        if action != "" || action2 != "": HorizontalLayout {
             padding-top: 18px;
+            spacing: 10px;
             alignment: center;
-            Btn {
+            if action != "": Btn {
                 text: root.action;
                 kind: "primary";
                 clicked => {
                     root.act();
                 }
             }
+            if action2 != "": Btn {
+                text: root.action2;
+                clicked => {
+                    root.act2();
+                }
+            }
         }
     }
 }
 
-// .list .item: a panel row (folder lines, settings switches).
+// A panel row (folder lines, settings switches).
 export component ListItem inherits Rectangle {
-    border-radius: 10px;
+    border-radius: Theme.radius;
     background: Theme.panel;
     border-width: 1px;
     border-color: Theme.line;
-    min-height: 48px;
+    min-height: 52px;
     HorizontalLayout {
         padding-left: 16px;
         padding-right: 16px;
-        padding-top: 6px;
-        padding-bottom: 6px;
+        padding-top: 8px;
+        padding-bottom: 8px;
         spacing: 14px;
         @children
     }

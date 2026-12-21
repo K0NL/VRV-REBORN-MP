@@ -1,8 +1,7 @@
-// Home, Library, Show and Settings pages (web UI: homePage/libraryPage/
-// showPage/settingsPage in app.js).
+// Home, Library, Show and Settings pages.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, Spotlight, TmdbInfo } from "structs.slint";
-import { T, Icon, Btn, Toggle, ProgressBar, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu, Seg } from "widgets.slint";
+import { ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, Spotlight, TmdbInfo } from "structs.slint";
+import { T, Icon, Btn, Toggle, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu, Seg, Overline, Pill, Card, SettingRow, Divider } from "widgets.slint";
 import { Art, H1, H2, Lede, WideCard, PosterCard, PosterGrid, EmptyBox, ListItem, SpotlightCard, CardSize } from "cards.slint";
 
 // A key pasted in Settings: shown as dots, Enter saves it.
@@ -10,14 +9,14 @@ component KeyBox inherits Rectangle {
     in property <string> placeholder;
     in-out property <string> text;
     callback accepted(string);
-    height: 34px;
-    border-radius: 9px;
+    height: 38px;
+    border-radius: 10px;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.blue : Theme.line;
+    border-color: input.has-focus ? Theme.blue-ring : Theme.line;
     background: Theme.well;
     input := TextInput {
-        x: 10px;
-        width: parent.width - 20px;
+        x: 12px;
+        width: parent.width - 24px;
         height: parent.height;
         vertical-alignment: center;
         text <=> root.text;
@@ -31,14 +30,42 @@ component KeyBox inherits Rectangle {
         }
     }
     if root.text == "": T {
-        x: 10px;
-        width: parent.width - 20px;
+        x: 12px;
+        width: parent.width - 24px;
         height: parent.height;
         vertical-alignment: center;
         text: root.placeholder;
         color: Theme.faint;
         font-size: 13px;
         overflow: elide;
+    }
+}
+
+// A page's scroll area: its content at the page's margins, a thumb at the right.
+component Page inherits Rectangle {
+    in-out property <length> scroll <=> fl.content-y;
+    in property <length> pad-top: 36px;
+    fl := Flickable {
+        // Its own size, so Slint doesn't hand the content's height on as this
+        // area's largest: content shorter than the window would cap the window.
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: lay.preferred-height;
+        lay := VerticalLayout {
+            width: fl.width;
+            padding-left: Theme.page-pad;
+            padding-right: Theme.page-pad;
+            padding-top: root.pad-top;
+            padding-bottom: 64px;
+            @children
+        }
+    }
+    ScrollThumb {
+        x: parent.width - 9px;
+        content-y: fl.content-y;
+        content-height: fl.content-height;
+        view-height: fl.height;
     }
 }
 
@@ -52,121 +79,180 @@ export component HomePage inherits Rectangle {
     in property <[ShowCard]> fresh;
     in property <int> show-count;
     in property <int> folder-count;
-    in-out property <length> scroll <=> fl.content-y;
+    in-out property <length> scroll;
     callback play(string);
     callback open-show(string);
     callback add-folder();
     callback library();
+    callback discover();
+    callback open-file();
     // Posters in the rows: Discover's size.
     property <length> pw: 168px;
     property <length> ph: pw * 1.5 + CardSize.poster-text;
-    fl := Flickable {
-        content-width: self.width;
-        content-height: lay.preferred-height;
-        lay := VerticalLayout {
-            width: fl.width;
-            padding-left: 34px;
-            padding-right: 34px;
-            padding-top: 24px;
-            padding-bottom: 60px;
-            if spotlight.on: SpotlightCard {
-                item: spotlight;
-                play => {
-                    root.play(spotlight.file);
-                }
-                open => {
-                    root.open-show(spotlight.key);
-                }
+    Page {
+        scroll <=> root.scroll;
+        pad-top: 28px;
+        if spotlight.on: SpotlightCard {
+            item: spotlight;
+            play => {
+                root.play(spotlight.file);
             }
-            if continue-items.length > 0: H2 {
-                text: "Continue watching";
-                count: continue-items.length;
+            open => {
+                root.open-show(spotlight.key);
             }
-            if continue-items.length > 0: SideRow {
-                height: 190px;
-                // The middle of the 180 px cards, under the row's 4 px top.
-                arrow-y: 74px;
-                for c in continue-items: WideCard {
-                    item: c;
-                    clicked => {
-                        root.play(c.file);
+        }
+        // Nothing to go on with yet: a welcome, and where to start.
+        if !spotlight.on && show-count > 0: Rectangle {
+            height: 150px;
+            border-radius: Theme.radius-xl;
+            clip: true;
+            background: @linear-gradient(120deg, #13254a 0%, #0e1526 55%, #0b1120 100%);
+            Rectangle {
+                property <length> r: 360px;
+                x: parent.width - r * 1.2;
+                y: -r * 0.9;
+                width: r * 2;
+                height: r * 2;
+                background: @radial-gradient(circle, #2f8bff40 0%, #2f8bff00 70%);
+            }
+            HorizontalLayout {
+                padding-left: 36px;
+                padding-right: 36px;
+                spacing: 24px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Overline {
+                        text: "WELCOME BACK";
+                    }
+                    T {
+                        text: "Pick something to watch";
+                        font-family: Theme.font-display;
+                        font-size: 28px;
+                        font-weight: 800;
+                    }
+                    T {
+                        text: show-count == 1 ? "There is 1 show in your library." : "There are \{show-count} shows in your library.";
+                        color: Theme.muted;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Btn {
+                            text: "Open your library";
+                            kind: "primary";
+                            size: "large";
+                            icon: Icons.library;
+                            clicked => {
+                                root.library();
+                            }
+                        }
+                        Btn {
+                            text: "Discover";
+                            size: "large";
+                            icon: Icons.discover;
+                            clicked => {
+                                root.discover();
+                            }
+                        }
                     }
                 }
             }
-            if recent.length > 0: H2 {
-                text: "Recently added";
+            Rectangle {
+                border-radius: Theme.radius-xl;
+                border-width: 1px;
+                border-color: #ffffff14;
             }
-            if recent.length > 0: SideRow {
-                height: root.ph + 6px;
-                spacing: 18px;
-                arrow-y: root.pw * 0.75 - 20px;
-                for s in recent: PosterCard {
-                    width: root.pw;
-                    height: root.ph;
-                    show: s;
-                    clicked => {
-                        root.open-show(s.key);
-                    }
-                }
-            }
-            if fresh.length > 0: H2 {
-                text: "Not started yet";
-            }
-            if fresh.length > 0: SideRow {
-                height: root.ph + 6px;
-                spacing: 18px;
-                arrow-y: root.pw * 0.75 - 20px;
-                for s in fresh: PosterCard {
-                    width: root.pw;
-                    height: root.ph;
-                    show: s;
-                    clicked => {
-                        root.open-show(s.key);
-                    }
-                }
-            }
-            // Shows, but nothing in progress, new or unstarted.
-            if show-count > 0 && !spotlight.on && recent.length == 0 && fresh.length == 0: VerticalLayout {
-                padding-top: 40px;
-                EmptyBox {
-                    title: "You’re all caught up";
-                    body: "You’ve watched every show in your library. Pick one to watch again, or add more to your folders.";
-                    action: "Open your library";
-                    act => {
-                        root.library();
-                    }
-                }
-            }
-            if show-count > 0: HorizontalLayout {
-                padding-top: 30px;
-                alignment: start;
-                Btn {
-                    text: show-count == 1 ? "Your show in the library" : "All \{show-count} shows in your library";
-                    kind: "ghost";
-                    icon: Icons.chevron-right;
-                    clicked => {
-                        root.library();
-                    }
-                }
-            }
-            if show-count == 0: VerticalLayout {
-                padding-top: 40px;
-                EmptyBox {
-                    title: folder-count == 0 ? "Your library is empty" : "No videos in your folders yet";
-                    body: folder-count == 0 ? "Add the folders where you keep anime and shows. VRV groups files into shows by folder and remembers where you stopped." : "VRV found no video files in the folders you added. Add a folder that has some; Settings › Library lists them.";
-                    action: "Add a folder";
-                    act => {
-                        root.add-folder();
-                    }
+        }
+        if continue-items.length > 0: H2 {
+            text: "Continue watching";
+            count: continue-items.length;
+        }
+        if continue-items.length > 0: SideRow {
+            height: 192px;
+            // The middle of the 180 px cards, under the row's 6 px top.
+            arrow-y: 75px;
+            for c in continue-items: WideCard {
+                item: c;
+                clicked => {
+                    root.play(c.file);
                 }
             }
         }
-    }
-    ScrollThumb {
-        x: parent.width - 10px;
-        content-y: fl.content-y;
-        content-height: fl.content-height;
-        view-height: fl.height;
+        if recent.length > 0: H2 {
+            text: "Recently added";
+            link: "Library";
+            link-clicked => {
+                root.library();
+            }
+        }
+        if recent.length > 0: SideRow {
+            height: root.ph + 8px;
+            spacing: 20px;
+            arrow-y: root.pw * 0.75 - 15px;
+            for s in recent: PosterCard {
+                width: root.pw;
+                height: root.ph;
+                show: s;
+                clicked => {
+                    root.open-show(s.key);
+                }
+            }
+        }
+        if fresh.length > 0: H2 {
+            text: "Not started yet";
+        }
+        if fresh.length > 0: SideRow {
+            height: root.ph + 8px;
+            spacing: 20px;
+            arrow-y: root.pw * 0.75 - 15px;
+            for s in fresh: PosterCard {
+                width: root.pw;
+                height: root.ph;
+                show: s;
+                clicked => {
+                    root.open-show(s.key);
+                }
+            }
+        }
+        // Shows, but nothing in progress, new or unstarted.
+        if show-count > 0 && !spotlight.on && recent.length == 0 && fresh.length == 0: VerticalLayout {
+            padding-top: 28px;
+            EmptyBox {
+                icon: Icons.check;
+                title: "You’re all caught up";
+                body: "You’ve watched every show in your library. Pick one to watch again, find something new in Discover, or add more to your folders.";
+                action: "Open your library";
+                action2: "Discover";
+                act => {
+                    root.library();
+                }
+                act2 => {
+                    root.discover();
+                }
+            }
+        }
+        if show-count == 0: VerticalLayout {
+            padding-top: 8px;
+            EmptyBox {
+                icon: Icons.folder;
+                title: folder-count == 0 ? "Welcome to VRV" : "No videos in your folders yet";
+                body: folder-count == 0 ? "Add the folders where you keep anime, films and shows. VRV groups the files into shows by folder, finds their covers and remembers where you stopped. Or just open a video file." : "VRV found no video files in the folders you added. Add a folder that has some; Settings › Library lists them.";
+                action: "Add a folder";
+                action2: "Open a file";
+                act => {
+                    root.add-folder();
+                }
+                act2 => {
+                    root.open-file();
+                }
+            }
+        }
     }
 }
 
@@ -180,9 +266,17 @@ component FolderRow inherits ListItem {
     callback kind-changed(int);
     if with-icon: VerticalLayout {
         alignment: center;
-        Icon {
-            d: Icons.folder;
-            color: Theme.muted;
+        Rectangle {
+            width: 34px;
+            height: 34px;
+            border-radius: 9px;
+            background: Theme.blue-soft;
+            Icon {
+                d: Icons.folder;
+                width: 17px;
+                height: 17px;
+                color: Theme.blue;
+            }
         }
     }
     T {
@@ -191,19 +285,27 @@ component FolderRow inherits ListItem {
         text: folder;
         overflow: elide;
     }
-    if root.kind >= 0: Seg {
-        width: 230px;
-        options: [{ value: "0", label: "Anime" }, { value: "1", label: "Films and TV" }];
-        value: root.kind == 1 ? "1" : "0";
-        selected(v) => {
-            root.kind-changed(v == "1" ? 1 : 0);
+    if root.kind >= 0: VerticalLayout {
+        alignment: center;
+        Seg {
+            width: 230px;
+            options: [{ value: "0", label: "Anime" }, { value: "1", label: "Films and TV" }];
+            value: root.kind == 1 ? "1" : "0";
+            selected(v) => {
+                root.kind-changed(v == "1" ? 1 : 0);
+            }
         }
     }
-    Btn {
-        text: "Remove";
-        kind: "ghost";
-        clicked => {
-            root.remove();
+    VerticalLayout {
+        alignment: center;
+        Btn {
+            text: "Remove";
+            kind: "ghost";
+            size: "small";
+            icon: Icons.trash;
+            clicked => {
+                root.remove();
+            }
         }
     }
 }
@@ -211,184 +313,198 @@ component FolderRow inherits ListItem {
 // Every show, searchable, sorted and filtered (the Rust side does those and
 // fills `shows`). The folders it reads are in Settings › Library.
 export component LibraryPage inherits Rectangle {
-    // The shows to show (after the search and the filter) and how many the
+    // The shows to show (after the search and the filters) and how many the
     // library has; sort: 0 A to Z, 1 recently watched, 2 recently added,
     // 3 release year (newest first); filter: 0 all, 1 in progress, 2 not
-    // started, 3 finished.
+    // started, 3 finished; kind: 0 all, 1 anime, 2 films and TV (kinds: the
+    // library has both, so the switch shows).
     in property <[ShowCard]> shows;
     in property <int> total;
     in property <int> folder-count;
     in property <int> sort;
     in property <int> filter;
+    in property <int> kind;
+    in property <bool> kinds;
     in-out property <string> query;
-    in-out property <length> scroll <=> fl.content-y;
+    in-out property <length> scroll;
     callback open-show(string);
     callback add-folder();
     callback folders();
     callback query-edited(string);
     callback sort-changed(int);
     callback filter-changed(int);
-    fl := Flickable {
-        content-width: self.width;
-        content-height: lay.preferred-height;
-        lay := VerticalLayout {
-            width: fl.width;
-            padding-left: 34px;
-            padding-right: 34px;
-            padding-top: 28px;
-            padding-bottom: 60px;
-            HorizontalLayout {
-                spacing: 12px;
-                alignment: start;
+    callback kind-changed(int);
+    Page {
+        scroll <=> root.scroll;
+        HorizontalLayout {
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
                 H1 {
                     text: "Library";
                 }
-                if total > 0: T {
-                    text: total == 1 ? "1 show" : "\{total} shows";
-                    color: Theme.faint;
-                    font-size: 15px;
-                    vertical-alignment: center;
+                T {
+                    text: total == 0 ? "Your folders, as shows" : shows.length != total ? "\{shows.length} of \{total} shows" : total == 1 ? "1 show" : "\{total} shows";
+                    color: Theme.muted;
                 }
             }
-            if total > 0: HorizontalLayout {
-                padding-top: 8px;
-                spacing: 8px;
-                SearchBox {
-                    width: Math.max(200px, Math.min(440px, root.width - 560px));
-                    placeholder: "Search your shows";
-                    text <=> root.query;
-                    edited(t) => {
-                        root.query-edited(t);
-                    }
-                    accepted(t) => {
-                        root.query-edited(t);
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Select {
-                        width: 190px;
-                        options: [
-                            { value: "az", label: "A to Z" },
-                            { value: "watched", label: "Recently watched" },
-                            { value: "added", label: "Recently added" },
-                            { value: "year", label: "Release year" },
-                        ];
-                        index: root.sort;
-                        selected(i) => {
-                            root.sort-changed(i);
-                        }
-                    }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                VerticalLayout {
-                    alignment: center;
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 10px;
                     Btn {
-                        text: "Folders…";
-                        kind: "ghost";
+                        text: "Folders";
                         icon: Icons.folder;
                         clicked => {
                             root.folders();
                         }
                     }
-                }
-            }
-            if total > 0: HorizontalLayout {
-                padding-top: 12px;
-                spacing: 6px;
-                alignment: start;
-                Chip {
-                    text: "All";
-                    on: root.filter == 0;
-                    clicked => {
-                        root.filter-changed(0);
-                    }
-                }
-                Chip {
-                    text: "In progress";
-                    on: root.filter == 1;
-                    clicked => {
-                        root.filter-changed(1);
-                    }
-                }
-                Chip {
-                    text: "Not started";
-                    on: root.filter == 2;
-                    clicked => {
-                        root.filter-changed(2);
-                    }
-                }
-                Chip {
-                    text: "Finished";
-                    on: root.filter == 3;
-                    clicked => {
-                        root.filter-changed(3);
-                    }
-                }
-                if shows.length != total: T {
-                    text: "  \{shows.length} of \{total}";
-                    color: Theme.faint;
-                    font-size: 12.5px;
-                }
-            }
-            if shows.length > 0: VerticalLayout {
-                padding-top: 22px;
-                PosterGrid {
-                    shows: shows;
-                    open(k) => {
-                        root.open-show(k);
-                    }
-                }
-            }
-            if total > 0 && shows.length == 0: VerticalLayout {
-                padding-top: 40px;
-                EmptyBox {
-                    title: "No shows match";
-                    body: root.query != "" ? "No show in your library has that in its name." : "None of your shows are in this group yet.";
-                    action: "Show all";
-                    act => {
-                        root.query = "";
-                        root.query-edited("");
-                        root.filter-changed(0);
-                    }
-                }
-            }
-            if total == 0: VerticalLayout {
-                padding-top: 40px;
-                EmptyBox {
-                    title: folder-count == 0 ? "Your library is empty" : "No videos in your folders yet";
-                    body: folder-count == 0 ? "Add the folders where you keep anime and shows. VRV groups files into shows by folder and remembers where you stopped." : "VRV found no video files in the folders you added. Add a folder that has some; Settings › Library lists them.";
-                    action: "Add a folder";
-                    act => {
-                        root.add-folder();
+                    Btn {
+                        text: "Add folder";
+                        kind: "primary";
+                        icon: Icons.plus;
+                        clicked => {
+                            root.add-folder();
+                        }
                     }
                 }
             }
         }
-    }
-    ScrollThumb {
-        x: parent.width - 10px;
-        content-y: fl.content-y;
-        content-height: fl.content-height;
-        view-height: fl.height;
+        if total > 0: HorizontalLayout {
+            padding-top: 22px;
+            spacing: 10px;
+            SearchBox {
+                horizontal-stretch: 1;
+                min-width: 180px;
+                max-width: 460px;
+                placeholder: "Search your shows";
+                text <=> root.query;
+                edited(t) => {
+                    root.query-edited(t);
+                }
+                accepted(t) => {
+                    root.query-edited(t);
+                }
+            }
+            if root.kinds: VerticalLayout {
+                alignment: center;
+                Seg {
+                    width: 250px;
+                    options: [{ value: "0", label: "All" }, { value: "1", label: "Anime" }, { value: "2", label: "Films & TV" }];
+                    value: "\{root.kind}";
+                    selected(v) => {
+                        root.kind-changed(v == "1" ? 1 : v == "2" ? 2 : 0);
+                    }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                Select {
+                    width: 190px;
+                    options: [
+                        { value: "az", label: "A to Z" },
+                        { value: "watched", label: "Recently watched" },
+                        { value: "added", label: "Recently added" },
+                        { value: "year", label: "Release year" },
+                    ];
+                    index: root.sort;
+                    selected(i) => {
+                        root.sort-changed(i);
+                    }
+                }
+            }
+        }
+        if total > 0: HorizontalLayout {
+            padding-top: 14px;
+            spacing: 8px;
+            alignment: start;
+            for f[i] in [
+                { value: "0", label: "All" },
+                { value: "1", label: "In progress" },
+                { value: "2", label: "Not started" },
+                { value: "3", label: "Finished" },
+            ]: Chip {
+                text: f.label;
+                on: root.filter == i;
+                clicked => {
+                    root.filter-changed(i);
+                }
+            }
+        }
+        if shows.length > 0: VerticalLayout {
+            padding-top: 26px;
+            PosterGrid {
+                shows: shows;
+                open(k) => {
+                    root.open-show(k);
+                }
+            }
+        }
+        if total > 0 && shows.length == 0: VerticalLayout {
+            padding-top: 32px;
+            EmptyBox {
+                icon: Icons.search;
+                title: "No shows match";
+                body: root.query != "" ? "No show in your library has “" + root.query + "” in its name." : "None of your shows are in this group yet.";
+                action: "Show all";
+                act => {
+                    root.query = "";
+                    root.query-edited("");
+                    root.filter-changed(0);
+                    root.kind-changed(0);
+                }
+            }
+        }
+        if total == 0: VerticalLayout {
+            padding-top: 28px;
+            EmptyBox {
+                icon: Icons.folder;
+                title: folder-count == 0 ? "Your library is empty" : "No videos in your folders yet";
+                body: folder-count == 0 ? "Add the folders where you keep anime, films and shows. VRV groups files into shows by folder and remembers where you stopped." : "VRV found no video files in the folders you added. Add a folder that has some; Settings › Library lists them.";
+                action: "Add a folder";
+                act => {
+                    root.add-folder();
+                }
+            }
+        }
     }
 }
 
-// .ep-row .w button
+// A quiet text button (an episode's Details, Mark watched).
 component SmallBtn inherits Rectangle {
     in property <string> text;
+    in property <string> icon;
+    out property <bool> hot: sta.has-hover;
     callback clicked();
-    height: 26px;
-    border-radius: 6px;
-    background: sta.has-hover ? Theme.line : transparent;
+    height: 30px;
+    border-radius: 8px;
+    background: sta.has-hover ? #ffffff14 : #ffffff08;
+    border-width: 1px;
+    border-color: sta.has-hover ? Theme.line-hover : #ffffff0f;
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 10px;
+        padding-right: 11px;
+        spacing: 6px;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                d: root.icon;
+                width: 13px;
+                height: 13px;
+                color: sta.has-hover ? Theme.text : Theme.muted;
+            }
+        }
         T {
             text: root.text;
             font-size: 12.5px;
+            font-weight: 600;
             color: sta.has-hover ? Theme.text : Theme.muted;
         }
     }
@@ -406,15 +522,27 @@ export component EpisodeDetails inherits VerticalLayout {
     in property <length> indent: 84px;
     padding-left: indent;
     padding-right: 18px;
-    padding-bottom: 14px;
-    spacing: 6px;
+    padding-bottom: 16px;
+    spacing: 8px;
     HorizontalLayout {
-        spacing: 14px;
+        spacing: 16px;
         alignment: start;
-        if ep.aired != "": T {
-            text: ep.aired;
-            color: Theme.muted;
-            font-size: 12.5px;
+        if ep.aired != "": HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    d: Icons.clock;
+                    width: 13px;
+                    height: 13px;
+                    color: Theme.muted;
+                }
+            }
+            T {
+                text: ep.aired;
+                color: Theme.muted;
+                font-size: 12.5px;
+            }
         }
         if ep.length != "": T {
             text: ep.length;
@@ -431,121 +559,227 @@ export component EpisodeDetails inherits VerticalLayout {
     T {
         max-width: 860px;
         text: ep.synopsis != "" ? ep.synopsis : "No episode summary on " + (ep.source != "" ? ep.source : "AniList or Kitsu") + " yet.";
-        color: ep.synopsis != "" ? #b9c6dd : Theme.faint;
+        color: ep.synopsis != "" ? #c3cee4 : Theme.faint;
         wrap: word-wrap;
         vertical-alignment: top;
     }
 }
 
-// One episode on the show page; the Details button opens its MyAnimeList/Kitsu info.
+// One episode on the show page: its picture (or number), title and state;
+// a click plays it. Details opens its MyAnimeList/Kitsu/TMDB info.
 component EpisodeRow inherits Rectangle {
     in property <EpRow> ep;
     in property <bool> open;
     callback play();
     callback watched(bool);
     callback details();
-    border-radius: 10px;
-    background: ta.has-hover || open ? Theme.panel-2 : Theme.panel;
+    // The row's buttons show under the mouse (and while it is open). Their
+    // own hover counts too, so they never flicker as the mouse reaches them.
+    property <bool> details-hot;
+    property <bool> hot: ta.has-hover || watch-btn.hot || (ep.has-details && details-hot);
+    border-radius: 14px;
+    background: ep.now ? Theme.blue-soft : hot || open ? Theme.panel-2 : #0e152699;
     border-width: 1px;
-    border-color: ta.has-hover ? #4cb8ff66 : open ? Theme.line-hover : transparent;
+    border-color: ep.now ? Theme.blue-ring : hot ? Theme.line-hover : open ? Theme.line : #ffffff0a;
+    animate background { duration: 120ms; }
     VerticalLayout {
-        top := Rectangle {
-        height: toprow.preferred-height;
-        // Under the buttons: a click elsewhere on the row plays it.
-        ta := TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
-                root.play();
+        Rectangle {
+            height: toprow.preferred-height;
+            // Under the buttons: a click elsewhere on the row plays it.
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.play();
+                }
             }
-        }
-        toprow := HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 14px;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            spacing: 14px;
-            T {
-                width: 56px;
-                text: ep.n;
-                color: Theme.blue;
-                font-weight: 800;
-                font-size: 16px;
-                horizontal-alignment: center;
-            }
-            HorizontalLayout {
-                horizontal-stretch: 1;
-                spacing: 12px;
-                if ep.has-thumb: Rectangle {
-                    width: 112px;
-                    height: 63px;
-                    border-radius: 7px;
+            toprow := HorizontalLayout {
+                padding: 10px;
+                padding-right: 16px;
+                spacing: 18px;
+                // The picture: the episode's still, else its number on the show's dark.
+                Rectangle {
+                    width: 144px;
+                    height: 81px;
+                    border-radius: 10px;
                     clip: true;
-                    background: Theme.well;
-                    Image {
+                    background: @linear-gradient(150deg, #1a2747 0%, #0c1324 100%);
+                    if ep.has-thumb: Image {
                         width: parent.width;
                         height: parent.height;
                         source: ep.thumb;
                         image-fit: cover;
+                        opacity: ep.watched ? 0.55 : 1;
+                    }
+                    if !ep.has-thumb: T {
+                        width: parent.width;
+                        height: parent.height;
+                        text: ep.n;
+                        font-family: Theme.font-display;
+                        font-size: 30px;
+                        font-weight: 800;
+                        color: ep.watched ? #ffffff40 : #ffffff8c;
+                        horizontal-alignment: center;
+                    }
+                    if ep.has-thumb: Rectangle {
+                        x: 6px;
+                        y: 6px;
+                        width: num.preferred-width + 14px;
+                        height: 20px;
+                        border-radius: 6px;
+                        background: #070b14cc;
+                        num := T {
+                            text: ep.n;
+                            font-size: 11.5px;
+                            font-weight: 750;
+                        }
+                    }
+                    if ep.watched: Rectangle {
+                        x: parent.width - self.width - 6px;
+                        y: 6px;
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: #070b14cc;
+                        Icon {
+                            d: Icons.check;
+                            width: 12px;
+                            height: 12px;
+                            color: Theme.good;
+                        }
+                    }
+                    if ep.pct > 0 && !ep.watched: Rectangle {
+                        y: parent.height - 4px;
+                        height: 4px;
+                        background: #070b14b3;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * Math.clamp(ep.pct / 100, 0, 1);
+                            background: @linear-gradient(90deg, Theme.blue-2 0%, Theme.sky 100%);
+                        }
+                    }
+                    // Under the mouse: a play button.
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 18px;
+                        background: Theme.grad-btn;
+                        opacity: root.hot ? 1 : 0;
+                        animate opacity { duration: 140ms; }
+                        Icon {
+                            x: (parent.width - self.width) / 2 + 1px;
+                            d: Icons.play;
+                            width: 15px;
+                            height: 15px;
+                            filled: true;
+                            color: Theme.on-blue;
+                        }
                     }
                 }
-                T {
+                VerticalLayout {
                     horizontal-stretch: 1;
-                    text: ep.title;
-                    color: ep.watched ? Theme.faint : Theme.text;
-                    overflow: elide;
-                }
-                // MyAnimeList marks it filler or a recap.
-                if ep.tag != "": VerticalLayout {
                     alignment: center;
-                    Rectangle {
-                        height: 18px;
-                        border-radius: 5px;
-                        background: #1c2742;
-                        HorizontalLayout {
-                            padding-left: 6px;
-                            padding-right: 6px;
-                            T {
-                                text: ep.tag;
-                                font-size: 10.5px;
-                                font-weight: 700;
-                                color: Theme.muted;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        T {
+                            horizontal-stretch: 1;
+                            text: ep.title;
+                            font-size: 15px;
+                            font-weight: 650;
+                            color: ep.watched && !ep.now ? Theme.muted : Theme.text;
+                            overflow: elide;
+                        }
+                        // MyAnimeList marks it filler or a recap.
+                        if ep.tag != "": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 20px;
+                                border-radius: 6px;
+                                background: #ffbf5c1f;
+                                border-width: 1px;
+                                border-color: #ffbf5c40;
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    T {
+                                        text: ep.tag;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: Theme.warn;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // The file's name under "Episode 5"; else when it aired, how long it is.
+                    if ep.sub != "": T {
+                        text: ep.sub;
+                        color: Theme.faint;
+                        font-size: 12.5px;
+                        overflow: elide;
+                    }
+                    if ep.sub == "" && (ep.aired != "" || ep.length != ""): T {
+                        text: ep.aired != "" && ep.length != "" ? ep.aired + "  ·  " + ep.length : ep.aired + ep.length;
+                        color: Theme.faint;
+                        font-size: 12.5px;
+                        overflow: elide;
+                    }
+                    if ep.state != "": HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        if ep.now: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: Theme.blue;
+                            }
+                        }
+                        T {
+                            text: ep.state;
+                            font-size: 12.5px;
+                            font-weight: ep.now || (ep.pct > 0 && !ep.watched) ? 650 : 500;
+                            color: ep.now ? Theme.blue : ep.watched ? Theme.good : Theme.sky;
+                        }
+                    }
+                }
+                Rectangle {
+                    opacity: root.hot || root.open ? 1 : 0;
+                    animate opacity { duration: 120ms; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        if ep.has-details: VerticalLayout {
+                            alignment: center;
+                            SmallBtn {
+                                text: open ? "Hide details" : "Details";
+                                icon: Icons.info;
+                                changed hot => {
+                                    root.details-hot = self.hot;
+                                }
+                                clicked => {
+                                    root.details();
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            watch-btn := SmallBtn {
+                                text: ep.watched ? "Unwatch" : "Mark watched";
+                                icon: Icons.check;
+                                clicked => {
+                                    root.watched(!ep.watched);
+                                }
                             }
                         }
                     }
                 }
             }
-            VerticalLayout {
-                width: 160px;
-                alignment: center;
-                if ep.pct > 0 && !ep.watched: ProgressBar {
-                    pct: ep.pct;
-                }
-            }
-            HorizontalLayout {
-                spacing: 2px;
-                alignment: end;
-                if ep.watched: T {
-                    text: "Watched";
-                    color: Theme.faint;
-                    font-size: 12.5px;
-                }
-                if ep.has-details: SmallBtn {
-                    text: open ? "Hide details" : "Details";
-                    clicked => {
-                        root.details();
-                    }
-                }
-                SmallBtn {
-                    text: ep.watched ? "Mark unwatched" : "Mark watched";
-                    clicked => {
-                        root.watched(!ep.watched);
-                    }
-                }
-            }
-        }
         }
         if open: EpisodeDetails {
             ep: ep;
+            indent: 172px;
         }
     }
 }
@@ -565,165 +799,227 @@ export component ShowPage inherits Rectangle {
     callback library();
     // The season menu picked another of this show's folders.
     callback season(int);
+    property <length> banner-h: 340px;
+    // Seasons as chips while they fit in a row, else a menu.
+    property <bool> season-chips: show.seasons.length * 190px < root.width - Theme.page-pad * 2;
     fl := Flickable {
+        // Its own size, so Slint doesn't hand the content's height on as this
+        // area's largest: content shorter than the window would cap the window.
+        width: parent.width;
+        height: parent.height;
         content-width: self.width;
         content-height: content.height;
         content := Rectangle {
             width: fl.width;
             height: lay.preferred-height;
-            // AniList banner, fading into the page (the web UI masked it).
-            if show.has-banner: Rectangle {
+            // The banner (AniList's or TMDB's), fading into the page; with
+            // none, the show's own colours.
+            Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width;
-                height: 240px;
-                opacity: 0.85;
+                height: root.banner-h;
                 clip: true;
-                Image {
+                if show.has-banner: Image {
                     width: parent.width;
                     height: parent.height;
                     source: show.banner;
                     image-fit: cover;
+                    opacity: 0.9;
+                }
+                if !show.has-banner: Rectangle {
+                    background: @linear-gradient(180deg, show.c2.transparentize(0.35) 0%, show.c2.transparentize(1) 100%);
+                }
+                if !show.has-banner: Rectangle {
+                    property <length> r: 520px;
+                    x: parent.width * 0.72 - r;
+                    y: -r * 1.05;
+                    width: r * 2;
+                    height: r * 2;
+                    background: @radial-gradient(circle, show.c1.transparentize(0.45) 0%, show.c1.transparentize(1) 70%);
                 }
                 Rectangle {
-                    background: @linear-gradient(180deg, #070a1200 30%, #070a12 100%);
+                    background: @linear-gradient(180deg, #070b1426 0%, #070b1480 55%, #070b14 100%);
+                }
+                Rectangle {
+                    background: @linear-gradient(90deg, #070b14b3 0%, #070b1400 50%);
                 }
             }
             // Over your own background, the banner's dark edge fades out
             // below it (it ends in the page's own colour).
-            if show.has-banner && root.custom-bg: Rectangle {
+            if root.custom-bg: Rectangle {
                 x: 0;
-                y: 240px;
+                y: root.banner-h;
                 width: parent.width;
-                height: 110px;
-                background: @linear-gradient(180deg, #070a12d9 0%, #070a1200 100%);
+                height: 120px;
+                background: @linear-gradient(180deg, #070b14d9 0%, #070b1400 100%);
             }
             lay := VerticalLayout {
                 x: 0;
                 y: 0;
                 width: parent.width;
-                padding-left: 34px;
-                padding-right: 34px;
-                padding-top: show.has-banner ? 120px : 28px;
-                padding-bottom: 60px;
+                padding-left: Theme.page-pad;
+                padding-right: Theme.page-pad;
+                padding-top: 22px;
+                padding-bottom: 64px;
+                HorizontalLayout {
+                    alignment: start;
+                    Btn {
+                        text: "Library";
+                        kind: "ghost";
+                        size: "small";
+                        icon: Icons.chevron-left;
+                        clicked => {
+                            root.library();
+                        }
+                    }
+                }
                 if !show.found: VerticalLayout {
                     padding-top: 40px;
                     EmptyBox {
+                        icon: Icons.search;
                         title: "Show not found";
-                        body: "";
-                        action: "Back to library";
+                        body: "It may have been moved or deleted from your folders.";
+                        action: "Back to the library";
                         act => {
                             root.library();
                         }
                     }
                 }
                 if show.found: HorizontalLayout {
-                    spacing: 28px;
-                    alignment: stretch;
+                    padding-top: 110px;
+                    spacing: 32px;
                     VerticalLayout {
-                    alignment: end;
-                    Rectangle {
-                        width: 180px;
-                        height: 270px;
-                        drop-shadow-blur: 40px;
-                        drop-shadow-offset-y: 18px;
-                        drop-shadow-color: #00000073;
-                        border-radius: Theme.radius;
-                        background: Theme.panel;
-                        Art {
-                            width: parent.width;
-                            height: parent.height;
-                            border-radius: Theme.radius;
-                            img: show.img;
-                            has-img: show.has-img;
-                            c1: show.c1;
-                            c2: show.c2;
-                            initials: show.initials;
-                        }
+                        alignment: end;
                         Rectangle {
-                            border-radius: Theme.radius;
-                            border-width: 1px;
-                            border-color: Theme.line;
+                            width: 200px;
+                            height: 300px;
+                            drop-shadow-blur: 44px;
+                            drop-shadow-offset-y: 20px;
+                            drop-shadow-color: #000000a6;
+                            border-radius: Theme.radius-l;
+                            background: Theme.panel;
+                            Art {
+                                width: parent.width;
+                                height: parent.height;
+                                border-radius: Theme.radius-l;
+                                img: show.img;
+                                has-img: show.has-img;
+                                c1: show.c1;
+                                c2: show.c2;
+                                initials: show.initials;
+                                initials-size: 44px;
+                            }
+                            Rectangle {
+                                border-radius: Theme.radius-l;
+                                border-width: 1px;
+                                border-color: #ffffff1f;
+                            }
                         }
-                    }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: end;
-                        H1 {
+                        spacing: 6px;
+                        T {
                             text: show.title;
+                            font-family: Theme.font-display;
+                            font-size: 36px;
+                            font-weight: 800;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            vertical-alignment: top;
+                            min-height: 0px;
+                            max-height: 96px;
                         }
                         if show.romaji != "": T {
                             text: show.romaji;
                             color: Theme.muted;
+                            font-size: 15px;
+                            overflow: elide;
                         }
                         HorizontalLayout {
-                            padding-top: 4px;
-                            spacing: 6px;
+                            padding-top: 2px;
+                            spacing: 10px;
                             alignment: start;
-                            Lede {
+                            T {
                                 text: show.facts;
-                                wrap: no-wrap;
+                                color: #c9d4ea;
                                 overflow: elide;
                             }
-                            if show.preset: T {
-                                text: "·";
-                                color: Theme.muted;
-                            }
-                            if show.preset: Badge {
-                                text: "own enhancement preset";
+                            if show.preset: VerticalLayout {
+                                alignment: center;
+                                Badge {
+                                    text: "own enhancement preset";
+                                }
                             }
                         }
                         if show.genres.length > 0: HorizontalLayout {
-                            padding-top: 10px;
+                            padding-top: 6px;
                             spacing: 6px;
                             alignment: start;
-                            for g in show.genres: Rectangle {
-                                height: 24px;
-                                border-radius: 12px;
-                                background: Theme.panel-2;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    T {
-                                        text: g;
-                                        color: Theme.muted;
-                                        font-size: 12px;
-                                        font-weight: 600;
+                            for g in show.genres: Pill {
+                                text: g;
+                            }
+                        }
+                        // Three lines, and More for the rest.
+                        if show.desc != "": VerticalLayout {
+                            padding-top: 8px;
+                            spacing: 4px;
+                            Rectangle {
+                                max-width: 880px;
+                                height: root.desc-open ? desc.preferred-height : Math.min(desc.preferred-height, 3 * one-line.preferred-height);
+                                clip: true;
+                                // One line of the same text, never shown: the clamp is three whole
+                                // lines (a part of a fourth must not peek out under it).
+                                one-line := T {
+                                    x: 0;
+                                    y: 0;
+                                    visible: false;
+                                    text: "Ag";
+                                }
+                                desc := T {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.width;
+                                    height: self.preferred-height;
+                                    text: show.desc;
+                                    color: #c3cee4;
+                                    wrap: word-wrap;
+                                    vertical-alignment: top;
+                                }
+                            }
+                            // Always there (a row that comes and goes would change the
+                            // column's width, which the text's height depends on).
+                            HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    width: more.preferred-width;
+                                    height: desc.preferred-height > 3 * one-line.preferred-height + 1px ? 22px : 0px;
+                                    visible: desc.preferred-height > 3 * one-line.preferred-height + 1px;
+                                    more := T {
+                                        text: root.desc-open ? "Less" : "More";
+                                        font-size: 13px;
+                                        font-weight: 650;
+                                        color: more-ta.has-hover ? Theme.sky : Theme.blue;
+                                    }
+                                    more-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.desc-open = !root.desc-open;
+                                        }
                                     }
                                 }
                             }
                         }
-                        if show.desc != "": Rectangle {
-                            max-width: 860px;
-                            height: root.desc-open ? desc.preferred-height + 12px : Math.min(desc.preferred-height, 60px) + 12px;
-                            clip: true;
-                            desc := T {
-                                x: 0;
-                                y: 12px;
-                                width: parent.width;
-                                height: self.preferred-height;
-                                text: show.desc;
-                                color: #b9c6dd;
-                                wrap: word-wrap;
-                                vertical-alignment: top;
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.desc-open = !root.desc-open;
-                                }
-                            }
-                        }
                         HorizontalLayout {
-                            padding-top: 16px;
+                            padding-top: 14px;
                             spacing: 10px;
                             alignment: start;
                             if show.play-file != "": Btn {
                                 text: show.play-label;
                                 kind: "primary";
+                                size: "large";
                                 icon: Icons.play;
                                 icon-filled: true;
                                 clicked => {
@@ -733,20 +1029,14 @@ export component ShowPage inherits Rectangle {
                             // Unmatched, finding it (on AniList or TMDB) is what it needs.
                             if !show.matched: Btn {
                                 text: "Find on " + show.source;
-                                kind: "ghost";
+                                size: "large";
+                                icon: Icons.search;
                                 clicked => {
                                     root.fix-match(show.key);
                                 }
                             }
-                            Btn {
-                                text: "All shows";
-                                kind: "ghost";
-                                clicked => {
-                                    root.library();
-                                }
-                            }
                             if show.matched || show.source == "AniList": MoreMenu {
-                                menu-width: 230px;
+                                menu-width: 240px;
                                 items: show.source != "AniList"
                                     ? [{ value: "match", label: "Fix the " + show.source + " match…" }]
                                     : show.matched
@@ -763,27 +1053,66 @@ export component ShowPage inherits Rectangle {
                         }
                     }
                 }
-                // A show whose seasons are in folders of their own: pick one.
-                if show.found && show.seasons.length > 1: HorizontalLayout {
-                    padding-top: 24px;
+                if show.found: HorizontalLayout {
+                    padding-top: 40px;
+                    padding-bottom: 14px;
                     spacing: 12px;
-                    alignment: start;
-                    T {
-                        text: "Season";
-                        color: Theme.muted;
+                    VerticalLayout {
+                        alignment: center;
+                        T {
+                            text: "Episodes";
+                            font-family: Theme.font-display;
+                            font-size: 20px;
+                            font-weight: 700;
+                        }
                     }
-                    Select {
-                        width: 420px;
-                        options: show.seasons;
-                        index: show.season-index;
-                        selected(i) => {
-                            root.season(i);
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 22px;
+                            width: ep-count.preferred-width + 16px;
+                            border-radius: 11px;
+                            background: #ffffff0f;
+                            ep-count := T {
+                                text: "\{root.episodes.length}";
+                                font-size: 12px;
+                                font-weight: 650;
+                                color: Theme.muted;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    // A show whose seasons are in folders of their own: pick one.
+                    if show.seasons.length > 1 && !root.season-chips: VerticalLayout {
+                        alignment: center;
+                        Select {
+                            width: 360px;
+                            options: show.seasons;
+                            index: show.season-index;
+                            selected(i) => {
+                                root.season(i);
+                            }
+                        }
+                    }
+                }
+                if show.found && show.seasons.length > 1 && root.season-chips: HorizontalLayout {
+                    padding-bottom: 16px;
+                    spacing: 8px;
+                    alignment: start;
+                    for s[i] in show.seasons: Chip {
+                        text: s.label;
+                        on: i == show.season-index;
+                        clicked => {
+                            if i != show.season-index {
+                                root.season(i);
+                            }
                         }
                     }
                 }
                 if show.found: VerticalLayout {
-                    padding-top: show.seasons.length > 1 ? 14px : 24px;
-                    spacing: 6px;
+                    spacing: 8px;
                     for e in episodes: EpisodeRow {
                         ep: e;
                         open: root.open-ep == e.file;
@@ -802,46 +1131,114 @@ export component ShowPage inherits Rectangle {
         }
     }
     ScrollThumb {
-        x: parent.width - 10px;
+        x: parent.width - 9px;
         content-y: fl.content-y;
         content-height: fl.content-height;
         view-height: fl.height;
     }
 }
 
+// What the video engine found: a dot (green: there), its name and a line.
 component FeatureCard inherits Rectangle {
     in property <Feature> f;
-    border-radius: 12px;
+    border-radius: 14px;
     background: Theme.panel;
     border-width: 1px;
     border-color: Theme.line;
     HorizontalLayout {
         padding-left: 16px;
         padding-right: 16px;
-        padding-top: 14px;
-        padding-bottom: 14px;
-        spacing: 12px;
-        Rectangle {
-            width: 10px;
-            height: 10px;
-            border-radius: 5px;
-            background: f.ok ? Theme.good : Theme.bad;
-            drop-shadow-blur: f.ok ? 10px : 0px;
-            drop-shadow-color: #4fd6a299;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 15px;
+                background: f.ok ? #4fd6a21f : #ff6b811a;
+                Icon {
+                    d: f.ok ? Icons.check : Icons.close;
+                    width: 14px;
+                    height: 14px;
+                    color: f.ok ? Theme.good : Theme.bad;
+                }
+            }
         }
         VerticalLayout {
             alignment: center;
+            spacing: 1px;
             T {
                 text: f.name;
+                font-weight: 600;
                 overflow: elide;
             }
             T {
                 text: f.sub;
-                color: Theme.faint;
+                color: Theme.muted;
                 font-size: 12.5px;
                 overflow: elide;
             }
         }
+    }
+}
+
+// A section in Settings' list at the left.
+component SubNavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 40px;
+    border-radius: 10px;
+    background: on ? Theme.blue-soft : ta.has-hover ? #ffffff0a : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                d: root.icon;
+                width: 17px;
+                height: 17px;
+                color: root.on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
+            }
+        }
+        T {
+            text: root.text;
+            font-size: 13.5px;
+            font-weight: root.on ? 650 : 550;
+            color: root.on || ta.has-hover ? Theme.text : #b3c0d9;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The fine print under a section's card.
+component Note inherits T {
+    color: Theme.faint;
+    font-size: 12.5px;
+    wrap: word-wrap;
+    vertical-alignment: top;
+}
+
+// A progress line (0..1) for a download or an install.
+component Progress inherits Rectangle {
+    in property <float> value;
+    height: 4px;
+    border-radius: 2px;
+    background: #ffffff1a;
+    clip: true;
+    Rectangle {
+        x: 0;
+        width: parent.width * Math.clamp(root.value, 0, 1);
+        border-radius: 2px;
+        background: @linear-gradient(90deg, Theme.blue-2 0%, Theme.sky 100%);
     }
 }
 
@@ -896,809 +1293,863 @@ export component SettingsPage inherits Rectangle {
     callback nv-nr-file();
     callback nv-cancel();
     callback nv-restart();
-    // A section to open at ("library": the Library page's Folders…); ""
-    // for the top. The page clears it once it has gone there.
+    // A section to open at ("library": the Library page's Folders; "info":
+    // Discover's key note); "" for the first. The page clears it once read.
     in-out property <string> jump;
-    // The jump bar over the page, and the section its chips light: the last
-    // whose heading is near the top. At the end of the page the last
-    // sections can't reach the top: a chip picked there stays lit.
-    property <length> bar-h: 56px;
-    property <string> picked;
-    property <length> at: -fl.content-y + 60px;
-    property <bool> at-end: fl.content-y <= fl.height - fl.content-height + 2px;
-    property <string> scrolled-to: at >= sec-about.y ? "about"
-        : at >= sec-updates.y ? "updates"
-        : at >= sec-library.y ? "library"
-        : at >= sec-info.y ? "info"
-        : at >= sec-appearance.y ? "appearance"
-        : at >= sec-playback.y ? "playback"
-        : at >= sec-nvidia.y ? "nvidia"
-        : "video";
-    property <string> current: at-end && picked != "" && root.y-of(picked) > root.y-of(scrolled-to) ? picked : scrolled-to;
-    pure function y-of(id: string) -> length {
-        id == "nvidia" ? sec-nvidia.y
-            : id == "playback" ? sec-playback.y
-            : id == "appearance" ? sec-appearance.y
-            : id == "info" ? sec-info.y
-            : id == "library" ? sec-library.y
-            : id == "updates" ? sec-updates.y
-            : id == "about" ? sec-about.y
-            : 0px
+    // The section shown: one at a time, picked in the list at the left.
+    property <string> section: "video";
+    function go(id: string) {
+        root.section = id;
+        fl.content-y = 0;
     }
-    function pick(id: string) {
-        root.picked = id;
-        fl.content-y = Math.max(fl.height - fl.content-height, Math.min(0px, 10px - root.y-of(id)));
-    }
-    // Opening at a section: the page's lists (the feature cards, NVIDIA's
-    // components) fill in after it opens and push the headings down, so
-    // for a moment it follows the section's heading wherever it moves.
-    property <string> pending;
-    property <length> pending-y: root.y-of(root.pending);
     init => {
         if root.jump != "" {
-            root.pending = root.jump;
+            root.go(root.jump);
             root.jump = "";
-            root.pick(root.pending);
         }
     }
-    changed pending-y => {
-        if root.pending != "" {
-            root.pick(root.pending);
+    changed jump => {
+        if root.jump != "" {
+            root.go(root.jump);
+            root.jump = "";
         }
     }
-    Timer {
-        interval: 1500ms;
-        running: root.pending != "";
-        triggered => {
-            root.pending = "";
-        }
-    }
-    fl := Flickable {
-        y: root.bar-h;
-        height: root.height - root.bar-h;
-        content-width: self.width;
-        content-height: lay.preferred-height;
-        lay := VerticalLayout {
-            width: fl.width;
-            padding-left: 34px;
-            padding-right: 34px;
-            padding-top: 18px;
-            padding-bottom: 60px;
-            H1 {
-                text: "Settings";
-            }
-            Lede {
-                text: "What VRV found on this PC. Everything stays on your machine.";
-            }
-            sec-video := H2 {
-                text: "Video engine";
-            }
-            // .feature-grid: auto-fill columns of at least 260 px, max 1100 px wide.
-            grid := Rectangle {
-                property <length> w: Math.min(self.width, 1100px);
-                property <int> cols: Math.max(1, Math.floor((w + 12px) / 272px));
-                property <length> cw: (w - 12px * (cols - 1)) / cols;
-                height: features.length == 0 ? 0px : Math.ceil(features.length / cols) * 76px - 12px;
-                for f[i] in features: FeatureCard {
-                    f: f;
-                    x: Math.mod(i, grid.cols) * (grid.cw + 12px);
-                    y: Math.floor(i / grid.cols) * 76px;
-                    width: grid.cw;
-                    height: 64px;
-                }
-            }
-            sec-nvidia := H2 {
-                text: "NVIDIA features";
+    property <length> max-w: 880px;
+    HorizontalLayout {
+        // ---- the sections ----
+        Rectangle {
+            width: 244px;
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: #ffffff0a;
             }
             VerticalLayout {
-                spacing: 8px;
-                max-width: 900px;
+                padding-left: 24px;
+                padding-right: 16px;
+                padding-top: 34px;
+                spacing: 3px;
+                alignment: start;
                 T {
-                    text: nv.gpu;
-                    font-size: 13.5px;
+                    text: "Settings";
+                    font-family: Theme.font-display;
+                    font-size: 28px;
+                    font-weight: 800;
                 }
                 T {
-                    text: nv.note;
+                    text: "Saved on this PC";
                     color: Theme.muted;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
+                    font-size: 13px;
                 }
-                for p in nv.parts: ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        T {
-                            text: p.name;
+                Rectangle {
+                    height: 20px;
+                }
+                for s in [
+                    { id: "video", icon: Icons.chip, label: "Video engine" },
+                    { id: "nvidia", icon: Icons.bolt, label: "NVIDIA features" },
+                    { id: "playback", icon: Icons.play, label: "Playback" },
+                    { id: "appearance", icon: Icons.palette, label: "Appearance" },
+                    { id: "info", icon: Icons.tag, label: "Show info" },
+                    { id: "library", icon: Icons.folder, label: "Library" },
+                    { id: "updates", icon: Icons.refresh, label: "Updates" },
+                    { id: "about", icon: Icons.info, label: "About" },
+                ]: SubNavItem {
+                    icon: s.icon;
+                    text: s.label;
+                    on: root.section == s.id;
+                    clicked => {
+                        root.go(s.id);
+                    }
+                }
+            }
+        }
+        // ---- the section shown ----
+        Rectangle {
+            horizontal-stretch: 1;
+            fl := Flickable {
+                // Its own size, so Slint doesn't hand the content's height on as this
+                // area's largest: content shorter than the window would cap the window.
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: lay.preferred-height;
+                lay := VerticalLayout {
+                    width: fl.width;
+                    padding-left: 36px;
+                    padding-right: Theme.page-pad;
+                    padding-top: 40px;
+                    padding-bottom: 64px;
+                    spacing: 16px;
+                    // ---------------- Video engine ----------------
+                    if root.section == "video": VerticalLayout {
+                        spacing: 16px;
+                        max-width: 1100px;
+                        H1 {
+                            text: "Video engine";
                         }
-                        T {
-                            text: p.unlocks;
-                            color: Theme.muted;
-                            font-size: 12.5px;
-                            overflow: elide;
+                        Lede {
+                            text: "What VRV found on this PC: the GPU features its video engine can use. Everything stays on your machine.";
                         }
-                        T {
-                            text: p.source;
-                            color: Theme.faint;
-                            font-size: 12px;
-                            overflow: elide;
-                        }
-                        if p.busy && p.progress >= 0: Rectangle {
-                            height: 4px;
-                            border-radius: 2px;
-                            background: Theme.line;
-                            Rectangle {
-                                x: 0;
-                                width: parent.width * Math.clamp(p.progress, 0, 1);
-                                height: parent.height;
-                                border-radius: 2px;
-                                background: Theme.blue;
+                        // Columns of at least 260 px.
+                        grid := Rectangle {
+                            property <int> cols: Math.max(1, Math.floor((self.width + 12px) / 272px));
+                            property <length> cw: (self.width - 12px * (cols - 1)) / cols;
+                            height: features.length == 0 ? 0px : Math.ceil(features.length / cols) * 82px - 12px;
+                            for f[i] in features: FeatureCard {
+                                f: f;
+                                x: Math.mod(i, grid.cols) * (grid.cw + 12px);
+                                y: Math.floor(i / grid.cols) * 82px;
+                                width: grid.cw;
+                                height: 70px;
                             }
                         }
                     }
-                    T {
-                        min-width: 120px;
-                        text: p.state;
-                        color: p.installed ? Theme.good : p.failed ? Theme.warn : p.busy ? Theme.blue : Theme.muted;
-                        font-size: 12.5px;
-                        vertical-alignment: center;
-                        horizontal-alignment: right;
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        T {
-                            text: "NVIDIA DLSS NR 310.8 (experimental)";
+                    // ---------------- NVIDIA ----------------
+                    if root.section == "nvidia": VerticalLayout {
+                        spacing: 16px;
+                        max-width: root.max-w;
+                        H1 {
+                            text: "NVIDIA features";
                         }
-                        T {
-                            text: "AI noise reduction in the player (Enhance → Picture) · RTX 50 cards";
-                            color: Theme.muted;
-                            font-size: 12.5px;
-                            overflow: elide;
+                        Lede {
+                            text: "NVIDIA licenses these separately, so VRV doesn’t include them: it sets them up from NVIDIA’s own downloads.";
                         }
-                        T {
-                            text: "NVIDIA doesn’t offer it for download: VRV copies NVIDIA’s signed file from your Veyra install, or from a file you pick · 166 MB";
-                            color: Theme.faint;
-                            font-size: 12px;
-                            wrap: word-wrap;
+                        Card {
+                            pad: 20px;
+                            gap: 6px;
+                            T {
+                                text: nv.gpu;
+                                font-weight: 650;
+                            }
+                            T {
+                                text: nv.note;
+                                color: Theme.muted;
+                                font-size: 12.5px;
+                                wrap: word-wrap;
+                            }
                         }
-                        if !nv.nr-installed && nv.nr-gpu-ok: HorizontalLayout {
-                            padding-top: 6px;
-                            spacing: 8px;
+                        Card {
+                            pad: 20px;
+                            pad-y: 6px;
+                            gap: 0px;
+                            for p[i] in nv.parts: VerticalLayout {
+                                if i > 0: Divider { }
+                                HorizontalLayout {
+                                    padding-top: 12px;
+                                    padding-bottom: 12px;
+                                    spacing: 20px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 3px;
+                                        T {
+                                            text: p.name;
+                                            font-weight: 600;
+                                        }
+                                        T {
+                                            text: p.unlocks;
+                                            color: Theme.muted;
+                                            font-size: 12.5px;
+                                            wrap: word-wrap;
+                                        }
+                                        T {
+                                            text: p.source;
+                                            color: Theme.faint;
+                                            font-size: 12px;
+                                            overflow: elide;
+                                        }
+                                        if p.busy && p.progress >= 0: VerticalLayout {
+                                            padding-top: 4px;
+                                            Progress {
+                                                value: p.progress;
+                                            }
+                                        }
+                                    }
+                                    T {
+                                        min-width: 120px;
+                                        text: p.state;
+                                        color: p.installed ? Theme.good : p.failed ? Theme.warn : p.busy ? Theme.blue : Theme.muted;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        horizontal-alignment: right;
+                                    }
+                                }
+                            }
+                            if nv.parts.length > 0: Divider { }
+                            HorizontalLayout {
+                                padding-top: 12px;
+                                padding-bottom: 12px;
+                                spacing: 20px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    T {
+                                        text: "NVIDIA DLSS NR 310.8 (experimental)";
+                                        font-weight: 600;
+                                    }
+                                    T {
+                                        text: "AI noise reduction in the player (Enhance → Picture) · RTX 50 cards";
+                                        color: Theme.muted;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                    }
+                                    T {
+                                        text: "NVIDIA doesn’t offer it for download: VRV copies NVIDIA’s signed file from your Veyra install, or from a file you pick · 166 MB";
+                                        color: Theme.faint;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    if !nv.nr-installed && nv.nr-gpu-ok: HorizontalLayout {
+                                        padding-top: 8px;
+                                        spacing: 8px;
+                                        alignment: start;
+                                        if nv.nr-can-copy: Btn {
+                                            text: "Copy from Veyra";
+                                            kind: "primary";
+                                            size: "small";
+                                            enabled: !nv.nr-busy;
+                                            clicked => {
+                                                root.nv-nr-copy();
+                                            }
+                                        }
+                                        Btn {
+                                            text: "Add file…";
+                                            size: "small";
+                                            enabled: !nv.nr-busy;
+                                            clicked => {
+                                                root.nv-nr-file();
+                                            }
+                                        }
+                                    }
+                                }
+                                T {
+                                    min-width: 120px;
+                                    text: nv.nr-state;
+                                    color: nv.nr-installed ? Theme.good : nv.nr-failed ? Theme.warn : nv.nr-busy ? Theme.blue : Theme.muted;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    horizontal-alignment: right;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
                             alignment: start;
-                            if nv.nr-can-copy: Btn {
-                                text: "Copy from Veyra";
+                            spacing: 10px;
+                            if !nv.all && !nv.restart: Btn {
+                                text: nv.busy || nv.watching ? "Setting up…" : "Set up NVIDIA features";
                                 kind: "primary";
-                                enabled: !nv.nr-busy;
+                                icon: Icons.bolt;
+                                enabled: !nv.busy && !nv.watching;
                                 clicked => {
-                                    root.nv-nr-copy();
+                                    root.nv-setup();
+                                }
+                            }
+                            if nv.restart: Btn {
+                                text: "Restart VRV now";
+                                kind: "primary";
+                                icon: Icons.refresh;
+                                clicked => {
+                                    root.nv-restart();
                                 }
                             }
                             Btn {
-                                text: "Add file…";
-                                enabled: !nv.nr-busy;
+                                text: "NVIDIA’s download page";
+                                icon: Icons.external;
                                 clicked => {
-                                    root.nv-nr-file();
+                                    root.nv-page();
                                 }
                             }
-                        }
-                    }
-                    T {
-                        min-width: 120px;
-                        text: nv.nr-state;
-                        color: nv.nr-installed ? Theme.good : nv.nr-failed ? Theme.warn : nv.nr-busy ? Theme.blue : Theme.muted;
-                        font-size: 12.5px;
-                        vertical-alignment: center;
-                        horizontal-alignment: right;
-                    }
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    if !nv.all && !nv.restart: Btn {
-                        text: nv.busy || nv.watching ? "Setting up…" : "Set up NVIDIA features";
-                        kind: "primary";
-                        enabled: !nv.busy && !nv.watching;
-                        clicked => {
-                            root.nv-setup();
-                        }
-                    }
-                    if nv.restart: Btn {
-                        text: "Restart VRV now";
-                        kind: "primary";
-                        clicked => {
-                            root.nv-restart();
-                        }
-                    }
-                    Btn {
-                        text: "Open NVIDIA’s download page";
-                        clicked => {
-                            root.nv-page();
-                        }
-                    }
-                    Btn {
-                        text: "Add SDK zip…";
-                        clicked => {
-                            root.nv-zip();
-                        }
-                    }
-                    if nv.busy || nv.watching: Btn {
-                        text: "Cancel";
-                        clicked => {
-                            root.nv-cancel();
-                        }
-                    }
-                }
-                if nv.message != "": T {
-                    text: nv.message;
-                    color: nv.warn ? Theme.warn : Theme.blue;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
-                }
-                T {
-                    text: "NVIDIA licenses these separately, so VRV doesn’t include them. DLSS and Video Effects download straight from NVIDIA. For the RTX Video SDK, NVIDIA asks you to sign in (or create a free NVIDIA Developer account) before the download starts: VRV opens that page, then installs the zip from your Downloads folder as soon as it’s there. Every file must carry NVIDIA’s signature and match the version VRV was tested with.";
-                    color: Theme.faint;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-            sec-playback := H2 {
-                text: "Playback";
-            }
-            VerticalLayout {
-                max-width: 900px;
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Play the next episode automatically";
-                        }
-                        T {
-                            text: "When an episode ends (or you skip its ending), the next one starts after an 8-second “Up next” countdown.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            overflow: elide;
-                        }
-                    }
-                    Toggle {
-                        checked: autoplay;
-                        toggled(on) => {
-                            root.autoplay-changed(on);
-                        }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Load subtitle files from the video’s folder";
-                        }
-                        T {
-                            text: "Same name as the video, the same episode (S01E02), or a Subs folder. They appear in Audio & subs.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            overflow: elide;
-                        }
-                    }
-                    Toggle {
-                        checked: auto-subs;
-                        toggled(on) => {
-                            root.auto-subs-changed(on);
-                        }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "GPU priority";
-                        }
-                        T {
-                            text: gpu-help;
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                        if gpu-note != "": T {
-                            text: gpu-note;
-                            color: gpu-warn ? Theme.warn : Theme.muted;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Select {
-                            width: 150px;
-                            options: [
-                                { value: "auto", label: "Automatic" },
-                                { value: "normal", label: "Normal" },
-                                { value: "high", label: "High" },
-                                { value: "realtime", label: "Realtime" },
-                            ];
-                            index: gpu-priority;
-                            selected(i) => {
-                                root.gpu-priority-changed(i);
-                            }
-                        }
-                    }
-                }
-            }
-            sec-appearance := H2 {
-                text: "Appearance";
-            }
-            VerticalLayout {
-                max-width: 900px;
-                ListItem {
-                    if bg.on: VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 96px;
-                            height: 54px;
-                            border-radius: 8px;
-                            border-width: 1px;
-                            border-color: Theme.line-hover;
-                            clip: true;
-                            Image {
-                                width: parent.width;
-                                height: parent.height;
-                                source: bg-image;
-                                image-fit: cover;
-                            }
-                        }
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Background";
-                        }
-                        T {
-                            text: bg.busy ? "Reading the picture…" : bg.error != "" ? bg.error : bg.on ? "Your picture: " + bg.name : "VRV’s own. Choose a picture of yours (JPEG, PNG or WebP) to put behind the pages.";
-                            color: bg.error != "" && !bg.busy ? Theme.warn : Theme.faint;
-                            font-size: 12.5px;
-                            overflow: elide;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Btn {
-                            text: bg.on ? "Change…" : "Choose picture…";
-                            enabled: !bg.busy;
-                            clicked => {
-                                root.bg-choose();
-                            }
-                        }
-                    }
-                    if bg.on: VerticalLayout {
-                        alignment: center;
-                        Btn {
-                            text: "Reset";
-                            kind: "ghost";
-                            enabled: !bg.busy;
-                            clicked => {
-                                root.bg-reset();
-                            }
-                        }
-                    }
-                }
-                if bg.on: ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Dim the picture";
-                        }
-                        T {
-                            text: "Darker keeps titles and text easy to read on a bright picture.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            overflow: elide;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Slider {
-                            width: 220px;
-                            minimum: 0;
-                            maximum: 90;
-                            step: 1;
-                            value: bg.dim * 100;
-                            moved(v) => {
-                                root.bg-dim(v / 100, false);
-                            }
-                            released(v) => {
-                                root.bg-dim(v / 100, true);
-                            }
-                        }
-                    }
-                    T {
-                        width: 44px;
-                        text: Math.round(bg.dim * 100) + "%";
-                        horizontal-alignment: right;
-                        color: Theme.muted;
-                    }
-                }
-            }
-            T {
-                max-width: 900px;
-                text: "VRV keeps its own copy of the picture (2560 pixels on its longer side at most), so it stays if you move or delete yours. Reset brings VRV’s own background back.";
-                color: Theme.faint;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            sec-info := H2 {
-                text: "Show info from AniList, MyAnimeList, Kitsu and TMDB";
-            }
-            VerticalLayout {
-                spacing: 8px;
-                max-width: 900px;
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Look up covers, descriptions and episode details";
-                        }
-                        HorizontalLayout {
-                            spacing: 0px;
-                            alignment: start;
-                            T {
-                                text: "Sends only show names to AniList and TMDB, and their ids to Kitsu, Jikan (MyAnimeList) and TMDB. Pictures are saved on this PC.";
-                                color: Theme.faint;
-                                font-size: 12.5px;
-                                overflow: elide;
-                            }
-                            if meta.busy != "": T {
-                                text: " · " + meta.busy;
-                                color: Theme.blue;
-                                font-size: 12.5px;
-                            }
-                            if meta.error != "": T {
-                                text: " · " + meta.error;
-                                color: Theme.warn;
-                                font-size: 12.5px;
-                                overflow: elide;
-                            }
-                        }
-                    }
-                    Toggle {
-                        checked: meta.enabled;
-                        toggled(on) => {
-                            root.meta-enabled(on);
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    Btn {
-                        text: "Refresh all show info";
-                        clicked => {
-                            root.meta-refresh();
-                        }
-                    }
-                }
-                // Films and TV in Discover come from TMDB, with a key.
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Films and TV from TMDB: Discover, and your Films and TV folders";
-                        }
-                        T {
-                            text: tmdb.status;
-                            color: tmdb.warn ? Theme.warn : Theme.faint;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    if tmdb.own: VerticalLayout {
-                        alignment: center;
-                        Btn {
-                            text: "Remove my key";
-                            kind: "ghost";
-                            clicked => {
-                                root.tmdb-key-remove();
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    KeyBox {
-                        width: 470px;
-                        text <=> root.tmdb-key;
-                        placeholder: tmdb.own ? "Another key of your own" : "Your own key: TMDB's API Read Access Token, or its API key";
-                        accepted(k) => {
-                            root.tmdb-key-save(k);
-                        }
-                    }
-                    Btn {
-                        text: tmdb.checking ? "Checking…" : "Save";
-                        enabled: !tmdb.checking;
-                        clicked => {
-                            root.tmdb-key-save(root.tmdb-key);
-                        }
-                    }
-                }
-                T {
-                    text: "Discover's Films and TV ask TMDB (api.themoviedb.org) for lists, searches and the titles you open, and keep them only while VRV runs. Films and TV folders (Settings > Library) send TMDB each folder's name and year; their info and pictures (from image.tmdb.org) are saved on this PC and read again before they're six months old, as TMDB's terms ask. Anime folders use AniList (graphql.anilist.co), Kitsu (kitsu.io) and Jikan (api.jikan.moe). A key of your own is free: make an account on themoviedb.org, then Settings > API.";
-                    color: Theme.faint;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-            sec-library := H2 {
-                text: "Library";
-            }
-            VerticalLayout {
-                spacing: 8px;
-                max-width: 900px;
-                for f[i] in folders: FolderRow {
-                    folder: f;
-                    with-icon: false;
-                    kind: i < root.folder-kinds.length ? root.folder-kinds[i] : 0;
-                    kind-changed(k) => {
-                        root.folder-kind(f, k);
-                    }
-                    remove => {
-                        root.remove-folder(f);
-                    }
-                }
-                if folders.length > 0: T {
-                    text: "Anime folders get their shows' info from AniList, MyAnimeList and Kitsu; Films and TV folders from TMDB. Fix match on a show can pick the other.";
-                    color: Theme.faint;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
-                }
-                if folders.length == 0: ListItem {
-                    T {
-                        horizontal-stretch: 1;
-                        text: "No folders yet";
-                        color: Theme.faint;
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Watch the folders for new episodes";
-                        }
-                        T {
-                            text: "Episodes you add, download or delete show up while VRV is open. The folders are always checked when VRV starts.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            checked: watch-folders;
-                            toggled(on) => {
-                                root.watch-folders-changed(on);
-                            }
-                        }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Rename to AniList names";
-                        }
-                        T {
-                            text: "Gives your shows’ folders and episode files the names AniList has for them. You see every change first and choose the shows; nothing is moved to another folder, and it can be undone.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Btn {
-                            text: "Rename…";
-                            clicked => {
-                                root.rename();
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    Btn {
-                        text: "Add folder";
-                        clicked => {
-                            root.add-folder();
-                        }
-                    }
-                    Btn {
-                        text: "Rescan now";
-                        clicked => {
-                            root.rescan();
-                        }
-                    }
-                }
-            }
-            sec-updates := H2 {
-                text: "Updates";
-            }
-            VerticalLayout {
-                spacing: 8px;
-                max-width: 900px;
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        T {
-                            text: upd.current;
-                        }
-                        if upd.status != "": T {
-                            text: upd.status;
-                            color: upd.warn ? Theme.warn : upd.available ? Theme.blue : Theme.muted;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                        if upd.progress >= 0: Rectangle {
-                            height: 4px;
-                            border-radius: 2px;
-                            background: Theme.line;
-                            Rectangle {
-                                x: 0;
-                                width: parent.width * Math.clamp(upd.progress, 0, 1);
-                                height: parent.height;
-                                border-radius: 2px;
-                                background: Theme.blue;
-                            }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            if upd.available: Btn {
-                                text: "Update to " + upd.latest;
-                                kind: "primary";
-                                enabled: !upd.busy;
+                            Btn {
+                                text: "Add SDK zip…";
                                 clicked => {
-                                    root.update-install();
+                                    root.nv-zip();
                                 }
                             }
-                            if upd.available: Btn {
-                                text: "What’s new";
+                            if nv.busy || nv.watching: Btn {
+                                text: "Cancel";
                                 kind: "ghost";
                                 clicked => {
-                                    root.update-page();
-                                }
-                            }
-                            if !upd.available: Btn {
-                                text: upd.busy ? "Checking…" : "Check for updates";
-                                enabled: upd.can-check && !upd.busy;
-                                clicked => {
-                                    root.update-check();
+                                    root.nv-cancel();
                                 }
                             }
                         }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Check for updates when VRV starts";
+                        if nv.message != "": T {
+                            text: nv.message;
+                            color: nv.warn ? Theme.warn : Theme.blue;
+                            font-size: 13px;
+                            wrap: word-wrap;
                         }
-                        T {
-                            text: "It only tells you; installing is your click.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
+                        Note {
+                            text: "DLSS and Video Effects download straight from NVIDIA. For the RTX Video SDK, NVIDIA asks you to sign in (or create a free NVIDIA Developer account) before the download starts: VRV opens that page, then installs the zip from your Downloads folder as soon as it’s there. Every file must carry NVIDIA’s signature and match the version VRV was tested with.";
                         }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            checked: upd.check-at-start;
-                            toggled(on) => {
-                                root.update-auto(on);
+                    // ---------------- Playback ----------------
+                    if root.section == "playback": VerticalLayout {
+                        spacing: 16px;
+                        max-width: root.max-w;
+                        H1 {
+                            text: "Playback";
+                        }
+                        Lede {
+                            text: "What happens when an episode ends, subtitle files, and how VRV asks Windows for the GPU.";
+                        }
+                        Card {
+                            pad: 22px;
+                            pad-y: 6px;
+                            gap: 0px;
+                            SettingRow {
+                                label: "Play the next episode automatically";
+                                help: "When an episode ends (or you skip its ending), the next one starts after an 8-second “Up next” countdown.";
+                                Toggle {
+                                    checked: autoplay;
+                                    toggled(on) => {
+                                        root.autoplay-changed(on);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                label: "Load subtitle files from the video’s folder";
+                                help: "Same name as the video, the same episode (S01E02), or a Subs folder. They appear in Audio & subs.";
+                                Toggle {
+                                    checked: auto-subs;
+                                    toggled(on) => {
+                                        root.auto-subs-changed(on);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                label: "GPU priority";
+                                help: gpu-note != "" && !gpu-warn ? gpu-help + "\n" + gpu-note : gpu-help;
+                                Select {
+                                    width: 160px;
+                                    options: [
+                                        { value: "auto", label: "Automatic" },
+                                        { value: "normal", label: "Normal" },
+                                        { value: "high", label: "High" },
+                                        { value: "realtime", label: "Realtime" },
+                                    ];
+                                    index: gpu-priority;
+                                    selected(i) => {
+                                        root.gpu-priority-changed(i);
+                                    }
+                                }
+                            }
+                        }
+                        if gpu-warn && gpu-note != "": T {
+                            text: gpu-note;
+                            color: Theme.warn;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    // ---------------- Appearance ----------------
+                    if root.section == "appearance": VerticalLayout {
+                        spacing: 16px;
+                        max-width: root.max-w;
+                        H1 {
+                            text: "Appearance";
+                        }
+                        Lede {
+                            text: "VRV’s colours come from its logo. Put a picture of your own behind the pages if you like.";
+                        }
+                        Card {
+                            pad: 22px;
+                            pad-y: 6px;
+                            gap: 0px;
+                            HorizontalLayout {
+                                padding-top: 14px;
+                                padding-bottom: 14px;
+                                spacing: 18px;
+                                // The picture (or VRV's own colours).
+                                Rectangle {
+                                    width: 128px;
+                                    height: 72px;
+                                    border-radius: 10px;
+                                    clip: true;
+                                    background: @linear-gradient(135deg, #13254a 0%, #070b14 100%);
+                                    border-width: 1px;
+                                    border-color: Theme.line-hover;
+                                    if bg.on: Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: bg-image;
+                                        image-fit: cover;
+                                    }
+                                    if !bg.on: Rectangle {
+                                        property <length> r: 90px;
+                                        x: parent.width * 0.85 - r;
+                                        y: -r * 0.8;
+                                        width: r * 2;
+                                        height: r * 2;
+                                        background: @radial-gradient(circle, #2f8bff66 0%, #2f8bff00 70%);
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    T {
+                                        text: "Background";
+                                        font-weight: 600;
+                                    }
+                                    T {
+                                        text: bg.busy ? "Reading the picture…" : bg.error != "" ? bg.error : bg.on ? "Your picture: " + bg.name : "VRV’s own. Choose a picture of yours (JPEG, PNG or WebP) to put behind the pages.";
+                                        color: bg.error != "" && !bg.busy ? Theme.warn : Theme.muted;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Btn {
+                                            text: bg.on ? "Change…" : "Choose picture…";
+                                            enabled: !bg.busy;
+                                            clicked => {
+                                                root.bg-choose();
+                                            }
+                                        }
+                                        if bg.on: Btn {
+                                            text: "Reset";
+                                            kind: "ghost";
+                                            enabled: !bg.busy;
+                                            clicked => {
+                                                root.bg-reset();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if bg.on: Divider { }
+                            if bg.on: SettingRow {
+                                label: "Dim the picture";
+                                help: "Darker keeps titles and text easy to read on a bright picture.";
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Slider {
+                                            width: 220px;
+                                            minimum: 0;
+                                            maximum: 90;
+                                            step: 1;
+                                            value: bg.dim * 100;
+                                            moved(v) => {
+                                                root.bg-dim(v / 100, false);
+                                            }
+                                            released(v) => {
+                                                root.bg-dim(v / 100, true);
+                                            }
+                                        }
+                                    }
+                                    T {
+                                        width: 40px;
+                                        text: Math.round(bg.dim * 100) + "%";
+                                        horizontal-alignment: right;
+                                        color: Theme.muted;
+                                    }
+                                }
+                            }
+                        }
+                        Note {
+                            text: "VRV keeps its own copy of the picture (2560 pixels on its longer side at most), so it stays if you move or delete yours. Reset brings VRV’s own background back.";
+                        }
+                    }
+                    // ---------------- Show info ----------------
+                    if root.section == "info": VerticalLayout {
+                        spacing: 16px;
+                        max-width: root.max-w;
+                        H1 {
+                            text: "Show info";
+                        }
+                        Lede {
+                            text: "Covers, descriptions and episode details from AniList, MyAnimeList, Kitsu and TMDB.";
+                        }
+                        Card {
+                            pad: 22px;
+                            pad-y: 6px;
+                            gap: 0px;
+                            SettingRow {
+                                label: "Look up covers, descriptions and episode details";
+                                help: "Sends only show names to AniList and TMDB, and their ids to Kitsu, Jikan (MyAnimeList) and TMDB. Pictures are saved on this PC.";
+                                Toggle {
+                                    checked: meta.enabled;
+                                    toggled(on) => {
+                                        root.meta-enabled(on);
+                                    }
+                                }
+                            }
+                            if meta.busy != "" || meta.error != "": T {
+                                text: meta.busy != "" ? meta.busy : meta.error;
+                                color: meta.busy != "" ? Theme.blue : Theme.warn;
+                                font-size: 12.5px;
+                                wrap: word-wrap;
+                            }
+                            Divider { }
+                            SettingRow {
+                                label: "Refresh all show info";
+                                help: "Looks every show up again, with its pictures.";
+                                Btn {
+                                    text: "Refresh";
+                                    icon: Icons.refresh;
+                                    clicked => {
+                                        root.meta-refresh();
+                                    }
+                                }
+                            }
+                        }
+                        // Films and TV in Discover come from TMDB, with a key.
+                        Card {
+                            pad: 22px;
+                            gap: 12px;
+                            HorizontalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    T {
+                                        text: "Films and TV from TMDB";
+                                        font-weight: 600;
+                                    }
+                                    T {
+                                        text: tmdb.status;
+                                        color: tmdb.warn ? Theme.warn : Theme.muted;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                if tmdb.own: VerticalLayout {
+                                    alignment: center;
+                                    Btn {
+                                        text: "Remove my key";
+                                        kind: "ghost";
+                                        size: "small";
+                                        icon: Icons.trash;
+                                        clicked => {
+                                            root.tmdb-key-remove();
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                KeyBox {
+                                    horizontal-stretch: 1;
+                                    max-width: 500px;
+                                    text <=> root.tmdb-key;
+                                    placeholder: tmdb.own ? "Another key of your own" : "Your own key: TMDB's API Read Access Token, or its API key";
+                                    accepted(k) => {
+                                        root.tmdb-key-save(k);
+                                    }
+                                }
+                                Btn {
+                                    text: tmdb.checking ? "Checking…" : "Save";
+                                    enabled: !tmdb.checking;
+                                    clicked => {
+                                        root.tmdb-key-save(root.tmdb-key);
+                                    }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 0.0001;
+                                }
+                            }
+                        }
+                        Note {
+                            text: "Discover's Films and TV ask TMDB (api.themoviedb.org) for lists, searches and the titles you open, and keep them only while VRV runs. Films and TV folders (Settings > Library) send TMDB each folder's name and year; their info and pictures (from image.tmdb.org) are saved on this PC and read again before they're six months old, as TMDB's terms ask. Anime folders use AniList (graphql.anilist.co), Kitsu (kitsu.io) and Jikan (api.jikan.moe). A key of your own is free: make an account on themoviedb.org, then Settings > API.";
+                        }
+                    }
+                    // ---------------- Library ----------------
+                    if root.section == "library": VerticalLayout {
+                        spacing: 16px;
+                        max-width: root.max-w;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 6px;
+                                H1 {
+                                    text: "Library";
+                                }
+                                Lede {
+                                    text: "The folders VRV reads your shows from. Anime folders get their info from AniList, MyAnimeList and Kitsu; Films and TV folders from TMDB.";
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Btn {
+                                        text: "Rescan";
+                                        icon: Icons.refresh;
+                                        clicked => {
+                                            root.rescan();
+                                        }
+                                    }
+                                    Btn {
+                                        text: "Add folder";
+                                        kind: "primary";
+                                        icon: Icons.plus;
+                                        clicked => {
+                                            root.add-folder();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 8px;
+                            for f[i] in folders: FolderRow {
+                                folder: f;
+                                kind: i < root.folder-kinds.length ? root.folder-kinds[i] : 0;
+                                kind-changed(k) => {
+                                    root.folder-kind(f, k);
+                                }
+                                remove => {
+                                    root.remove-folder(f);
+                                }
+                            }
+                            if folders.length == 0: EmptyBox {
+                                icon: Icons.folder;
+                                title: "No folders yet";
+                                body: "Add the folders where you keep anime, films and shows.";
+                                action: "Add a folder";
+                                act => {
+                                    root.add-folder();
+                                }
+                            }
+                        }
+                        if folders.length > 0: Note {
+                            text: "Fix match on a show can pick the other source.";
+                        }
+                        Card {
+                            pad: 22px;
+                            pad-y: 6px;
+                            gap: 0px;
+                            SettingRow {
+                                label: "Watch the folders for new episodes";
+                                help: "Episodes you add, download or delete show up while VRV is open. The folders are always checked when VRV starts.";
+                                Toggle {
+                                    checked: watch-folders;
+                                    toggled(on) => {
+                                        root.watch-folders-changed(on);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                label: "Rename to AniList names";
+                                help: "Gives your shows’ folders and episode files the names AniList has for them. You see every change first and choose the shows; nothing is moved to another folder, and it can be undone.";
+                                Btn {
+                                    text: "Rename…";
+                                    clicked => {
+                                        root.rename();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // ---------------- Updates ----------------
+                    if root.section == "updates": VerticalLayout {
+                        spacing: 16px;
+                        max-width: root.max-w;
+                        H1 {
+                            text: "Updates";
+                        }
+                        Lede {
+                            text: "New versions come from the project’s GitHub releases.";
+                        }
+                        Card {
+                            pad: 22px;
+                            gap: 10px;
+                            HorizontalLayout {
+                                spacing: 18px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 44px;
+                                        height: 44px;
+                                        border-radius: 12px;
+                                        background: upd.available ? Theme.grad : @linear-gradient(0deg, Theme.panel-3 0%, Theme.panel-3 100%);
+                                        Icon {
+                                            d: upd.available ? Icons.download : Icons.check;
+                                            width: 20px;
+                                            height: 20px;
+                                            color: upd.available ? Theme.on-blue : Theme.good;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    T {
+                                        text: upd.current;
+                                        font-weight: 600;
+                                    }
+                                    if upd.status != "": T {
+                                        text: upd.status;
+                                        color: upd.warn ? Theme.warn : upd.available ? Theme.blue : Theme.muted;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        if upd.available: Btn {
+                                            text: "Update to " + upd.latest;
+                                            kind: "primary";
+                                            enabled: !upd.busy;
+                                            clicked => {
+                                                root.update-install();
+                                            }
+                                        }
+                                        if upd.available: Btn {
+                                            text: "What’s new";
+                                            kind: "ghost";
+                                            clicked => {
+                                                root.update-page();
+                                            }
+                                        }
+                                        if !upd.available: Btn {
+                                            text: upd.busy ? "Checking…" : "Check for updates";
+                                            icon: Icons.refresh;
+                                            enabled: upd.can-check && !upd.busy;
+                                            clicked => {
+                                                root.update-check();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if upd.progress >= 0: Progress {
+                                value: upd.progress;
+                            }
+                        }
+                        Card {
+                            pad: 22px;
+                            pad-y: 6px;
+                            gap: 0px;
+                            SettingRow {
+                                label: "Check for updates when VRV starts";
+                                help: "It only tells you; installing is your click.";
+                                Toggle {
+                                    checked: upd.check-at-start;
+                                    toggled(on) => {
+                                        root.update-auto(on);
+                                    }
+                                }
+                            }
+                        }
+                        Note {
+                            text: "VRV checks the download against the SHA-256 GitHub lists for it, then installs it over this copy and starts again: your library, settings and NVIDIA components stay.";
+                        }
+                    }
+                    // ---------------- About ----------------
+                    if root.section == "about": VerticalLayout {
+                        spacing: 16px;
+                        max-width: root.max-w;
+                        H1 {
+                            text: "About";
+                        }
+                        Card {
+                            pad: 24px;
+                            gap: 14px;
+                            HorizontalLayout {
+                                spacing: 16px;
+                                alignment: start;
+                                Rectangle {
+                                    width: 42px;
+                                    height: 48px;
+                                    Path {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        viewbox-width: 140;
+                                        viewbox-height: 160;
+                                        commands: "M70 0L140 40L140 120L70 160L0 120L0 40Z";
+                                        fill: @linear-gradient(161deg, #6fd3ff 0%, #2f8bff 100%);
+                                    }
+                                    Path {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        viewbox-width: 140;
+                                        viewbox-height: 160;
+                                        commands: "M28 76L70 98L112 76L112 106L70 128L28 106Z";
+                                        fill: #ffffff;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        T {
+                                            text: "VRV";
+                                            font-family: Theme.font-display;
+                                            font-size: 22px;
+                                            font-weight: 800;
+                                        }
+                                        T {
+                                            text: "REBORN MP";
+                                            font-size: 12px;
+                                            font-weight: 800;
+                                            letter-spacing: 2px;
+                                            color: Theme.blue;
+                                        }
+                                    }
+                                    T {
+                                        text: upd.current;
+                                        color: Theme.muted;
+                                        font-size: 13px;
+                                    }
+                                }
+                            }
+                            Lede {
+                                text: "VRV (REBORN MP) · personal build. Video engine: Veyra (GPL-3.0, Likely7/Veyra-NRVideo). Interface: Slint (GPL-3.0). NVIDIA DLSS, RTX Video SDK and Video Effects SDK under NVIDIA’s licences. Logs: %APPDATA%\\VRV-REBORN\\logs";
+                            }
+                            Lede {
+                                text: "Anime information comes from AniList, MyAnimeList (through Jikan) and Kitsu.";
+                            }
+                        }
+                        // TMDB's terms: its logo (smaller than VRV's own) and its notice.
+                        Card {
+                            pad: 24px;
+                            HorizontalLayout {
+                                spacing: 16px;
+                                alignment: start;
+                                VerticalLayout {
+                                    alignment: start;
+                                    padding-top: 2px;
+                                    Image {
+                                        source: @image-url("credits/tmdb.svg");
+                                        // The logo's own shape: 190.24 by 81.52.
+                                        height: 24px;
+                                        width: 56px;
+                                        image-fit: contain;
+                                    }
+                                }
+                                Lede {
+                                    horizontal-stretch: 1;
+                                    text: "Film and TV information and pictures in Discover and in your Films and TV folders come from TMDB (The Movie Database). VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.";
+                                }
                             }
                         }
                     }
                 }
-                T {
-                    text: "Updates come from the project’s GitHub releases. VRV checks the download against the SHA-256 GitHub lists for it, then installs it over this copy and starts again: your library, settings and NVIDIA components stay.";
-                    color: Theme.faint;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
             }
-            sec-about := H2 {
-                text: "About";
+            ScrollThumb {
+                x: parent.width - 9px;
+                content-y: fl.content-y;
+                content-height: fl.content-height;
+                view-height: fl.height;
             }
-            Lede {
-                text: "VRV (REBORN MP) · personal build. Video engine: Veyra (GPL-3.0, Likely7/Veyra-NRVideo). Interface: Slint (GPL-3.0). NVIDIA DLSS, RTX Video SDK and Video Effects SDK under NVIDIA’s licences. Logs: %APPDATA%\\VRV-REBORN\\logs";
-            }
-            Lede {
-                text: "Anime information comes from AniList, MyAnimeList (through Jikan) and Kitsu.";
-            }
-            // TMDB's terms: its logo (smaller than VRV's own) and its notice.
-            HorizontalLayout {
-                padding-top: 10px;
-                spacing: 14px;
-                alignment: start;
-                VerticalLayout {
-                    alignment: start;
-                    padding-top: 2px;
-                    Image {
-                        source: @image-url("credits/tmdb.svg");
-                        // The logo's own shape: 190.24 by 81.52.
-                        height: 24px;
-                        width: 56px;
-                        image-fit: contain;
-                    }
-                }
-                Lede {
-                    horizontal-stretch: 1;
-                    text: "Film and TV information and pictures in Discover and in your Films and TV folders come from TMDB (The Movie Database). VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.";
-                }
-            }
-        }
-    }
-    // The jump bar: a chip a section.
-    Rectangle {
-        y: 0;
-        height: root.bar-h;
-        background: Theme.bg.transparentize(0.12);
-        HorizontalLayout {
-            padding-left: 34px;
-            padding-right: 34px;
-            spacing: 6px;
-            alignment: start;
-            for c in [
-                { value: "video", label: "Video engine" },
-                { value: "nvidia", label: "NVIDIA" },
-                { value: "playback", label: "Playback" },
-                { value: "appearance", label: "Appearance" },
-                { value: "info", label: "Show info" },
-                { value: "library", label: "Library" },
-                { value: "updates", label: "Updates" },
-                { value: "about", label: "About" },
-            ]: VerticalLayout {
-                alignment: center;
-                Chip {
-                    text: c.label;
-                    on: root.current == c.value;
-                    clicked => {
-                        root.pick(c.value);
-                    }
-                }
-            }
-        }
-        Rectangle {
-            y: parent.height - 1px;
-            height: 1px;
-            background: Theme.line;
-        }
-    }
-    Rectangle {
-        y: root.bar-h;
-        height: root.height - root.bar-h;
-        ScrollThumb {
-            x: parent.width - 10px;
-            content-y: fl.content-y;
-            content-height: fl.content-height;
-            view-height: fl.height;
         }
     }
 }

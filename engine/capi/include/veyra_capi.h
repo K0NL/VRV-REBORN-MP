@@ -26,7 +26,7 @@ extern "C" {
 #define VEYRA_API __declspec(dllimport)
 #endif
 
-#define VEYRA_CAPI_VERSION 9u
+#define VEYRA_CAPI_VERSION 10u
 
 typedef struct veyra_engine veyra_engine;
 
@@ -152,6 +152,11 @@ typedef struct veyra_snapshot {
     /* Variable refresh detail (v7): what the driver and the monitor reported
      * for the screen the video is on, VEYRA_VRR_* bits. */
     uint32_t display_vrr_flags;
+    /* Source detail (v10, Veyra 2.2.6): the video codec's FFmpeg name, and the
+     * input bitrates of the last whole second played (0 until measured). */
+    char     source_video_codec[32];
+    uint64_t input_video_bps;
+    uint64_t input_audio_bps;
 } veyra_snapshot;
 
 /* display_vrr_flags (v7). DRIVER_* are NVIDIA GetVRRInfo flags; CAPS_* are the

@@ -493,6 +493,9 @@ int veyra_get_snapshot(veyra_engine* e, veyra_snapshot* out) {
         o.vrr_minimum_hz = p.displayVrrMinimumHz;
         o.display_vrr_flags = p.displayVrrFlags;
         copyUtf8(o.saved_frame_path, sizeof o.saved_frame_path, p.savedFramePath);
+        copyUtf8(o.source_video_codec, sizeof o.source_video_codec, p.sourceVideoCodec);
+        o.input_video_bps = p.inputVideoBps;
+        o.input_audio_bps = p.inputAudioBps;
         *out = o;
         return VEYRA_OK;
     });

@@ -32,7 +32,7 @@ All of these are **site descriptions**: a `.toml` file with no code in it. It sa
 ## Add one to VRV
 
 1. Open the plugin's file in the table above and download it (**Download raw file**, at the top right of the file).
-2. In VRV, go to **Downloads → Search** and press **Plugins folder**. With no plugins yet, the button is **Open the plugins folder**. It opens `%APPDATA%\VRV-REBORN\plugins`.
+2. In VRV, go to **Downloads → Search** and press **Plugins folder** (before 2026.12.21, with no plugins yet, the button is **Open the plugins folder**). It opens `%APPDATA%\VRV-REBORN\plugins`.
 3. Put the file in that folder. VRV lists it within a second or two, without a restart. When it can't use a file, it says why under the search row.
 
 Searches go out the way torrents do, over the network chosen under **Downloads → Network**. With a VPN adapter chosen there, the site sees the VPN.

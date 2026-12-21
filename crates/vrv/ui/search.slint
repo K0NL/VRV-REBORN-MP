@@ -1,0 +1,325 @@
+// The sidebar's search (Ctrl+K): your shows as you type, and where else to
+// look for the text (Library, AniList, TMDB, your search plugins). Up and
+// Down move, Enter opens, Esc closes.
+import { Theme, Icons } from "theme.slint";
+import { ShowCard } from "structs.slint";
+import { T, Icon, Kbd, Overline, Divider } from "widgets.slint";
+
+struct Where { kind: string, icon: string, title: string, sub: string }
+
+component HitRow inherits Rectangle {
+    in property <ShowCard> show;
+    in property <bool> selected;
+    callback clicked();
+    callback hovered();
+    height: 58px;
+    border-radius: 11px;
+    background: selected ? Theme.blue-soft : transparent;
+    border-width: selected ? 1px : 0px;
+    border-color: #4cb8ff40;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 46px;
+                border-radius: 6px;
+                clip: true;
+                background: @linear-gradient(160deg, show.c1 0%, show.c2 100%);
+                if show.has-img: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: show.img;
+                    image-fit: cover;
+                }
+                if !show.has-img: T {
+                    text: show.initials;
+                    font-size: 12px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            T {
+                text: show.title;
+                font-weight: 600;
+                overflow: elide;
+            }
+            T {
+                text: show.sub;
+                color: Theme.muted;
+                font-size: 12.5px;
+                overflow: elide;
+            }
+        }
+        if selected: VerticalLayout {
+            alignment: center;
+            Icon {
+                d: Icons.chevron-right;
+                width: 16px;
+                height: 16px;
+                color: Theme.blue;
+            }
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+        moved => {
+            root.hovered();
+        }
+    }
+}
+
+component WhereRow inherits Rectangle {
+    in property <Where> item;
+    in property <bool> selected;
+    callback clicked();
+    callback hovered();
+    height: 50px;
+    border-radius: 11px;
+    background: selected ? Theme.blue-soft : transparent;
+    border-width: selected ? 1px : 0px;
+    border-color: #4cb8ff40;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 9px;
+                background: selected ? Theme.grad : @linear-gradient(0deg, Theme.panel-3 0%, Theme.panel-3 100%);
+                Icon {
+                    d: item.icon;
+                    width: 16px;
+                    height: 16px;
+                    color: selected ? Theme.on-blue : Theme.text;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            T {
+                text: item.title;
+                font-weight: 600;
+                overflow: elide;
+            }
+            T {
+                text: item.sub;
+                color: Theme.muted;
+                font-size: 12.5px;
+                overflow: elide;
+            }
+        }
+        if selected: VerticalLayout {
+            alignment: center;
+            Kbd {
+                text: "Enter";
+            }
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+        moved => {
+            root.hovered();
+        }
+    }
+}
+
+export component SearchPalette inherits Rectangle {
+    in property <[ShowCard]> hits;
+    in-out property <string> text;
+    callback edited(string);
+    callback open-show(string);
+    // kind: "library", "anime", "movie", "tv" or "torrents".
+    callback go(string, string);
+    callback close();
+    property <int> sel: 0;
+    property <[Where]> places: [
+        { kind: "library", icon: Icons.library, title: "Your library", sub: "Shows and films in your folders" },
+        { kind: "anime", icon: Icons.discover, title: "Anime on AniList", sub: "Discover › Anime" },
+        { kind: "movie", icon: Icons.film, title: "Films on TMDB", sub: "Discover › Films" },
+        { kind: "tv", icon: Icons.tv, title: "TV shows on TMDB", sub: "Discover › TV" },
+        { kind: "torrents", icon: Icons.download, title: "Torrents", sub: "Downloads, with your search plugins" },
+    ];
+    property <int> rows: text == "" ? 0 : hits.length + places.length;
+    function pick(i: int) {
+        if i < hits.length {
+            root.open-show(hits[i].key);
+        } else if i - hits.length < places.length {
+            root.go(places[i - hits.length].kind, root.text);
+        }
+    }
+    background: #02060dc7;
+    init => {
+        input.focus();
+    }
+    TouchArea {
+        clicked => {
+            root.close();
+        }
+    }
+    keys := FocusScope {
+        capture-key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            if e.text == Key.DownArrow && root.rows > 0 {
+                root.sel = Math.mod(root.sel + 1, root.rows);
+                return accept;
+            }
+            if e.text == Key.UpArrow && root.rows > 0 {
+                root.sel = Math.mod(root.sel - 1 + root.rows, root.rows);
+                return accept;
+            }
+            return reject;
+        }
+        card := Rectangle {
+            x: (root.width - self.width) / 2;
+            y: Math.max(56px, root.height * 0.11);
+            width: Math.min(680px, root.width - 64px);
+            height: lay.preferred-height;
+            background: Theme.panel-2;
+            border-radius: 18px;
+            border-width: 1px;
+            border-color: Theme.line-hover;
+            drop-shadow-blur: 60px;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-color: #000000cc;
+            // Clicks on the card stay on it.
+            TouchArea { }
+            lay := VerticalLayout {
+                HorizontalLayout {
+                    height: 62px;
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            d: Icons.search;
+                            width: 20px;
+                            height: 20px;
+                            color: Theme.blue;
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        input := TextInput {
+                            width: parent.width;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text <=> root.text;
+                            color: Theme.text;
+                            font-size: 17px;
+                            selection-background-color: #2f8bff80;
+                            single-line: true;
+                            edited => {
+                                root.sel = 0;
+                                root.edited(self.text);
+                            }
+                            accepted => {
+                                if root.rows > 0 {
+                                    root.pick(root.sel);
+                                }
+                            }
+                        }
+                        if root.text == "": T {
+                            x: 0;
+                            height: parent.height;
+                            text: "Search your shows, AniList, TMDB…";
+                            font-size: 17px;
+                            color: Theme.faint;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Kbd {
+                            text: "Esc";
+                        }
+                    }
+                }
+                Divider { }
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    if root.text == "": T {
+                        height: 64px;
+                        text: "Type a title. Your own shows come up first; Enter looks further, on AniList, TMDB or with your search plugins.";
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    if root.hits.length > 0: Rectangle {
+                        height: 30px;
+                        Overline {
+                            x: 12px;
+                            text: "IN YOUR LIBRARY";
+                        }
+                    }
+                    for h[i] in root.hits: HitRow {
+                        show: h;
+                        selected: root.sel == i;
+                        clicked => {
+                            root.open-show(h.key);
+                        }
+                        hovered => {
+                            root.sel = i;
+                        }
+                    }
+                    if root.text != "": Rectangle {
+                        height: 30px;
+                        Overline {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            text: "LOOK FOR “" + root.text + "”";
+                            overflow: elide;
+                        }
+                    }
+                    if root.text != "": VerticalLayout {
+                        spacing: 2px;
+                        for p[k] in root.places: WhereRow {
+                            item: p;
+                            selected: root.sel == root.hits.length + k;
+                            clicked => {
+                                root.go(p.kind, root.text);
+                            }
+                            hovered => {
+                                root.sel = root.hits.length + k;
+                            }
+                        }
+                    }
+                }
+                Divider { }
+                HorizontalLayout {
+                    height: 38px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 16px;
+                    T {
+                        text: "↑ ↓  move    Enter  open    Esc  close";
+                        color: Theme.faint;
+                        font-size: 12px;
+                    }
+                }
+            }
+        }
+    }
+}

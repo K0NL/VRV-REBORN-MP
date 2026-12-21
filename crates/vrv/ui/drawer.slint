@@ -7,15 +7,15 @@ import { Art } from "cards.slint";
 import { EpisodeDetails } from "pages.slint";
 
 component Group inherits Rectangle {
-    border-radius: 12px;
+    border-radius: 14px;
     background: Theme.panel;
     border-width: 1px;
     border-color: Theme.line;
     VerticalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        padding-top: 12px;
-        padding-bottom: 12px;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 14px;
         spacing: 10px;
         @children
     }
@@ -104,10 +104,10 @@ component TrackRow inherits Rectangle {
     in property <TrackItem> t;
     callback clicked();
     height: tl.preferred-height;
-    border-radius: 9px;
+    border-radius: 10px;
     border-width: 1px;
-    border-color: t.on ? #4cb8ff99 : ta.has-hover && t.enabled ? Theme.line-hover : transparent;
-    background: t.on ? Theme.blue-soft : Theme.well;
+    border-color: t.on ? Theme.blue-ring : ta.has-hover && t.enabled ? Theme.line-hover : #ffffff0a;
+    background: t.on ? Theme.blue-soft : ta.has-hover && t.enabled ? Theme.panel-2 : Theme.well;
     opacity: t.enabled ? 1 : 0.45;
     tl := HorizontalLayout {
         padding-left: 10px;
@@ -147,7 +147,7 @@ component TrackRow inherits Rectangle {
             Rectangle {
                 height: 18px;
                 border-radius: 5px;
-                background: #1c2742;
+                background: #ffffff12;
                 HorizontalLayout {
                     padding-left: 6px;
                     padding-right: 6px;
@@ -175,10 +175,10 @@ component EpItem inherits Rectangle {
     in property <bool> open;
     callback play();
     callback details();
-    border-radius: 9px;
+    border-radius: 10px;
     border-width: 1px;
-    border-color: ep.now ? #4cb8ff99 : ta.has-hover || open ? Theme.line-hover : transparent;
-    background: ep.now ? Theme.blue-soft : Theme.well;
+    border-color: ep.now ? Theme.blue-ring : ta.has-hover || open ? Theme.line-hover : #ffffff0a;
+    background: ep.now ? Theme.blue-soft : ta.has-hover ? Theme.panel-2 : Theme.well;
     VerticalLayout {
         top := Rectangle {
             height: 44px;
@@ -219,7 +219,7 @@ component EpItem inherits Rectangle {
                     Rectangle {
                         height: 18px;
                         border-radius: 5px;
-                        background: #1c2742;
+                        background: #ffffff12;
                         HorizontalLayout {
                             padding-left: 6px;
                             padding-right: 6px;
@@ -321,8 +321,8 @@ export component Drawer inherits Rectangle {
     callback add-folder();
     callback vrr-allow();
     callback vrr-restore();
-    width: 380px;
-    background: Theme.bg-2;
+    width: 384px;
+    background: #0a0f1cf7;
     Rectangle {
         x: 0;
         width: 1px;
@@ -330,35 +330,56 @@ export component Drawer inherits Rectangle {
     }
     VerticalLayout {
         padding-left: 1px;
-        // tabs
+        // tabs (the body below takes all the spare height)
         VerticalLayout {
+            vertical-stretch: 0;
             HorizontalLayout {
-                padding: 10px;
-                spacing: 3px;
-                for t in [{ value: "episodes", label: "Episodes" }, { value: "picture", label: "Picture" }, { value: "motion", label: "Motion" }, { value: "audio", label: "Audio & subs" }]: Rectangle {
+                padding: 12px;
+                spacing: 8px;
+                Rectangle {
                     horizontal-stretch: 1;
-                    preferred-width: 1px;
-                    height: 34px;
-                    border-radius: 9px;
-                    background: root.tab == t.value ? Theme.blue-soft : transparent;
-                    T {
-                        text: t.label;
-                        font-weight: 650;
-                        color: root.tab == t.value ? Theme.blue : tab-ta.has-hover ? Theme.text : Theme.muted;
-                    }
-                    tab-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.tab-clicked(t.value);
+                    height: 38px;
+                    border-radius: 11px;
+                    background: Theme.well;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for t in [{ value: "episodes", label: "Episodes" }, { value: "picture", label: "Picture" }, { value: "motion", label: "Motion" }, { value: "audio", label: "Audio & subs" }]: Rectangle {
+                            // Each at least its label; the rest of the row shared out.
+                            horizontal-stretch: 1;
+                            preferred-width: 1px;
+                            min-width: tab-label.preferred-width + 12px;
+                            border-radius: 8px;
+                            background: root.tab == t.value ? Theme.panel-3 : tab-ta.has-hover ? #ffffff08 : transparent;
+                            border-width: root.tab == t.value ? 1px : 0px;
+                            border-color: Theme.line-hover;
+                            drop-shadow-blur: root.tab == t.value ? 6px : 0px;
+                            drop-shadow-color: #00000059;
+                            tab-label := T {
+                                text: t.label;
+                                font-size: 12.5px;
+                                font-weight: 650;
+                                color: root.tab == t.value ? Theme.text : tab-ta.has-hover ? Theme.text : Theme.muted;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                            tab-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.tab-clicked(t.value);
+                                }
+                            }
                         }
                     }
                 }
                 // Close the panel (fullscreen hides the top bar's Enhance button).
                 Rectangle {
-                    width: 30px;
-                    height: 34px;
-                    border-radius: 9px;
-                    background: close-ta.has-hover ? Theme.panel-2 : transparent;
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 10px;
+                    background: close-ta.has-hover ? #ffffff12 : transparent;
                     Icon {
                         d: Icons.close;
                         width: 16px;
@@ -380,6 +401,7 @@ export component Drawer inherits Rectangle {
         }
         // processing chain
         if tab != "episodes" && enh.loaded: VerticalLayout {
+            vertical-stretch: 0;
             VerticalLayout {
                 padding: 12px;
                 spacing: 6px;
@@ -397,8 +419,8 @@ export component Drawer inherits Rectangle {
                             height: 24px;
                             border-radius: 7px;
                             border-width: 1px;
-                            border-color: n.on && n.live ? #4cb8ff99 : n.on ? Theme.line-hover : Theme.line;
-                            background: n.on ? Theme.panel : transparent;
+                            border-color: n.on && n.live ? Theme.blue-ring : n.on ? Theme.line-hover : Theme.line;
+                            background: n.on && n.live ? Theme.blue-soft : n.on ? Theme.panel : transparent;
                             drop-shadow-blur: n.on && n.live ? 10px : 0px;
                             drop-shadow-color: #4cb8ff40;
                             HorizontalLayout {
@@ -430,11 +452,16 @@ export component Drawer inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             body := Flickable {
+                // Its own size, so Slint doesn't hand the content's height on as this
+                // area's largest: content shorter than the window would cap the window.
+                width: parent.width;
+                height: parent.height;
                 content-width: self.width;
                 content-height: bl.preferred-height;
                 bl := VerticalLayout {
                     width: body.width;
                     padding: 12px;
+                    padding-bottom: 20px;
                     spacing: 10px;
                     if tab != "episodes" && !enh.loaded: Lbl {
                         text: "Engine settings load when a video opens.";
@@ -1238,6 +1265,7 @@ export component Drawer inherits Rectangle {
         }
         // where changes are saved
         if tab != "episodes" && enh.loaded: VerticalLayout {
+            vertical-stretch: 0;
             Rectangle {
                 height: 1px;
                 background: Theme.line;

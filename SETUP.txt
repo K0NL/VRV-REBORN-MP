@@ -45,7 +45,7 @@ running the new installer once, as in step 2.
 NVIDIA licenses DLSS, the RTX Video SDK and Video Effects separately, so VRV
 can't include them. VRV fetches them from NVIDIA for you:
 
-1. In VRV, open Settings (top bar) and find "NVIDIA features".
+1. In VRV, open Settings (bottom of the sidebar) and pick "NVIDIA features".
 2. Click "Set up NVIDIA features". VRV then:
    - downloads NVIDIA DLSS (110 MB) from NVIDIA's GitHub,
    - downloads NVIDIA Video Effects (416 MB) from NVIDIA's package server,
@@ -83,7 +83,7 @@ of what an RTX 5070 does for 24 fps video.
 -----------------
 1. Click "Add a folder" on the Home page and pick the folder with your
    anime or TV episodes. Your folders are listed in Settings > Library
-   ("Folders..." on the Library page goes there): "Add folder" adds more,
+   ("Folders" on the Library page goes there): "Add folder" adds more,
    "Remove" takes one off the list (its files stay where they are).
    Each folder of episodes becomes a show, and seasons are sorted S01, S02,
    ... A show whose seasons, specials or extras are in folders of their own
@@ -108,26 +108,30 @@ of what an RTX 5070 does for 24 fps video.
    episode is waiting), shows with episodes that came in during the last
    30 days, and shows you haven't started. The Library page has every
    show: a search box (English or Japanese title, or the folder's name), a
-   sort menu (A to Z, recently watched, recently added, release year) and
-   filters (In progress, Not started, Finished). VRV remembers the sort and
-   the filter.
+   sort menu (A to Z, recently watched, recently added, release year),
+   filters (In progress, Not started, Finished) and, with Films and TV
+   folders too, All / Anime / Films & TV. VRV remembers all three.
 5. New episodes appear by themselves: VRV reads your folders every time it
    starts, and while it is open it watches them, so episodes you add,
    download or delete show up about two seconds later. Settings -> Library
    has the switch ("Watch the folders for new episodes") and "Rescan now",
    which checks the folders right away.
-6. A video that isn't in your library: "Open file" (top right) plays it, and
-   so does dragging it onto VRV. Subtitle files dragged onto a playing video
-   load too.
+6. A video that isn't in your library: "Open file" (bottom of the sidebar)
+   plays it, and so does dragging it onto VRV. Subtitle files dragged onto a
+   playing video load too.
 7. From File Explorer: right-click a video > Open with > Choose another app
    > VRV (REBORN MP), and choose "Always" so a double click plays videos of
    that type in VRV (or set it in Windows Settings > Apps > Default apps >
    VRV (REBORN MP)). If VRV is already open, the video plays there.
+8. Search from anywhere: the search box at the top of the sidebar (or
+   Ctrl+K) lists your shows as you type. Enter opens the one picked, or
+   sends the words on to your library, AniList, TMDB's films or TV shows,
+   or your torrent search plugins. Up and Down pick, Esc closes.
 
 
 4. Pick a look
 --------------
-While a video plays, the chips at the top pick a preset (or press 1-5):
+While a video plays, the strip at the top picks a preset (or press 1-5):
   Off          : the original picture.
   Veyra parity : RTX Video SR (High bitrate, Ultra) to 4K, down to 1440p and
                  NIS back up to 4K, denoise, RTX Video HDR, NVIDIA VFG 4X.
@@ -166,9 +170,9 @@ episodes of shows you have go in their folders, speed limits, sharing
 finished torrents, and port forwarding (Proton VPN's P2P servers).
 
 Search plugins: VRV comes with none. To add one, put its file in
-%APPDATA%\VRV-REBORN\plugins (Downloads > Search > "Open the plugins
-folder", or "Plugins folder" next to Search once you have one). VRV lists
-it as soon as the file is there, and says why if it can't use it.
+%APPDATA%\VRV-REBORN\plugins (Downloads > Search > "Plugins folder" opens
+it). VRV lists it as soon as the file is there, and says why if it can't
+use it.
 A plugin is one of two kinds:
   .toml  a site description, without code: where the site's search is and
          which part of its answer is the name, link, size and seeders.
@@ -179,8 +183,9 @@ torrents' network.
 
 Discover
 --------
-1. Discover (top bar) shows what's trending, popular this season, coming next
-   season, all-time popular and top rated on AniList. Search finds any show.
+1. Discover (in the sidebar) shows what's trending, popular this season,
+   coming next season, all-time popular and top rated on AniList. Search
+   finds any show.
    The filters under the search box narrow a search down, or browse without
    one: genres (shows with every genre you tick), year, season, format,
    status and the order. "Load more" at the bottom brings the next 30.
@@ -191,7 +196,7 @@ Discover
    show by its other titles.
 3. "Play" streams that episode (from a batch, only that episode's file is
    downloaded). "Download" adds it to Downloads with that episode ticked.
-4. Films and TV, the tabs next to "Discover", come from TMDB: what's
+4. Films and TV (the tabs at the top of Discover) come from TMDB: what's
    trending, in theaters or airing, coming soon, popular and top rated, a
    search, and filters for genres, year and the order. A show's page has a
    season menu and lists the episodes that are out. "Find" there starts

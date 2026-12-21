@@ -4,7 +4,7 @@
 // keyboard shortcuts) and every action goes to the same handlers as the
 // controls under the video in a window.
 import { Theme, Icons, Fmt } from "theme.slint";
-import { T, Btn, IconBtn, Slider, TrackBtn } from "widgets.slint";
+import { T, Icon, Btn, IconBtn, Slider, TrackBtn } from "widgets.slint";
 import { SeekPart } from "structs.slint";
 
 export component ControlsWindow inherits Window {
@@ -102,15 +102,25 @@ export component ControlsWindow inherits Window {
         y: panel.y - self.height - 10px;
         width: toast-row.preferred-width;
         height: toast-row.preferred-height;
-        border-radius: 10px;
-        background: #1a2540eb;
+        border-radius: 12px;
+        background: #19243ff0;
         border-width: 1px;
-        border-color: #2c3b63;
+        border-color: Theme.line-hover;
         toast-row := HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-top: 9px;
-            padding-bottom: 9px;
+            padding-left: 14px;
+            padding-right: 18px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.grad;
+                }
+            }
             T {
                 text: toasts[toasts.length - 1];
             }
@@ -143,8 +153,9 @@ export component ControlsWindow inherits Window {
                     alignment: end;
                     T {
                         text: now-show;
-                        font-size: 18px;
-                        font-weight: 700;
+                        font-family: Theme.font-display;
+                        font-size: 20px;
+                        font-weight: 800;
                         overflow: elide;
                     }
                     if now-title != "": T {
@@ -168,6 +179,7 @@ export component ControlsWindow inherits Window {
             }
             // The whole width for seeking.
             seek := Slider {
+                thick: true;
                 minimum: 0;
                 maximum: 1000;
                 step: 1;
@@ -188,11 +200,34 @@ export component ControlsWindow inherits Window {
             }
             HorizontalLayout {
                 spacing: 6px;
-                IconBtn {
-                    icon: paused ? Icons.play : Icons.pause;
-                    clicked => {
-                        root.play-pause();
+                // Play / pause: the one big button.
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 46px;
+                        height: 46px;
+                        border-radius: 23px;
+                        background: pp-ta.has-hover ? Theme.grad-btn-hover : Theme.grad-btn;
+                        drop-shadow-blur: pp-ta.has-hover ? 18px : 8px;
+                        drop-shadow-color: #2f8bff66;
+                        Icon {
+                            x: (parent.width - self.width) / 2 + (paused ? 1.5px : 0px);
+                            d: paused ? Icons.play : Icons.pause;
+                            width: 20px;
+                            height: 20px;
+                            filled: paused;
+                            color: Theme.on-blue;
+                        }
+                        pp-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.play-pause();
+                            }
+                        }
                     }
+                }
+                Rectangle {
+                    width: 4px;
                 }
                 IconBtn {
                     icon: Icons.back10;
@@ -234,6 +269,7 @@ export component ControlsWindow inherits Window {
                     text: Fmt.time(seek.dragging ? seek.drag-value / 1000 * duration : seek.hovering ? seek.hover-value / 1000 * duration : position) + " / " + Fmt.time(duration);
                     color: seek.hovering && !seek.dragging ? Theme.blue : #d5ddef;
                     font-size: 13.5px;
+                    font-weight: 600;
                     vertical-alignment: center;
                 }
                 Rectangle {

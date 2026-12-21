@@ -21,6 +21,9 @@ export struct Spotlight {
 export struct ShowCard {
     key: string, title: string, sub: string, preset: bool,
     img: image, has-img: bool, c1: color, c2: color, initials: string,
+    // Library: how much of it is watched (0..100) and whether all of it is;
+    // Discover: owned, it is in your library.
+    pct: float, done: bool, owned: bool,
 }
 
 export struct ShowDetail {
@@ -37,7 +40,8 @@ export struct ShowDetail {
 }
 
 export struct EpRow {
-    file: string, n: string, title: string,
+    // sub: the file's name, under the title, when the title is only "Episode 5".
+    file: string, n: string, title: string, sub: string,
     thumb: image, has-thumb: bool,
     pct: float, watched: bool, now: bool, state: string,
     // Episode details (AniList, MyAnimeList, Kitsu; TMDB): shown when the row is opened.

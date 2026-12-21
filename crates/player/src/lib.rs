@@ -352,6 +352,11 @@ pub struct Snapshot {
     pub saved_frame_path: String,
     /// What the driver and the monitor report for the screen the video is on.
     pub vrr: VrrFlags,
+    /// FFmpeg's name for the video codec ("hevc", "h264", "av1"; "" before open).
+    pub source_video_codec: String,
+    /// Input bitrates of the last whole second played, in bits/s (0 until measured).
+    pub input_video_bps: u64,
+    pub input_audio_bps: u64,
 }
 
 /// The screen's variable refresh as reported (bridge v7). `driver_*` are
@@ -466,6 +471,9 @@ impl Snapshot {
             vrr_minimum_hz: r.vrr_minimum_hz,
             saved_frame_path: text(&r.saved_frame_path),
             vrr: VrrFlags::from_bits(r.display_vrr_flags),
+            source_video_codec: text(&r.source_video_codec),
+            input_video_bps: r.input_video_bps,
+            input_audio_bps: r.input_audio_bps,
         }
     }
 }

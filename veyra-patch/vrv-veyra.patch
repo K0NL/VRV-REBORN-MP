@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f321e851..b8bf4739 100644
+index 55837377..a1021f39 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2523,3 +2523,8 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
+@@ -2551,3 +2551,8 @@ foreach(engine_test veyra_audio_track_output_tests veyra_capture_latency_tests v
      target_link_options(${engine_test} PRIVATE /STACK:8388608)
    endif()
  endforeach()
@@ -80,10 +80,10 @@ index 1f09ccee..42660ff8 100644
          signature += std::format(L"/ass{}:{}:{}x{}@{},{}#{}", line.secondary ? 1 : 0, change >= 0, frameW, frameH, ox, oy, assGeneration_);
          if (change >= 0) assPlaced.push_back({renderer.get(), ox, oy});
 diff --git a/include/veyra/engine/EngineController.h b/include/veyra/engine/EngineController.h
-index 33622c69..465354ed 100644
+index bbb0c135..d349851d 100644
 --- a/include/veyra/engine/EngineController.h
 +++ b/include/veyra/engine/EngineController.h
-@@ -251,6 +251,7 @@ struct PlayerSnapshot {
+@@ -255,6 +255,7 @@ struct PlayerSnapshot {
      // now, 3 possible, 4 active. presentationVrrSync: the 可变刷新 switch made
      // Automatic present like Vsync for it.
      unsigned displayVrr=0;
@@ -258,7 +258,7 @@ index 00000000..6d613845
 +
 +} // namespace veyra::sink
 diff --git a/include/veyra/sink/WasapiAudioSink.h b/include/veyra/sink/WasapiAudioSink.h
-index 59e4cd2e..0747380e 100644
+index 9ed158de..c0e357ff 100644
 --- a/include/veyra/sink/WasapiAudioSink.h
 +++ b/include/veyra/sink/WasapiAudioSink.h
 @@ -28,6 +28,7 @@
@@ -267,9 +267,9 @@ index 59e4cd2e..0747380e 100644
  #include "veyra/sink/CaptureAudioDsp.h"
 +#include "veyra/sink/AudioLeveler.h"
  #include "veyra/media/AudioTrack.h"
+ #include "veyra/media/PacketBitrate.h"
  
- struct AVFormatContext;
-@@ -67,6 +68,10 @@ std::wstring preferredRenderEndpoint();
+@@ -68,6 +69,10 @@ std::wstring preferredRenderEndpoint();
  // device), instead of mapping channels to the device layout.
  void setForceStereoDownmix(bool enabled);
  bool forceStereoDownmix();
@@ -280,7 +280,7 @@ index 59e4cd2e..0747380e 100644
  // What the most recently opened renderer actually uses.
  struct ActiveRenderEndpoint { std::wstring id, name; bool fallback = false; unsigned channels = 0; bool downmix = false; bool valid = false; };
  ActiveRenderEndpoint activeRenderEndpoint();
-@@ -382,6 +387,7 @@ private:
+@@ -385,6 +390,7 @@ private:
      bool timedPcm_=false;
      std::atomic<uint64_t> timelineWriteFrame_{0};
      std::atomic<float> gain_{1};float smoothedGain_=1,loggedGain_=-1;
@@ -370,10 +370,10 @@ index a1fac321..aed9eabf 100644
 +    Output[at] = float4(debanding ? Deband(at, denoised, hdr) : denoised, source.a);
  }
 diff --git a/src/engine/EngineController.cpp b/src/engine/EngineController.cpp
-index 5416985f..053a35d7 100644
+index 715868b2..3b424346 100644
 --- a/src/engine/EngineController.cpp
 +++ b/src/engine/EngineController.cpp
-@@ -6985,7 +6985,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
+@@ -7044,7 +7044,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                      snapshot_.hdrAboveCeilingPercent=coverage.aboveCeilingPercent();
                      snapshot_.hdrInRollOffPercent=coverage.inRollOffPercent();
                      snapshot_.hdrInLiftPercent=coverage.inLiftPercent();
@@ -436,7 +436,7 @@ index c39da45a..433da113 100644
      if (!s.openContext(&failure, true)) {
          if (error) *error = failure;
 diff --git a/src/pipeline/EnhanceGraph.cpp b/src/pipeline/EnhanceGraph.cpp
-index 2bd03793..10a56c5d 100644
+index 1f1fb471..9bddc217 100644
 --- a/src/pipeline/EnhanceGraph.cpp
 +++ b/src/pipeline/EnhanceGraph.cpp
 @@ -785,7 +785,9 @@ bool EnhanceGraph::dispatchSlotPasses(ID3D12GraphicsCommandList* list,const std:
@@ -450,11 +450,24 @@ index 2bd03793..10a56c5d 100644
              videoDenoisePass_.bind(list,constants,gpuHandleOf(videoDenoisePass_,0).ptr,gpuHandleOf(videoDenoisePass_,1).ptr);
              list->Dispatch((pass.width+15)/16,(pass.height+15)/16,1);
              tracker_.uavBarrier(list,pass.output);
+diff --git a/src/pipeline/VfgAmdDmlBackend.cpp b/src/pipeline/VfgAmdDmlBackend.cpp
+index dd62c273..32400e1b 100644
+--- a/src/pipeline/VfgAmdDmlBackend.cpp
++++ b/src/pipeline/VfgAmdDmlBackend.cpp
+@@ -3367,7 +3367,7 @@ bool VfgAmdDmlBackend::failed() const { return false; }
+ bool VfgAmdDmlBackend::capture(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, CaptureMode) { return false; }
+ bool VfgAmdDmlBackend::refreshInputRegion(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, const D3D12_BOX&) { return false; }
+ bool VfgAmdDmlBackend::generate(unsigned, unsigned, unsigned, bool, const std::function<void()>&) { return false; }
+-bool VfgAmdDmlBackend::copyOutput(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, bool) { return false; }
++bool VfgAmdDmlBackend::copyOutput(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, bool, ID3D12Resource*) { return false; }
+ ID3D12Resource* VfgAmdDmlBackend::shotChangeResults() const { return nullptr; }
+ void VfgAmdDmlBackend::reset() {}
+ void VfgAmdDmlBackend::shutdown() {}
 diff --git a/src/sink/WasapiAudioSink.cpp b/src/sink/WasapiAudioSink.cpp
-index bb95415e..085e83bd 100644
+index 554f0a62..5f7743ec 100644
 --- a/src/sink/WasapiAudioSink.cpp
 +++ b/src/sink/WasapiAudioSink.cpp
-@@ -816,6 +816,7 @@ std::mutex gEndpointMutex;
+@@ -836,6 +836,7 @@ std::mutex gEndpointMutex;
  std::wstring gPreferredEndpoint;
  std::wstring gBitstreamEndpoint;
  bool gForceStereo = false;
@@ -462,7 +475,7 @@ index bb95415e..085e83bd 100644
  ActiveRenderEndpoint gActiveEndpoint;
  std::atomic<uint64_t> gEndpointGeneration{1};
  std::wstring endpointName(IMMDevice* device){
-@@ -879,6 +880,11 @@ void setForceStereoDownmix(bool enabled){
+@@ -899,6 +900,11 @@ void setForceStereoDownmix(bool enabled){
      log::info("audio-endpoint",std::format("force stereo downmix={}",enabled));
  }
  bool forceStereoDownmix(){std::lock_guard lock(gEndpointMutex);return gForceStereo;}
@@ -474,7 +487,7 @@ index bb95415e..085e83bd 100644
  ActiveRenderEndpoint activeRenderEndpoint(){std::lock_guard lock(gEndpointMutex);return gActiveEndpoint;}
  uint64_t renderEndpointGeneration(){return gEndpointGeneration.load();}
  void setBitstreamRenderEndpoint(const std::wstring& id){
-@@ -1223,6 +1229,10 @@ bool AudioRenderer::pumpOnce(AudioPcmSource& pipeline, double* firstWrittenPtsMs
+@@ -1243,6 +1249,10 @@ bool AudioRenderer::pumpOnce(AudioPcmSource& pipeline, double* firstWrittenPtsMs
          for(unsigned c=0;c<inputFormat_.channels;++c)lastRaw_[c]=chunk_[(got-1)*inputFormat_.channels+c];
          const float target=clampAudioGain(gain_.load());
          const bool boosted=std::max(target,smoothedGain_)>1.0f;
@@ -485,7 +498,7 @@ index bb95415e..085e83bd 100644
          applyPcmGain(chunk_.data(),got,inputFormat_.channels,target,smoothedGain_);
          if(fadeInRemaining_)fadePcmHead(chunk_.data(),got,inputFormat_.channels,fadeInRemaining_);
          if(target!=loggedGain_&&std::abs(smoothedGain_-target)<.00001f){loggedGain_=target;log::info("audio-gain",std::format("target={} reached={} framesWritten={} clockPreserved=true applicationPCM=true",target,smoothedGain_,framesWritten_.load()));}
-@@ -1311,6 +1321,7 @@ AudioFadeResult AudioRenderer::fadeAndReset(AudioPcmSource& source,const std::at
+@@ -1331,6 +1341,7 @@ AudioFadeResult AudioRenderer::fadeAndReset(AudioPcmSource& source,const std::at
              if(!checked(render_->GetBuffer(frames,&dest),"Fade GetBuffer")){result=AudioFadeResult::Failed;break;}
              double pts=-1;const size_t got=source.pull(tail.data(),frames,&pts);
              for(unsigned c=0;c<inputFormat_.channels;++c){const float last=got?tail[(got-1)*inputFormat_.channels+c]:(padding?lastRaw_[c]:0);for(size_t i=got;i<frames;++i)tail[i*inputFormat_.channels+c]=last;}

@@ -2,7 +2,8 @@
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
 import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
-import { T, Icon, Btn } from "widgets.slint";
+import { T, Icon, Btn, Kbd } from "widgets.slint";
+import { SearchPalette } from "search.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
 import { DownloadsPage } from "downloads.slint";
 import { DiscoverPage, DiscoverShowPage, FindModal } from "discover.slint";
@@ -18,22 +19,43 @@ export { Theme }
 
 export { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView }
 
-component Tab inherits Rectangle {
+// A sidebar row: an icon and a name; on: the page you're on (a gradient
+// mark at its left edge, as the logo's).
+component NavItem inherits Rectangle {
+    in property <string> icon;
     in property <string> text;
     in property <bool> on;
     callback clicked();
-    height: 36px;
-    border-radius: 9px;
-    background: on ? Theme.blue-soft : ta.has-hover ? Theme.panel : transparent;
-    border-width: on ? 1px : 0px;
-    border-color: #4cb8ff59;
+    height: 42px;
+    border-radius: 11px;
+    background: on ? Theme.blue-soft : ta.has-hover ? #ffffff0a : transparent;
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: on ? 20px : 0px;
+        border-radius: 2px;
+        background: Theme.grad;
+        animate height { duration: 160ms; easing: ease-out; }
+    }
     HorizontalLayout {
         padding-left: 14px;
-        padding-right: 14px;
+        padding-right: 12px;
+        spacing: 13px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                d: root.icon;
+                width: 19px;
+                height: 19px;
+                color: root.on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
+            }
+        }
         T {
             text: root.text;
-            font-weight: 600;
-            color: on || ta.has-hover ? Theme.text : Theme.muted;
+            font-size: 14px;
+            font-weight: root.on ? 650 : 550;
+            color: root.on || ta.has-hover ? Theme.text : #b3c0d9;
         }
     }
     ta := TouchArea {
@@ -75,6 +97,14 @@ export component MainWindow inherits Window {
     in property <[ShowCard]> library-shows;
     in property <int> library-sort;
     in property <int> library-filter;
+    // The Library's kind switch (0 all, 1 anime, 2 films and TV), and whether
+    // it shows (the library has both kinds).
+    in property <int> library-kind;
+    in property <bool> library-kinds;
+    // The sidebar's search: open, its text, and your shows that match it.
+    in-out property <bool> search-open;
+    in-out property <string> search-text;
+    in property <[ShowCard]> search-hits;
     in-out property <string> library-query;
     in property <[string]> folders;
     // Each folder's kind (Settings > Library): 0 anime (AniList), 1 films and TV (TMDB).
@@ -244,6 +274,10 @@ export component MainWindow inherits Window {
     callback library-query-edited(string);
     callback library-sort-changed(int);
     callback library-filter-changed(int);
+    callback library-kind-changed(int);
+    callback search-edited(string);
+    // Where to look ("library", "anime", "movie", "tv", "torrents"), and for what.
+    callback global-search(string, string);
     callback set-watched(string, bool);
     callback fix-match(string);
     callback meta-enabled(bool);
@@ -370,8 +404,24 @@ export component MainWindow inherits Window {
         keys.focus();
     }
 
+    // The sidebar's search (Ctrl+K), over the pages.
+    function open-search() {
+        root.search-text = "";
+        root.search-edited("");
+        root.search-open = true;
+    }
+    function close-search() {
+        root.search-open = false;
+        keys.focus();
+    }
+
     keys := FocusScope {
         key-pressed(e) => {
+            // Ctrl+K: the search (not over a playing video: its window would cover it).
+            if !root.player-visible && e.modifiers.control && (e.text == "k" || e.text == "K") {
+                root.open-search();
+                return accept;
+            }
             if root.key(e.text, e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
                 return accept;
             }
@@ -391,64 +441,83 @@ export component MainWindow inherits Window {
                 background: Theme.bg;
                 opacity: bg.dim;
             }
-            // ...else a soft blue light from the top right (radial-gradient at 70% -10%)
+            // ...else the logo's light: azure from the top right, a little sky at the bottom left.
             if !bg.on: Rectangle {
-                property <length> r: 720px;
-                x: parent.width * 0.7 - r;
-                y: -parent.height * 0.1 - r;
+                property <length> r: 820px;
+                x: parent.width * 0.8 - r;
+                y: -parent.height * 0.22 - r;
                 width: r * 2;
                 height: r * 2;
-                background: @radial-gradient(circle, #2f8bff1f 0%, #2f8bff00 100%);
+                background: @radial-gradient(circle, #2f8bff29 0%, #2f8bff0a 45%, #2f8bff00 70%);
             }
-            VerticalLayout {
-                // top bar
+            if !bg.on: Rectangle {
+                property <length> r: 640px;
+                x: -r * 0.55;
+                y: parent.height - r * 0.45;
+                width: r * 2;
+                height: r * 2;
+                background: @radial-gradient(circle, #6fd3ff12 0%, #6fd3ff00 70%);
+            }
+            HorizontalLayout {
+                // ---- sidebar ----
                 Rectangle {
-                    height: 60px;
-                    background: #070a12bf;
-                    HorizontalLayout {
-                        padding-left: 22px;
-                        padding-right: 22px;
-                        padding-top: 12px;
-                        padding-bottom: 12px;
-                        spacing: 28px;
-                        HorizontalLayout {
-                            spacing: 10px;
-                            horizontal-stretch: 0;
-                            VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 26px;
-                                height: 30px;
-                                Path {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    viewbox-width: 140;
-                                    viewbox-height: 160;
-                                    commands: "M70 0L140 40L140 120L70 160L0 120L0 40Z";
-                                    fill: @linear-gradient(161deg, #6fd3ff 0%, #2f8bff 100%);
+                    width: Theme.sidebar-w;
+                    background: bg.on ? #080d18d9 : #0a0f1ce6;
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: Theme.line;
+                    }
+                    VerticalLayout {
+                        padding-left: 14px;
+                        padding-right: 15px;
+                        padding-top: 18px;
+                        padding-bottom: 16px;
+                        spacing: 4px;
+                        // logo: home
+                        Rectangle {
+                            height: 46px;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                spacing: 10px;
+                                alignment: start;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 32px;
+                                        Path {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            viewbox-width: 140;
+                                            viewbox-height: 160;
+                                            commands: "M70 0L140 40L140 120L70 160L0 120L0 40Z";
+                                            fill: @linear-gradient(161deg, #6fd3ff 0%, #2f8bff 100%);
+                                        }
+                                        Path {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            viewbox-width: 140;
+                                            viewbox-height: 160;
+                                            commands: "M28 76L70 98L112 76L112 106L70 128L28 106Z";
+                                            fill: #ffffff;
+                                        }
+                                    }
                                 }
-                                Path {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    viewbox-width: 140;
-                                    viewbox-height: 160;
-                                    commands: "M28 76L70 98L112 76L112 106L70 128L28 106Z";
-                                    fill: #ffffff;
+                                T {
+                                    text: "VRV";
+                                    font-family: Theme.font-display;
+                                    font-size: 19px;
+                                    font-weight: 800;
+                                    letter-spacing: 0.8px;
                                 }
-                            }
-                            }
-                            T {
-                                text: "VRV";
-                                font-size: 16px;
-                                font-weight: 800;
-                                letter-spacing: 0.64px;
-                            }
-                            T {
-                                text: "REBORN";
-                                font-size: 11px;
-                                font-weight: 800;
-                                letter-spacing: 2px;
-                                color: Theme.blue;
+                                T {
+                                    text: "REBORN";
+                                    font-size: 10.5px;
+                                    font-weight: 800;
+                                    letter-spacing: 2.4px;
+                                    color: Theme.blue;
+                                }
                             }
                             TouchArea {
                                 mouse-cursor: pointer;
@@ -457,71 +526,111 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            horizontal-stretch: 0;
-                            Tab {
-                                text: "Home";
-                                on: page == "home";
-                                clicked => {
-                                    root.navigate("home");
+                        Rectangle {
+                            height: 14px;
+                        }
+                        // search
+                        Rectangle {
+                            height: 40px;
+                            border-radius: 11px;
+                            background: search-ta.has-hover ? Theme.panel-2 : Theme.panel;
+                            border-width: 1px;
+                            border-color: search-ta.has-hover ? Theme.line-hover : Theme.line;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 9px;
+                                spacing: 9px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon {
+                                        d: Icons.search;
+                                        width: 15px;
+                                        height: 15px;
+                                        color: Theme.muted;
+                                    }
+                                }
+                                T {
+                                    horizontal-stretch: 1;
+                                    text: "Search";
+                                    color: Theme.muted;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Kbd {
+                                        text: "Ctrl K";
+                                    }
                                 }
                             }
-                            Tab {
-                                text: "Library";
-                                on: page == "library" || page == "show";
+                            search-ta := TouchArea {
+                                mouse-cursor: pointer;
                                 clicked => {
-                                    root.navigate("library");
-                                }
-                            }
-                            Tab {
-                                text: "Discover";
-                                on: page == "discover" || page == "discover-show";
-                                clicked => {
-                                    root.navigate("discover");
-                                }
-                            }
-                            Tab {
-                                text: "Downloads";
-                                on: page == "downloads";
-                                clicked => {
-                                    root.navigate("downloads");
-                                }
-                            }
-                            Tab {
-                                text: "Settings";
-                                on: page == "settings";
-                                clicked => {
-                                    root.settings-jump = "";
-                                    root.navigate("settings");
+                                    root.open-search();
                                 }
                             }
                         }
                         Rectangle {
-                            horizontal-stretch: 1;
+                            height: 14px;
                         }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            horizontal-stretch: 0;
-                            Btn {
-                                text: "Open file";
-                                kind: "ghost";
-                                icon: Icons.folder;
-                                clicked => {
-                                    root.open-file();
-                                }
+                        NavItem {
+                            icon: Icons.home;
+                            text: "Home";
+                            on: page == "home";
+                            clicked => {
+                                root.navigate("home");
+                            }
+                        }
+                        NavItem {
+                            icon: Icons.library;
+                            text: "Library";
+                            on: page == "library" || page == "show";
+                            clicked => {
+                                root.navigate("library");
+                            }
+                        }
+                        NavItem {
+                            icon: Icons.discover;
+                            text: "Discover";
+                            on: page == "discover" || page == "discover-show";
+                            clicked => {
+                                root.navigate("discover");
+                            }
+                        }
+                        NavItem {
+                            icon: Icons.download;
+                            text: "Downloads";
+                            on: page == "downloads";
+                            clicked => {
+                                root.navigate("downloads");
+                            }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                        }
+                        Btn {
+                            horizontal-stretch: 1;
+                            text: "Open file";
+                            icon: Icons.open-file;
+                            clicked => {
+                                root.open-file();
+                            }
+                        }
+                        Rectangle {
+                            height: 8px;
+                        }
+                        NavItem {
+                            icon: Icons.settings;
+                            text: "Settings";
+                            on: page == "settings";
+                            clicked => {
+                                root.settings-jump = "";
+                                root.navigate("settings");
                             }
                         }
                     }
-                    Rectangle {
-                        y: parent.height - 1px;
-                        height: 1px;
-                        background: Theme.line;
-                    }
                 }
-                // page
+                // ---- the page ----
                 Rectangle {
-                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
                     if page == "home": HomePage {
                         spotlight: spotlight;
                         continue-items: continue-items;
@@ -541,6 +650,12 @@ export component MainWindow inherits Window {
                         library => {
                             root.navigate("library");
                         }
+                        discover => {
+                            root.navigate("discover");
+                        }
+                        open-file => {
+                            root.open-file();
+                        }
                     }
                     if page == "library": LibraryPage {
                         shows: library-shows;
@@ -548,6 +663,8 @@ export component MainWindow inherits Window {
                         folder-count: folders.length;
                         sort: library-sort;
                         filter: library-filter;
+                        kind: library-kind;
+                        kinds: library-kinds;
                         query <=> root.library-query;
                         open-show(k) => {
                             root.open-show(k);
@@ -567,6 +684,9 @@ export component MainWindow inherits Window {
                         }
                         filter-changed(i) => {
                             root.library-filter-changed(i);
+                        }
+                        kind-changed(i) => {
+                            root.library-kind-changed(i);
                         }
                     }
                     if page == "show": ShowPage {
@@ -1123,26 +1243,55 @@ export component MainWindow inherits Window {
                 root.rename-close();
             }
         }
+        // ---------------- the sidebar's search ----------------
+        if search-open && !player-visible: SearchPalette {
+            hits: search-hits;
+            text <=> root.search-text;
+            edited(t) => {
+                root.search-edited(t);
+            }
+            open-show(k) => {
+                root.close-search();
+                root.open-show(k);
+            }
+            go(kind, t) => {
+                root.close-search();
+                root.global-search(kind, t);
+            }
+            close => {
+                root.close-search();
+            }
+        }
         // ---------------- toasts ----------------
         VerticalLayout {
-            x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - 22px;
+            x: (parent.width - self.width) / 2 + (player-visible ? 0px : Theme.sidebar-w / 2);
+            y: parent.height - self.height - 26px;
             width: self.preferred-width;
             height: self.preferred-height;
             spacing: 8px;
             for t in toasts: Rectangle {
-                border-radius: 10px;
-                background: #1a2540;
+                border-radius: 12px;
+                background: Theme.panel-3;
                 border-width: 1px;
-                border-color: #2c3b63;
-                drop-shadow-blur: 30px;
-                drop-shadow-offset-y: 10px;
-                drop-shadow-color: #00000066;
+                border-color: Theme.line-hover;
+                drop-shadow-blur: 32px;
+                drop-shadow-offset-y: 12px;
+                drop-shadow-color: #000000a0;
                 HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    padding-top: 10px;
-                    padding-bottom: 10px;
+                    padding-left: 14px;
+                    padding-right: 18px;
+                    padding-top: 11px;
+                    padding-bottom: 11px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.grad;
+                        }
+                    }
                     T {
                         text: t;
                     }

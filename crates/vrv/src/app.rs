@@ -268,6 +268,22 @@ fn lang_name(code: &str) -> String {
         .or_else(|| find(c.split('-').next().unwrap_or("")))
         .unwrap_or_else(|| if c.is_empty() || c == "und" { String::new() } else { c.to_uppercase() })
 }
+/// FFmpeg's codec name as people know it: "hevc" -> "HEVC", "h264" -> "H.264".
+fn codec_name(ffmpeg: &str) -> String {
+    match ffmpeg {
+        "h264" => "H.264".into(),
+        "hevc" => "HEVC".into(),
+        "mpeg2video" => "MPEG-2".into(),
+        "mpeg4" => "MPEG-4".into(),
+        "vc1" => "VC-1".into(),
+        "prores" => "ProRes".into(),
+        other => other.to_uppercase(),
+    }
+}
+/// Bits per second, short: 4.2 Mb/s, 640 kb/s.
+fn bitrate(bps: u64) -> String {
+    if bps >= 1_000_000 { format!("{:.1} Mb/s", bps as f64 / 1e6) } else { format!("{} kb/s", (bps + 500) / 1000) }
+}
 fn chan_name(n: u32) -> String {
     match n {
         0 => String::new(),
@@ -382,6 +398,8 @@ struct LibCard {
     /// AniList's year, 0 when unknown.
     year: i64,
     state: ShowState,
+    /// In a Films and TV folder (Settings > Library), not an anime one.
+    films_tv: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1366,6 +1384,16 @@ fn wire(ui: &MainWindow) {
             a.render_library_grid();
         })
     });
+    ui.on_library_kind_changed(|i| {
+        with_app(move |a| {
+            a.store.ui.library_kind = i.clamp(0, 2) as u32;
+            a.store.save();
+            a.render_library_grid();
+        })
+    });
+    // The sidebar's search: your shows as you type, and where to look further.
+    ui.on_search_edited(|t| with_app(move |a| a.search_hits(t.as_str())));
+    ui.on_global_search(|kind, t| with_app(move |a| a.global_search(kind.as_str(), t.trim().to_string())));
     ui.on_stats_toggle(|| with_app(|a| a.toggle_stats()));
     ui.on_autoplay_changed(|on| {
         with_app(move |a| {
@@ -2188,8 +2216,11 @@ impl App {
         rel.as_ref().map(|r| self.meta.cache_dir.join(r).to_string_lossy().into_owned())
     }
 
+    /// The matched title, else the folder's name; a lone season folder
+    /// ("Code Geass\Season 01") goes by the show's folder above it, not
+    /// "Season 01".
     fn show_title(&self, s: &library::Show) -> String {
-        self.matched(&s.key).map(|m| m.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| s.title.clone())
+        self.matched(&s.key).map(|m| m.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| meta::folder_show_name(&s.key, &s.title))
     }
 
     /// The library's shows grouped into series: a show's seasons, specials
@@ -2240,7 +2271,12 @@ impl App {
             sub.push_str(&format!(" · {y}"));
         }
         let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
-        ShowCard { key: ss(&s.key), title: ss(&title), sub: ss(sub), preset: s.has_settings, img, has_img, c1, c2, initials: ss(art::initials(&title)) }
+        // A film counts its film, not its sample.
+        let (pct, done) = match film {
+            Some(f) => (if f.watched { 100.0 } else { 0.0 }, f.watched),
+            None => (if n > 0 { watched as f32 * 100.0 / n as f32 } else { 0.0 }, n > 0 && watched == n),
+        };
+        ShowCard { key: ss(&s.key), title: ss(&title), sub: ss(sub), preset: s.has_settings, img, has_img, c1, c2, initials: ss(art::initials(&title)), pct, done, owned: false }
     }
 
     /// The Library page's grid: the cards its search, filter and sort pick.
@@ -2248,9 +2284,18 @@ impl App {
         let Some(ui) = self.ui() else { return };
         let words: Vec<String> = self.lib_query.to_lowercase().split_whitespace().map(str::to_string).collect();
         let filter = self.store.ui.library_filter;
+        // The kind switch shows with both kinds in the library; without, it
+        // picks nothing (a kind left from before can't hide every show).
+        let both = self.lib_cards.iter().any(|c| c.films_tv) && self.lib_cards.iter().any(|c| !c.films_tv);
+        let kind = if both { self.store.ui.library_kind } else { 0 };
         let mut picked: Vec<&LibCard> = self
             .lib_cards
             .iter()
+            .filter(|c| match kind {
+                1 => !c.films_tv,
+                2 => c.films_tv,
+                _ => true,
+            })
             .filter(|c| words.iter().all(|w| c.names.contains(w.as_str())))
             .filter(|c| match filter {
                 1 => c.state == ShowState::InProgress,
@@ -2269,6 +2314,58 @@ impl App {
         ui.set_library_shows(model(picked.into_iter().map(|c| c.card.clone()).collect()));
         ui.set_library_sort(self.store.ui.library_sort as i32);
         ui.set_library_filter(self.store.ui.library_filter as i32);
+        ui.set_library_kind(kind as i32);
+        ui.set_library_kinds(both);
+    }
+
+    /// Whether a show's folder is in a Films and TV library folder.
+    fn in_films_tv(&self, key: &str) -> bool {
+        library::root_of(&self.store.folders, key).is_some_and(|r| self.store.library.is_films_tv(r))
+    }
+
+    /// The sidebar search's list: up to six of your shows whose titles have
+    /// every word typed (the Library search's rule), A to Z.
+    fn search_hits(&mut self, text: &str) {
+        let Some(ui) = self.ui() else { return };
+        let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
+        let hits: Vec<ShowCard> = if words.is_empty() {
+            Vec::new()
+        } else {
+            self.lib_cards.iter().filter(|c| words.iter().all(|w| c.names.contains(w.as_str()))).take(6).map(|c| c.card.clone()).collect()
+        };
+        ui.set_search_hits(model(hits));
+    }
+
+    /// The sidebar search, sent on: "library" (the Library page, searched),
+    /// "anime" / "movie" / "tv" (Discover's tab, searched) or "torrents"
+    /// (Downloads, searched with the plugin picked there).
+    fn global_search(&mut self, kind: &str, text: String) {
+        match kind {
+            "anime" | "movie" | "tv" => {
+                self.discover_set_kind(tmdb::Kind::parse(kind));
+                self.navigate(Page::Discover);
+                if let Some(ui) = self.ui() {
+                    ui.set_discover_query(ss(&text));
+                }
+                self.discover_search(text);
+            }
+            "torrents" => {
+                self.navigate(Page::Downloads);
+                if let Some(ui) = self.ui() {
+                    ui.set_dl_query(ss(&text));
+                }
+                if !text.is_empty() {
+                    self.dl_find(text);
+                }
+            }
+            _ => {
+                self.lib_query = text.clone();
+                if let Some(ui) = self.ui() {
+                    ui.set_library_query(ss(&text));
+                }
+                self.navigate(Page::Library);
+            }
+        }
     }
 
     /// Home's spotlight picture: AniList's wide banner first (it fills the
@@ -2353,7 +2450,8 @@ impl App {
         let mut art = art;
         art.title = title.clone();
         let (img, has_img, c1, c2) = self.show_art(&art, Kind::Cover);
-        ShowCard { key: ss(key), title: ss(&title), sub: ss(sub), preset, img, has_img, c1, c2, initials: ss(art::initials(&title)) }
+        let pct = if n > 0 { watched as f32 * 100.0 / n as f32 } else { 0.0 };
+        ShowCard { key: ss(key), title: ss(&title), sub: ss(sub), preset, img, has_img, c1, c2, initials: ss(art::initials(&title)), pct, done: n > 0 && watched == n, owned: false }
     }
 
     /// The show page's season menu: the folders of this show's series.
@@ -2450,10 +2548,18 @@ impl App {
             String::new()
         };
         let info = info.unwrap_or_default();
+        // No title from AniList, TMDB or the file's name: "Episode 5", with
+        // the file's name under it.
+        let title = self.episode_title(show_key, e);
+        let (title, sub) = match e.number {
+            Some(n) if title == e.title => (format!("Episode {n}"), e.title.clone()),
+            _ => (title, String::new()),
+        };
         EpRow {
             file: ss(&e.file),
             n: ss(e.number.map(|n| n.to_string()).unwrap_or_else(|| "•".into())),
-            title: ss(self.episode_title(show_key, e)),
+            title: ss(title),
+            sub: ss(sub),
             has_thumb: thumb.is_some(),
             thumb: thumb.unwrap_or_default(),
             pct: pct as f32,
@@ -2624,8 +2730,10 @@ impl App {
                     }
                 }
             }
+            let films_tv = g.members.iter().any(|&i| self.in_films_tv(&view.shows[i].key));
             lib.push(LibCard {
                 keys: g.members.iter().map(|&i| view.shows[i].key.clone()).collect(),
+                films_tv,
                 names,
                 watched_at: eps.iter().filter_map(|e| self.store.progress.get(&e.file).map(|p| p.updated)).max().unwrap_or(0),
                 added: eps.iter().map(|e| e.added).max().unwrap_or(0),
@@ -3848,17 +3956,18 @@ impl App {
         let title = s.title().to_string();
         let (c1, c2) = art::colors(&title);
         let img = self.art.url(&s.cover, Kind::Cover);
-        let sub = if self.library_key_for(s.id).is_some() { format!("In your library · {}", s.card_sub()) } else { s.card_sub() };
         ShowCard {
             key: ss(s.id.to_string()),
             initials: ss(art::initials(&title)),
             title: ss(title),
-            sub: ss(sub),
+            sub: ss(s.card_sub()),
             preset: false,
             has_img: img.is_some(),
             img: img.unwrap_or_default(),
             c1,
             c2,
+            owned: self.library_key_for(s.id).is_some(),
+            ..Default::default()
         }
     }
 
@@ -4153,17 +4262,18 @@ impl App {
     fn tmdb_card(&mut self, t: &tmdb::Title, today: &str) -> ShowCard {
         let (c1, c2) = art::colors(&t.name);
         let img = self.art.url(&tmdb::image(&t.poster, tmdb::POSTER), Kind::Cover);
-        let sub = if self.tmdb_library_key_for(t.id).is_some() { format!("In your library · {}", t.card_sub(today)) } else { t.card_sub(today) };
         ShowCard {
             key: ss(t.id.key()),
             initials: ss(art::initials(&t.name)),
             title: ss(&t.name),
-            sub: ss(sub),
+            sub: ss(t.card_sub(today)),
             preset: false,
             has_img: img.is_some(),
             img: img.unwrap_or_default(),
             c1,
             c2,
+            owned: self.tmdb_library_key_for(t.id).is_some(),
+            ..Default::default()
         }
     }
 
@@ -5648,12 +5758,23 @@ impl App {
             1 => kv("G-SYNC", "not supported".into(), 2),
             _ => kv("G-SYNC", "unknown".into(), 2),
         };
+        let mut video = kv(
+            "Video file",
+            format!("{}×{} · {} fps", s.source_size.0, s.source_size.1, if s.nominal_source_fps > 0.0 { format!("{:.2}", s.nominal_source_fps) } else { "–".into() }),
+            0,
+        );
+        if !s.source_video_codec.is_empty() {
+            video.extra = ss(format!(" · {}", codec_name(&s.source_video_codec)));
+        }
+        let rate = match (s.input_video_bps, s.input_audio_bps) {
+            (0, 0) => kv("Bitrate", "measuring".into(), 2),
+            (v, 0) => kv("Bitrate", bitrate(v), 0),
+            (0, a) => kv("Bitrate", format!("audio {}", bitrate(a)), 0),
+            (v, a) => kv("Bitrate", format!("{} + audio {}", bitrate(v), bitrate(a)), 0),
+        };
         ui.set_sig(model(vec![
-            kv(
-                "Video file",
-                format!("{}×{} · {} fps", s.source_size.0, s.source_size.1, if s.nominal_source_fps > 0.0 { format!("{:.2}", s.nominal_source_fps) } else { "–".into() }),
-                0,
-            ),
+            video,
+            rate,
             kv("Content rate", if s.content_fps > 0 { format!("{} fps", s.content_fps) } else { "not measured".into() }, 0),
             kv("Colour", colour, 0),
             screen,

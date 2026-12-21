@@ -1,8 +1,8 @@
 // "Fix match": search AniList (anime) or TMDB (films and TV) and pick the
-// right show (web UI: openMatch).
+// right show.
 import { Theme, Icons } from "theme.slint";
 import { MatchResult } from "structs.slint";
-import { T, Icon, Btn, IconBtn, ScrollThumb, Seg } from "widgets.slint";
+import { T, Icon, Btn, IconBtn, ScrollThumb, Seg, Divider } from "widgets.slint";
 
 export component MatchModal inherits Rectangle {
     in property <string> title;
@@ -18,7 +18,7 @@ export component MatchModal inherits Rectangle {
     callback choose(int, int);
     callback none();
     callback close();
-    background: #03050aa8;
+    background: #02060dc7;
     // a click outside the card closes it
     TouchArea {
         clicked => {
@@ -26,87 +26,139 @@ export component MatchModal inherits Rectangle {
         }
     }
     card := Rectangle {
-        width: Math.min(640px, root.width * 0.92);
-        height: Math.min(lay.preferred-height, root.height * 0.82);
+        width: Math.min(680px, root.width * 0.92);
+        height: Math.min(lay.preferred-height, root.height * 0.84);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        background: Theme.bg-2;
-        border-radius: 16px;
+        background: Theme.panel-2;
+        border-radius: 18px;
         border-width: 1px;
-        border-color: Theme.line;
+        border-color: Theme.line-hover;
         drop-shadow-blur: 80px;
         drop-shadow-offset-y: 30px;
-        drop-shadow-color: #0000008c;
+        drop-shadow-color: #000000a6;
         TouchArea { }
         lay := VerticalLayout {
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 16px;
-                padding-top: 14px;
+                padding-left: 22px;
+                padding-right: 14px;
+                padding-top: 16px;
                 padding-bottom: 6px;
-                spacing: 10px;
-                T {
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                    text: "Match “" + root.title + "” on " + (root.source == 1 ? "TMDB" : "AniList");
-                    font-size: 16px;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-                // Anime on AniList; films and TV on TMDB.
-                Seg {
-                    width: 170px;
-                    options: [{ value: "0", label: "AniList" }, { value: "1", label: "TMDB" }];
-                    value: root.source == 1 ? "1" : "0";
-                    selected(v) => {
-                        root.source-changed(v == "1" ? 1 : 0);
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        border-radius: 11px;
+                        background: Theme.grad;
+                        Icon {
+                            d: Icons.tag;
+                            width: 18px;
+                            height: 18px;
+                            color: Theme.on-blue;
+                        }
                     }
                 }
-                IconBtn {
-                    icon: Icons.close;
-                    clicked => {
-                        root.close();
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 1px;
+                    T {
+                        text: "Match “" + root.title + "”";
+                        font-family: Theme.font-display;
+                        font-size: 18px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    T {
+                        text: root.source == 1 ? "Films and TV on TMDB" : "Anime on AniList";
+                        color: Theme.muted;
+                        font-size: 12.5px;
+                    }
+                }
+                // Anime on AniList; films and TV on TMDB.
+                VerticalLayout {
+                    alignment: center;
+                    Seg {
+                        width: 180px;
+                        options: [{ value: "0", label: "AniList" }, { value: "1", label: "TMDB" }];
+                        value: root.source == 1 ? "1" : "0";
+                        selected(v) => {
+                            root.source-changed(v == "1" ? 1 : 0);
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: Icons.close;
+                        clicked => {
+                            root.close();
+                        }
                     }
                 }
             }
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                padding-top: 8px;
-                padding-bottom: 12px;
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-top: 10px;
+                padding-bottom: 14px;
                 spacing: 8px;
                 Rectangle {
                     horizontal-stretch: 1;
-                    height: 38px;
-                    border-radius: 10px;
+                    height: 42px;
+                    border-radius: 11px;
                     border-width: 1px;
-                    border-color: input.has-focus ? Theme.blue : Theme.line;
-                    background: Theme.panel;
-                    input := TextInput {
-                        x: 12px;
-                        width: parent.width - 24px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        text <=> root.query;
-                        color: Theme.text;
-                        font-size: 14px;
-                        selection-background-color: #2f8bff80;
-                        single-line: true;
-                        accepted => {
-                            root.search(self.text);
+                    border-color: input.has-focus ? Theme.blue-ring : Theme.line;
+                    background: Theme.well;
+                    drop-shadow-blur: input.has-focus ? 14px : 0px;
+                    drop-shadow-color: #2f8bff33;
+                    HorizontalLayout {
+                        padding-left: 13px;
+                        padding-right: 12px;
+                        spacing: 9px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                d: Icons.search;
+                                width: 16px;
+                                height: 16px;
+                                color: input.has-focus ? Theme.blue : Theme.muted;
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            input := TextInput {
+                                width: parent.width;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text <=> root.query;
+                                color: Theme.text;
+                                font-size: 14px;
+                                selection-background-color: #2f8bff80;
+                                single-line: true;
+                                accepted => {
+                                    root.search(self.text);
+                                }
+                            }
+                            if root.query == "": T {
+                                x: 0;
+                                height: parent.height;
+                                text: root.source == 1 ? "Search TMDB for a film or show…" : "Search AniList…";
+                                color: Theme.faint;
+                            }
                         }
                     }
-                    if root.query == "": T {
-                        x: 12px;
-                        text: root.source == 1 ? "Search TMDB for a film or show…" : "Search AniList…";
-                        color: Theme.faint;
-                    }
                 }
-                Btn {
-                    text: "Search";
-                    kind: "primary";
-                    clicked => {
-                        root.search(root.query);
+                VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: "Search";
+                        kind: "primary";
+                        clicked => {
+                            root.search(root.query);
+                        }
                     }
                 }
             }
@@ -119,31 +171,32 @@ export component MatchModal inherits Rectangle {
                     content-height: rl.preferred-height;
                     rl := VerticalLayout {
                         width: fl.width;
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-bottom: 8px;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-bottom: 10px;
                         spacing: 6px;
                         if root.status != "": T {
                             text: root.status;
-                            color: root.status-warn ? Theme.warn : Theme.faint;
+                            color: root.status-warn ? Theme.warn : Theme.muted;
                             font-size: 12.5px;
                             wrap: word-wrap;
                         }
                         for r[i] in root.results: Rectangle {
-                            height: 82px;
-                            border-radius: 10px;
-                            background: Theme.panel;
+                            height: 88px;
+                            border-radius: 12px;
+                            background: mta.has-hover ? Theme.panel-3 : Theme.panel;
                             border-width: 1px;
-                            border-color: mta.has-hover ? #4cb8ff8c : transparent;
+                            border-color: mta.has-hover ? Theme.blue-ring : Theme.line;
                             HorizontalLayout {
-                                padding: 8px;
-                                spacing: 12px;
+                                padding: 9px;
+                                padding-right: 16px;
+                                spacing: 14px;
                                 Rectangle {
-                                    width: 46px;
-                                    height: 66px;
-                                    border-radius: 6px;
+                                    width: 48px;
+                                    height: 70px;
+                                    border-radius: 7px;
                                     clip: true;
-                                    background: Theme.well;
+                                    background: @linear-gradient(150deg, #1a2747 0%, #0c1324 100%);
                                     if r.has-cover: Image {
                                         width: parent.width;
                                         height: parent.height;
@@ -154,6 +207,7 @@ export component MatchModal inherits Rectangle {
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     alignment: center;
+                                    spacing: 2px;
                                     T {
                                         text: r.title;
                                         font-weight: 700;
@@ -161,7 +215,7 @@ export component MatchModal inherits Rectangle {
                                     }
                                     if r.romaji != "": T {
                                         text: r.romaji;
-                                        color: Theme.faint;
+                                        color: Theme.muted;
                                         font-size: 12.5px;
                                         overflow: elide;
                                     }
@@ -169,7 +223,15 @@ export component MatchModal inherits Rectangle {
                                         text: r.info;
                                         color: Theme.faint;
                                         font-size: 12.5px;
+                                        overflow: elide;
                                     }
+                                }
+                                T {
+                                    opacity: mta.has-hover ? 1 : 0;
+                                    text: "Choose";
+                                    color: Theme.blue;
+                                    font-size: 13px;
+                                    font-weight: 650;
                                 }
                             }
                             mta := TouchArea {
@@ -188,10 +250,7 @@ export component MatchModal inherits Rectangle {
                     view-height: fl.height;
                 }
             }
-            Rectangle {
-                height: 1px;
-                background: Theme.line;
-            }
+            Divider { }
             HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 16px;

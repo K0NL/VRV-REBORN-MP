@@ -3,7 +3,7 @@
 // Rename, and Undo. Layout only: src/rename.rs plans and renames.
 import { Theme, Icons } from "theme.slint";
 import { RenameLine, RenameShow, RenameView } from "structs.slint";
-import { T, Icon, Btn, IconBtn, Toggle, ScrollThumb } from "widgets.slint";
+import { T, Icon, Btn, IconBtn, Toggle, ScrollThumb, Divider } from "widgets.slint";
 
 // "old name" -> "new name", the new one in the app's blue.
 component Line inherits VerticalLayout {
@@ -38,12 +38,12 @@ component ShowCard inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(bool);
     callback expand();
-    border-radius: 10px;
-    background: Theme.panel;
+    border-radius: 12px;
+    background: show.on ? Theme.panel-2 : Theme.panel;
     border-width: 1px;
-    border-color: show.on ? #4cb8ff59 : transparent;
+    border-color: show.on ? Theme.blue-ring : Theme.line;
     VerticalLayout {
-        padding: 12px;
+        padding: 14px;
         spacing: 8px;
         HorizontalLayout {
             spacing: 12px;
@@ -118,7 +118,7 @@ export component RenameModal inherits Rectangle {
     callback apply();
     callback undo();
     callback close();
-    background: #03050aa8;
+    background: #02060dc7;
     // a click outside the card closes it (not while it renames)
     TouchArea {
         clicked => {
@@ -132,24 +132,41 @@ export component RenameModal inherits Rectangle {
         height: Math.min(lay.preferred-height, root.height * 0.86);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        background: Theme.bg-2;
-        border-radius: 16px;
+        background: Theme.panel-2;
+        border-radius: 18px;
         border-width: 1px;
-        border-color: Theme.line;
+        border-color: Theme.line-hover;
         drop-shadow-blur: 80px;
         drop-shadow-offset-y: 30px;
-        drop-shadow-color: #0000008c;
+        drop-shadow-color: #000000a6;
         TouchArea { }
         lay := VerticalLayout {
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 16px;
-                padding-top: 14px;
-                padding-bottom: 2px;
+                padding-left: 22px;
+                padding-right: 14px;
+                padding-top: 16px;
+                padding-bottom: 8px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        border-radius: 11px;
+                        background: Theme.grad;
+                        Icon {
+                            d: Icons.tag;
+                            width: 18px;
+                            height: 18px;
+                            color: Theme.on-blue;
+                        }
+                    }
+                }
                 T {
                     horizontal-stretch: 1;
                     text: "Rename to AniList names";
-                    font-size: 16px;
+                    font-family: Theme.font-display;
+                    font-size: 18px;
                     font-weight: 700;
                 }
                 IconBtn {
@@ -162,9 +179,9 @@ export component RenameModal inherits Rectangle {
                 }
             }
             VerticalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                padding-bottom: 10px;
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 12px;
                 spacing: 8px;
                 T {
                     text: "A show’s folder becomes “Title (Year)”, its season folders “Season 02”, its episodes “S02E05 - Episode title” (the folder names the show), and subtitle files named after an episode follow it. Nothing moves to another folder, and nothing changes until you press Rename. Your watch progress, settings and matches stay with the files; Undo puts every name back.";
@@ -188,7 +205,7 @@ export component RenameModal inherits Rectangle {
                     alignment: start;
                     Btn {
                         text: "Tick all";
-                        kind: "ghost";
+                        size: "small";
                         enabled: view.busy == "";
                         clicked => {
                             root.all(true);
@@ -197,6 +214,7 @@ export component RenameModal inherits Rectangle {
                     Btn {
                         text: "Untick all";
                         kind: "ghost";
+                        size: "small";
                         enabled: view.busy == "";
                         clicked => {
                             root.all(false);
@@ -213,9 +231,9 @@ export component RenameModal inherits Rectangle {
                     content-height: rl.preferred-height;
                     rl := VerticalLayout {
                         width: fl.width;
-                        padding-left: 12px;
-                        padding-right: 14px;
-                        padding-bottom: 8px;
+                        padding-left: 14px;
+                        padding-right: 16px;
+                        padding-bottom: 10px;
                         spacing: 8px;
                         if view.shows.length == 0: T {
                             height: 60px;
@@ -242,18 +260,16 @@ export component RenameModal inherits Rectangle {
                     view-height: fl.height;
                 }
             }
-            Rectangle {
-                height: 1px;
-                background: Theme.line;
-            }
+            Divider { }
             HorizontalLayout {
-                padding-left: 20px;
+                padding-left: 22px;
                 padding-right: 16px;
-                padding-top: 10px;
+                padding-top: 12px;
                 padding-bottom: 14px;
                 spacing: 8px;
                 T {
                     horizontal-stretch: 1;
+                    vertical-alignment: center;
                     text: view.busy != "" ? view.busy : view.summary;
                     color: Theme.muted;
                     font-size: 12.5px;

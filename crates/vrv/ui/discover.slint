@@ -1,9 +1,9 @@
-// Discover (AniList rows, search and a show's page) and Find, the window that
-// searches your plugins for a show's episodes. Layout only: the Rust side
-// (src/discover.rs, src/app.rs) fills everything in and does every action.
+// Discover (AniList and TMDB rows, search and a show's page) and Find, the
+// window that searches your plugins for a show's episodes. Layout only: the
+// Rust side (src/discover.rs, src/app.rs) fills everything in and does every action.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ShowCard, DiscoverRow, DiscoverGenre, DiscoverView, DiscoverDetail, DiscoverEp, FindHit, FindView } from "structs.slint";
-import { T, Icon, Btn, IconBtn, Select, Seg, ScrollThumb, SideRow, SearchBox } from "widgets.slint";
+import { ShowCard, DiscoverGenre, DiscoverView, DiscoverDetail, DiscoverEp, FindHit, FindView } from "structs.slint";
+import { T, Icon, Btn, IconBtn, Select, Seg, ScrollThumb, SideRow, SearchBox, Pill, Overline } from "widgets.slint";
 import { Art, H1, H2, Lede, PosterCard, PosterGrid, EmptyBox, CardSize } from "cards.slint";
 
 // The genre filter: a button like Select's that opens a grid of genres to
@@ -15,20 +15,21 @@ component GenrePicker inherits Rectangle {
     callback toggle(int);
     callback clear();
     property <int> cols: 3;
-    property <length> cw: 148px;
-    property <length> chip-h: 32px;
-    height: 34px;
-    border-radius: 9px;
+    property <length> cw: 150px;
+    property <length> chip-h: 34px;
+    height: 38px;
+    border-radius: 10px;
     border-width: 1px;
-    border-color: ta.has-hover ? Theme.line-hover : Theme.line;
-    background: Theme.well;
+    border-color: root.text != "" ? Theme.blue-ring : ta.has-hover ? Theme.line-hover : Theme.line;
+    background: root.text != "" ? Theme.blue-soft : Theme.well;
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 8px;
-        spacing: 6px;
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
         T {
             horizontal-stretch: 1;
             text: root.text == "" ? "Any genre" : root.text;
+            color: root.text == "" ? Theme.text : Theme.blue;
             overflow: elide;
         }
         VerticalLayout {
@@ -49,20 +50,20 @@ component GenrePicker inherits Rectangle {
     }
     popup := PopupWindow {
         x: 0;
-        y: root.height + 4px;
-        width: root.cols * root.cw + (root.cols - 1) * 6px + 24px;
+        y: root.height + 6px;
+        width: root.cols * root.cw + (root.cols - 1) * 6px + 28px;
         close-policy: close-on-click-outside;
         Rectangle {
-            background: Theme.bg-2;
-            border-radius: 9px;
+            background: Theme.panel-3;
+            border-radius: 14px;
             border-width: 1px;
             border-color: Theme.line-hover;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000099;
-            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: #000000b3;
+            drop-shadow-offset-y: 10px;
             VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
+                padding: 14px;
+                spacing: 12px;
                 Rectangle {
                     height: Math.ceil(root.genres.length / root.cols) * (root.chip-h + 6px) - 6px;
                     for g[i] in root.genres: Rectangle {
@@ -70,13 +71,13 @@ component GenrePicker inherits Rectangle {
                         y: Math.floor(i / root.cols) * (root.chip-h + 6px);
                         width: root.cw;
                         height: root.chip-h;
-                        border-radius: 8px;
+                        border-radius: 9px;
                         border-width: 1px;
-                        border-color: g.on ? #4cb8ff80 : Theme.line;
-                        background: g.on ? Theme.blue-soft : chip-ta.has-hover ? Theme.panel-2 : transparent;
+                        border-color: g.on ? Theme.blue-ring : chip-ta.has-hover ? Theme.line-hover : Theme.line;
+                        background: g.on ? Theme.blue-soft : chip-ta.has-hover ? #ffffff0a : transparent;
                         HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 8px;
+                            padding-left: 11px;
+                            padding-right: 9px;
                             spacing: 6px;
                             T {
                                 horizontal-stretch: 1;
@@ -114,6 +115,7 @@ component GenrePicker inherits Rectangle {
                     Btn {
                         text: "Clear";
                         kind: "ghost";
+                        size: "small";
                         enabled: root.text != "";
                         clicked => {
                             root.clear();
@@ -122,6 +124,7 @@ component GenrePicker inherits Rectangle {
                     Btn {
                         text: "Done";
                         kind: "primary";
+                        size: "small";
                         clicked => {
                             popup.close();
                         }
@@ -137,14 +140,14 @@ component YearBox inherits Rectangle {
     in property <bool> bad;
     in-out property <string> text;
     callback edited(string);
-    height: 34px;
-    border-radius: 9px;
+    height: 38px;
+    border-radius: 10px;
     border-width: 1px;
-    border-color: root.bad ? Theme.bad : input.has-focus ? Theme.blue : Theme.line;
-    background: Theme.well;
+    border-color: root.bad ? Theme.bad : input.has-focus ? Theme.blue-ring : root.text != "" ? Theme.blue-ring : Theme.line;
+    background: root.text != "" && !root.bad ? Theme.blue-soft : Theme.well;
     input := TextInput {
-        x: 10px;
-        width: parent.width - 20px;
+        x: 12px;
+        width: parent.width - 24px;
         height: parent.height;
         vertical-alignment: center;
         text <=> root.text;
@@ -158,10 +161,10 @@ component YearBox inherits Rectangle {
         }
     }
     if root.text == "": T {
-        x: 10px;
+        x: 12px;
         height: parent.height;
         text: "Any year";
-        color: Theme.faint;
+        color: Theme.text;
     }
 }
 
@@ -171,9 +174,9 @@ component PosterRow inherits SideRow {
     callback open(string);
     property <length> cw: 168px;
     property <length> ch: cw * 1.5 + CardSize.poster-text;
-    height: ch + 6px;
-    spacing: 18px;
-    arrow-y: cw * 0.75 - 20px;
+    height: ch + 8px;
+    spacing: 20px;
+    arrow-y: cw * 0.75 - 15px;
     for s in root.shows: PosterCard {
         width: root.cw;
         height: root.ch;
@@ -203,27 +206,38 @@ export component DiscoverPage inherits Rectangle {
     // Films and TV need a key: Settings > Show info.
     callback key-settings();
     // The filter bar fits a 960 px window when its boxes are narrower.
-    property <bool> narrow: root.width < 1120px;
-    property <length> select-w: narrow ? 118px : 136px;
+    property <bool> narrow: root.width < 1060px;
+    property <length> select-w: narrow ? 112px : 140px;
     fl := Flickable {
+        // Its own size, so Slint doesn't hand the content's height on as this
+        // area's largest: content shorter than the window would cap the window.
+        width: parent.width;
+        height: parent.height;
         content-width: self.width;
         content-height: lay.preferred-height;
         lay := VerticalLayout {
             width: fl.width;
-            padding-left: 34px;
-            padding-right: 34px;
-            padding-top: 28px;
-            padding-bottom: 60px;
+            padding-left: Theme.page-pad;
+            padding-right: Theme.page-pad;
+            padding-top: 36px;
+            padding-bottom: 64px;
             HorizontalLayout {
-                spacing: 24px;
-                alignment: start;
-                H1 {
-                    text: "Discover";
+                spacing: 20px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    H1 {
+                        text: "Discover";
+                    }
+                    Lede {
+                        text: view.lede;
+                    }
                 }
                 VerticalLayout {
                     alignment: center;
                     Seg {
-                        width: 270px;
+                        width: 280px;
                         options: [{ value: "anime", label: "Anime" }, { value: "movie", label: "Films" }, { value: "tv", label: "TV" }];
                         value: view.kind;
                         selected(v) => {
@@ -232,12 +246,10 @@ export component DiscoverPage inherits Rectangle {
                     }
                 }
             }
-            Lede {
-                text: view.lede;
-            }
             if view.needs-key: VerticalLayout {
                 padding-top: 28px;
                 EmptyBox {
+                    icon: Icons.film;
                     title: "Films and TV need a TMDB key";
                     body: view.key-note;
                     action: "Open Settings";
@@ -246,101 +258,120 @@ export component DiscoverPage inherits Rectangle {
                     }
                 }
             }
-            if !view.needs-key: HorizontalLayout {
-                padding-top: 18px;
-                spacing: 8px;
-                alignment: start;
-                SearchBox {
-                    width: Math.min(560px, root.width - 300px);
-                    placeholder: view.placeholder;
-                    text <=> root.query;
-                    accepted(t) => {
-                        root.search(t);
-                    }
-                }
-                Btn {
-                    text: "Search";
-                    kind: "primary";
-                    clicked => {
-                        root.search(root.query);
-                    }
-                }
-                if view.results-mode: Btn {
-                    text: "Back to the lists";
-                    kind: "ghost";
-                    clicked => {
-                        root.clear-search();
-                    }
-                }
-            }
-            if !view.needs-key: HorizontalLayout {
-                padding-top: 10px;
-                spacing: 8px;
-                alignment: start;
-                GenrePicker {
-                    width: narrow ? 168px : 196px;
-                    genres: view.genres;
-                    text: view.genres-text;
-                    toggle(i) => {
-                        root.filter("genre", i);
-                    }
-                    clear => {
-                        root.filter("genres", 0);
-                    }
-                }
-                YearBox {
-                    width: narrow ? 92px : 104px;
-                    text <=> root.year;
-                    bad: view.year-bad;
-                    edited(t) => {
-                        root.year-edited(t);
-                    }
-                }
-                // AniList's own filters (TMDB's lists have only genre, year
-                // and sort here).
-                if view.anime: Select {
-                    width: select-w;
-                    options: view.seasons;
-                    index: view.season-index;
-                    selected(i) => {
-                        root.filter("season", i);
-                    }
-                }
-                if view.anime: Select {
-                    width: select-w;
-                    options: view.formats;
-                    index: view.format-index;
-                    selected(i) => {
-                        root.filter("format", i);
-                    }
-                }
-                if view.anime: Select {
-                    width: select-w + 4px;
-                    options: view.statuses;
-                    index: view.status-index;
-                    selected(i) => {
-                        root.filter("status", i);
-                    }
-                }
-                Select {
-                    width: select-w + 18px;
-                    options: view.sorts;
-                    index: view.sort-index;
-                    selected(i) => {
-                        root.filter("sort", i);
-                    }
-                }
-                if view.filtered: Btn {
-                    height: 34px;
-                    text: narrow ? "Clear" : "Clear filters";
-                    kind: "ghost";
-                    clicked => {
-                        root.filter("clear", 0);
+            // The search and the filters, on one panel.
+            if !view.needs-key: VerticalLayout {
+                padding-top: 22px;
+                Rectangle {
+                    border-radius: Theme.radius-l;
+                    background: #0e1526cc;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SearchBox {
+                                horizontal-stretch: 1;
+                                placeholder: view.placeholder;
+                                text <=> root.query;
+                                accepted(t) => {
+                                    root.search(t);
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: "Search";
+                                    kind: "primary";
+                                    icon: Icons.search;
+                                    clicked => {
+                                        root.search(root.query);
+                                    }
+                                }
+                            }
+                            if view.results-mode: VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: "Back to the lists";
+                                    kind: "ghost";
+                                    icon: Icons.chevron-left;
+                                    clicked => {
+                                        root.clear-search();
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            GenrePicker {
+                                width: narrow ? 160px : 196px;
+                                genres: view.genres;
+                                text: view.genres-text;
+                                toggle(i) => {
+                                    root.filter("genre", i);
+                                }
+                                clear => {
+                                    root.filter("genres", 0);
+                                }
+                            }
+                            YearBox {
+                                width: narrow ? 92px : 108px;
+                                text <=> root.year;
+                                bad: view.year-bad;
+                                edited(t) => {
+                                    root.year-edited(t);
+                                }
+                            }
+                            // AniList's own filters (TMDB's lists have only genre, year
+                            // and sort here).
+                            if view.anime: Select {
+                                width: select-w;
+                                options: view.seasons;
+                                index: view.season-index;
+                                selected(i) => {
+                                    root.filter("season", i);
+                                }
+                            }
+                            if view.anime: Select {
+                                width: select-w;
+                                options: view.formats;
+                                index: view.format-index;
+                                selected(i) => {
+                                    root.filter("format", i);
+                                }
+                            }
+                            if view.anime: Select {
+                                width: select-w + 4px;
+                                options: view.statuses;
+                                index: view.status-index;
+                                selected(i) => {
+                                    root.filter("status", i);
+                                }
+                            }
+                            Select {
+                                width: select-w + 18px;
+                                options: view.sorts;
+                                index: view.sort-index;
+                                selected(i) => {
+                                    root.filter("sort", i);
+                                }
+                            }
+                            if view.filtered: Btn {
+                                text: narrow ? "Clear" : "Clear filters";
+                                kind: "ghost";
+                                icon: Icons.close;
+                                clicked => {
+                                    root.filter("clear", 0);
+                                }
+                            }
+                        }
                     }
                 }
             }
             if view.status != "" && !view.needs-key: HorizontalLayout {
-                padding-top: 16px;
+                padding-top: 18px;
                 spacing: 12px;
                 alignment: start;
                 T {
@@ -351,7 +382,8 @@ export component DiscoverPage inherits Rectangle {
                 }
                 if view.warn: Btn {
                     text: "Try again";
-                    kind: "ghost";
+                    size: "small";
+                    icon: Icons.refresh;
                     clicked => {
                         root.retry();
                     }
@@ -388,7 +420,7 @@ export component DiscoverPage inherits Rectangle {
                 }
             }
             if view.results-mode && view.more && view.more-error == "": HorizontalLayout {
-                padding-top: 28px;
+                padding-top: 30px;
                 alignment: center;
                 Btn {
                     text: view.searching ? "Loading…" : "Load more";
@@ -414,22 +446,60 @@ export component DiscoverPage inherits Rectangle {
         }
     }
     ScrollThumb {
-        x: parent.width - 10px;
+        x: parent.width - 9px;
         content-y: fl.content-y;
         content-height: fl.content-height;
         view-height: fl.height;
     }
 }
 
-// One episode on a Discover show page: thumbnail, number and title, Find.
+// The rows' Find button (its hover lights the row).
+component FindBtn inherits Rectangle {
+    out property <bool> hot: fta.has-hover;
+    callback clicked();
+    height: 34px;
+    width: frow.preferred-width;
+    border-radius: 10px;
+    background: fta.has-hover ? Theme.panel-3 : Theme.panel-2;
+    border-width: 1px;
+    border-color: fta.has-hover ? Theme.line-hover : Theme.line;
+    frow := HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 14px;
+        spacing: 7px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                d: Icons.search;
+                width: 14px;
+                height: 14px;
+            }
+        }
+        T {
+            text: "Find";
+            font-size: 13px;
+            font-weight: 600;
+        }
+    }
+    fta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// One episode on a Discover show page: its still (or number), title, Find.
 component EpisodeFindRow inherits Rectangle {
     in property <DiscoverEp> ep;
     callback find();
-    height: 64px;
-    border-radius: 10px;
-    background: ta.has-hover ? Theme.panel-2 : Theme.panel;
+    property <bool> hot: ta.has-hover || find-btn.hot;
+    height: 92px;
+    border-radius: 14px;
+    background: hot ? Theme.panel-2 : #0e152699;
     border-width: 1px;
-    border-color: ta.has-hover ? Theme.line-hover : Theme.line;
+    border-color: hot ? Theme.line-hover : #ffffff0a;
+    animate background { duration: 120ms; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -437,17 +507,15 @@ component EpisodeFindRow inherits Rectangle {
         }
     }
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 12px;
-        padding-top: 8px;
-        padding-bottom: 8px;
-        spacing: 14px;
+        padding: 10px;
+        padding-right: 16px;
+        spacing: 18px;
         Rectangle {
-            width: 86px;
-            height: 48px;
-            border-radius: 6px;
+            width: 128px;
+            height: 72px;
+            border-radius: 10px;
             clip: true;
-            background: Theme.well;
+            background: @linear-gradient(150deg, #1a2747 0%, #0c1324 100%);
             if ep.has-thumb: Image {
                 width: parent.width;
                 height: parent.height;
@@ -458,33 +526,33 @@ component EpisodeFindRow inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 horizontal-alignment: center;
-                vertical-alignment: center;
                 text: "\{ep.n}";
-                font-size: 18px;
+                font-family: Theme.font-display;
+                font-size: 26px;
                 font-weight: 800;
-                color: Theme.faint;
+                color: #ffffff8c;
             }
         }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
+            spacing: 3px;
             T {
                 text: ep.label;
+                font-size: 15px;
                 font-weight: 650;
                 overflow: elide;
             }
             if ep.title != "": T {
                 text: ep.title;
                 color: Theme.muted;
-                font-size: 12.5px;
+                font-size: 13px;
                 overflow: elide;
             }
         }
         VerticalLayout {
             alignment: center;
-            Btn {
-                text: "Find";
-                icon: Icons.search;
+            find-btn := FindBtn {
                 clicked => {
                     root.find();
                 }
@@ -505,51 +573,83 @@ export component DiscoverShowPage inherits Rectangle {
     callback back();
     // A TMDB show's season picked (its place in show.seasons).
     callback season(int);
+    property <length> banner-h: 340px;
     fl := Flickable {
+        // Its own size, so Slint doesn't hand the content's height on as this
+        // area's largest: content shorter than the window would cap the window.
+        width: parent.width;
+        height: parent.height;
         content-width: self.width;
         content-height: content.height;
         content := Rectangle {
             width: fl.width;
             height: lay.preferred-height;
             // The banner (AniList's, or TMDB's backdrop), fading into the
-            // page (as on a library show).
-            if show.has-banner: Rectangle {
+            // page (as on a library show); with none, the show's colours.
+            Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width;
-                height: 240px;
-                opacity: 0.85;
+                height: root.banner-h;
                 clip: true;
-                Image {
+                if show.has-banner: Image {
                     width: parent.width;
                     height: parent.height;
                     source: show.banner;
                     image-fit: cover;
+                    opacity: 0.9;
+                }
+                if !show.has-banner: Rectangle {
+                    background: @linear-gradient(180deg, show.c2.transparentize(0.35) 0%, show.c2.transparentize(1) 100%);
+                }
+                if !show.has-banner: Rectangle {
+                    property <length> r: 520px;
+                    x: parent.width * 0.72 - r;
+                    y: -r * 1.05;
+                    width: r * 2;
+                    height: r * 2;
+                    background: @radial-gradient(circle, show.c1.transparentize(0.45) 0%, show.c1.transparentize(1) 70%);
                 }
                 Rectangle {
-                    background: @linear-gradient(180deg, #070a1200 30%, #070a12 100%);
+                    background: @linear-gradient(180deg, #070b1426 0%, #070b1480 55%, #070b14 100%);
+                }
+                Rectangle {
+                    background: @linear-gradient(90deg, #070b14b3 0%, #070b1400 50%);
                 }
             }
             // Over your own background, the banner's dark edge fades out
             // below it (it ends in the page's own colour).
-            if show.has-banner && root.custom-bg: Rectangle {
+            if root.custom-bg: Rectangle {
                 x: 0;
-                y: 240px;
+                y: root.banner-h;
                 width: parent.width;
-                height: 110px;
-                background: @linear-gradient(180deg, #070a12d9 0%, #070a1200 100%);
+                height: 120px;
+                background: @linear-gradient(180deg, #070b14d9 0%, #070b1400 100%);
             }
             lay := VerticalLayout {
                 x: 0;
                 y: 0;
                 width: parent.width;
-                padding-left: 34px;
-                padding-right: 34px;
-                padding-top: show.has-banner ? 120px : 28px;
-                padding-bottom: 60px;
+                padding-left: Theme.page-pad;
+                padding-right: Theme.page-pad;
+                padding-top: 22px;
+                padding-bottom: 64px;
+                HorizontalLayout {
+                    alignment: start;
+                    Btn {
+                        text: "Discover";
+                        kind: "ghost";
+                        size: "small";
+                        icon: Icons.chevron-left;
+                        clicked => {
+                            root.back();
+                        }
+                    }
+                }
                 if !show.found: VerticalLayout {
                     padding-top: 40px;
                     EmptyBox {
+                        icon: show.loading ? Icons.clock : Icons.search;
                         title: show.loading ? "Loading from " + show.source + "…" : "Not found on " + show.source;
                         body: show.error;
                         action: "Back to Discover";
@@ -559,89 +659,151 @@ export component DiscoverShowPage inherits Rectangle {
                     }
                 }
                 if show.found: HorizontalLayout {
-                    spacing: 28px;
+                    padding-top: 110px;
+                    spacing: 32px;
                     VerticalLayout {
                         alignment: end;
                         Rectangle {
-                            width: 180px;
-                            height: 270px;
-                            drop-shadow-blur: 40px;
-                            drop-shadow-offset-y: 18px;
-                            drop-shadow-color: #00000073;
-                            border-radius: Theme.radius;
+                            width: 200px;
+                            height: 300px;
+                            drop-shadow-blur: 44px;
+                            drop-shadow-offset-y: 20px;
+                            drop-shadow-color: #000000a6;
+                            border-radius: Theme.radius-l;
                             background: Theme.panel;
                             Art {
                                 width: parent.width;
                                 height: parent.height;
-                                border-radius: Theme.radius;
+                                border-radius: Theme.radius-l;
                                 img: show.img;
                                 has-img: show.has-img;
                                 c1: show.c1;
                                 c2: show.c2;
                                 initials: show.initials;
+                                initials-size: 44px;
                             }
                             Rectangle {
-                                border-radius: Theme.radius;
+                                border-radius: Theme.radius-l;
                                 border-width: 1px;
-                                border-color: Theme.line;
+                                border-color: #ffffff1f;
                             }
                         }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: end;
-                        H1 {
+                        spacing: 6px;
+                        if show.library-key != "": HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    d: Icons.check;
+                                    width: 13px;
+                                    height: 13px;
+                                    color: Theme.blue;
+                                }
+                            }
+                            Overline {
+                                text: "IN YOUR LIBRARY";
+                            }
+                        }
+                        T {
                             text: show.title;
+                            font-family: Theme.font-display;
+                            font-size: 36px;
+                            font-weight: 800;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            vertical-alignment: top;
+                            min-height: 0px;
+                            max-height: 96px;
                         }
                         if show.romaji != "": T {
                             text: show.romaji;
                             color: Theme.muted;
-                        }
-                        Lede {
-                            text: show.facts;
-                            wrap: no-wrap;
+                            font-size: 15px;
                             overflow: elide;
                         }
-                        if show.genres.length > 0: HorizontalLayout {
-                            padding-top: 10px;
-                            spacing: 6px;
+                        T {
+                            text: show.facts;
+                            color: #c9d4ea;
+                            overflow: elide;
+                        }
+                        if show.airing != "": HorizontalLayout {
+                            spacing: 7px;
                             alignment: start;
-                            for g in show.genres: Rectangle {
-                                height: 24px;
-                                border-radius: 12px;
-                                background: Theme.panel-2;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    T {
-                                        text: g;
-                                        color: Theme.muted;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                    }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: Theme.good;
                                 }
                             }
-                        }
-                        if show.desc != "": Rectangle {
-                            max-width: 860px;
-                            height: root.desc-open ? desc.preferred-height + 12px : Math.min(desc.preferred-height, 60px) + 12px;
-                            clip: true;
-                            desc := T {
-                                x: 0;
-                                y: 12px;
-                                width: parent.width;
-                                height: self.preferred-height;
-                                text: show.desc;
-                                color: #b9c6dd;
-                                wrap: word-wrap;
-                                vertical-alignment: top;
+                            T {
+                                text: show.airing;
+                                color: Theme.good;
+                                font-size: 13px;
+                                font-weight: 600;
                             }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.desc-open = !root.desc-open;
+                        }
+                        if show.genres.length > 0: HorizontalLayout {
+                            padding-top: 6px;
+                            spacing: 6px;
+                            alignment: start;
+                            for g in show.genres: Pill {
+                                text: g;
+                            }
+                        }
+                        if show.desc != "": VerticalLayout {
+                            padding-top: 8px;
+                            spacing: 4px;
+                            Rectangle {
+                                max-width: 880px;
+                                height: root.desc-open ? desc.preferred-height : Math.min(desc.preferred-height, 3 * one-line.preferred-height);
+                                clip: true;
+                                // One line of the same text, never shown: the clamp is three whole
+                                // lines (a part of a fourth must not peek out under it).
+                                one-line := T {
+                                    x: 0;
+                                    y: 0;
+                                    visible: false;
+                                    text: "Ag";
+                                }
+                                desc := T {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.width;
+                                    height: self.preferred-height;
+                                    text: show.desc;
+                                    color: #c3cee4;
+                                    wrap: word-wrap;
+                                    vertical-alignment: top;
+                                }
+                            }
+                            // Always there (a row that comes and goes would change the
+                            // column's width, which the text's height depends on).
+                            HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    width: more.preferred-width;
+                                    height: desc.preferred-height > 3 * one-line.preferred-height + 1px ? 22px : 0px;
+                                    visible: desc.preferred-height > 3 * one-line.preferred-height + 1px;
+                                    more := T {
+                                        text: root.desc-open ? "Less" : "More";
+                                        font-size: 13px;
+                                        font-weight: 650;
+                                        color: more-ta.has-hover ? Theme.sky : Theme.blue;
+                                    }
+                                    more-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.desc-open = !root.desc-open;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -650,19 +812,14 @@ export component DiscoverShowPage inherits Rectangle {
                             color: Theme.faint;
                             font-size: 12.5px;
                         }
-                        if show.airing != "": T {
-                            text: show.airing;
-                            color: Theme.good;
-                            font-size: 13px;
-                            font-weight: 600;
-                        }
                         HorizontalLayout {
-                            padding-top: 16px;
+                            padding-top: 14px;
                             spacing: 10px;
                             alignment: start;
                             if show.can-find: Btn {
                                 text: show.find-label;
                                 kind: "primary";
+                                size: "large";
                                 icon: Icons.search;
                                 clicked => {
                                     root.find(0);
@@ -670,53 +827,65 @@ export component DiscoverShowPage inherits Rectangle {
                             }
                             if show.library-key != "": Btn {
                                 text: "Open in your library";
-                                kind: "ghost";
+                                size: "large";
+                                icon: Icons.library;
                                 clicked => {
                                     root.open-library(show.library-key);
-                                }
-                            }
-                            Btn {
-                                text: "Back to Discover";
-                                kind: "ghost";
-                                clicked => {
-                                    root.back();
                                 }
                             }
                         }
                     }
                 }
-                if show.found: VerticalLayout {
-                    padding-top: 8px;
-                    spacing: 6px;
-                    if episodes.length > 0 && show.seasons.length == 0: H2 {
-                        text: "Episodes";
-                        count: episodes.length;
-                    }
-                    // A TMDB show: its seasons to pick from, beside the heading.
-                    if show.seasons.length > 0: HorizontalLayout {
-                        spacing: 16px;
-                        alignment: start;
-                        H2 {
+                if show.found && (episodes.length > 0 || show.seasons.length > 0): HorizontalLayout {
+                    padding-top: 40px;
+                    padding-bottom: 14px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        T {
                             text: "Episodes";
-                            count: episodes.length;
+                            font-family: Theme.font-display;
+                            font-size: 20px;
+                            font-weight: 700;
                         }
-                        VerticalLayout {
-                            padding-top: 26px;
-                            padding-bottom: 10px;
-                            alignment: center;
-                            Select {
-                                width: 200px;
-                                options: show.seasons;
-                                index: show.season-index;
-                                selected(i) => {
-                                    root.season(i);
-                                }
+                    }
+                    if episodes.length > 0: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 22px;
+                            width: ep-count.preferred-width + 16px;
+                            border-radius: 11px;
+                            background: #ffffff0f;
+                            ep-count := T {
+                                text: "\{root.episodes.length}";
+                                font-size: 12px;
+                                font-weight: 650;
+                                color: Theme.muted;
                             }
                         }
                     }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    // A TMDB show: its seasons to pick from.
+                    if show.seasons.length > 0: VerticalLayout {
+                        alignment: center;
+                        Select {
+                            width: 220px;
+                            options: show.seasons;
+                            index: show.season-index;
+                            selected(i) => {
+                                root.season(i);
+                            }
+                        }
+                    }
+                }
+                if show.found: VerticalLayout {
+                    padding-top: show.ep-note != "" && episodes.length == 0 && show.seasons.length == 0 ? 32px : 0px;
+                    spacing: 8px;
                     if show.ep-note != "": T {
                         text: show.ep-note;
-                        color: Theme.faint;
+                        color: Theme.muted;
                         wrap: word-wrap;
                     }
                     for e in episodes: EpisodeFindRow {
@@ -730,7 +899,7 @@ export component DiscoverShowPage inherits Rectangle {
         }
     }
     ScrollThumb {
-        x: parent.width - 10px;
+        x: parent.width - 9px;
         content-y: fl.content-y;
         content-height: fl.content-height;
         view-height: fl.height;
@@ -738,17 +907,17 @@ export component DiscoverShowPage inherits Rectangle {
 }
 
 // A small label on a result: "Best match", "1080p", "Episodes 1–12".
-component Pill inherits Rectangle {
+component HitBadge inherits Rectangle {
     in property <string> text;
     in property <bool> strong;
     height: 20px;
-    border-radius: 10px;
-    background: strong ? Theme.blue-soft : Theme.panel-2;
+    border-radius: 6px;
+    background: strong ? Theme.blue-soft : #ffffff0d;
     border-width: 1px;
-    border-color: strong ? #4cb8ff80 : Theme.line;
+    border-color: strong ? Theme.blue-ring : #ffffff14;
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 7px;
+        padding-right: 7px;
         T {
             text: root.text;
             font-size: 11.5px;
@@ -760,18 +929,18 @@ component Pill inherits Rectangle {
 }
 
 // A title to search with.
-component Chip inherits Rectangle {
+component TitleChip inherits Rectangle {
     in property <string> text;
     callback clicked();
-    height: 26px;
+    height: 28px;
     max-width: 260px;
-    border-radius: 13px;
-    background: ta.has-hover ? Theme.panel-2 : Theme.panel;
+    border-radius: 14px;
+    background: ta.has-hover ? Theme.panel-3 : Theme.panel;
     border-width: 1px;
     border-color: ta.has-hover ? Theme.line-hover : Theme.line;
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 11px;
+        padding-right: 11px;
         T {
             text: root.text;
             font-size: 12.5px;
@@ -793,32 +962,33 @@ component HitRow inherits Rectangle {
     callback download();
     callback stream();
     callback page();
-    min-height: 62px;
-    border-radius: 10px;
-    background: hit.best ? #4cb8ff14 : Theme.panel;
+    min-height: 64px;
+    border-radius: 12px;
+    background: hit.best ? #4cb8ff12 : Theme.panel;
     border-width: 1px;
-    border-color: hit.best ? #4cb8ff66 : Theme.line;
+    border-color: hit.best ? Theme.blue-ring : Theme.line;
     opacity: hit.dim ? 0.55 : 1;
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 8px;
-        padding-top: 8px;
-        padding-bottom: 8px;
-        spacing: 10px;
+        padding-left: 14px;
+        padding-right: 10px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 8px;
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 4px;
+            spacing: 5px;
             T {
                 text: hit.name;
                 font-family: hit.cjk ? "Microsoft YaHei UI" : Theme.font;
                 font-size: 13px;
+                font-weight: 550;
                 overflow: elide;
             }
             HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
-                for b in hit.badges: Pill {
+                for b in hit.badges: HitBadge {
                     text: b;
                     strong: b == "Best match";
                 }
@@ -836,6 +1006,8 @@ component HitRow inherits Rectangle {
             Btn {
                 text: "Page";
                 kind: "ghost";
+                size: "small";
+                icon: Icons.external;
                 clicked => {
                     root.page();
                 }
@@ -845,6 +1017,7 @@ component HitRow inherits Rectangle {
             alignment: center;
             Btn {
                 text: "Download";
+                size: "small";
                 icon: Icons.download;
                 clicked => {
                     root.download();
@@ -856,6 +1029,7 @@ component HitRow inherits Rectangle {
             alignment: center;
             Btn {
                 text: "Stream";
+                size: "small";
                 icon: Icons.stream;
                 clicked => {
                     root.stream();
@@ -867,6 +1041,7 @@ component HitRow inherits Rectangle {
             Btn {
                 text: "Play";
                 kind: "primary";
+                size: "small";
                 icon: Icons.play;
                 icon-filled: true;
                 clicked => {
@@ -890,7 +1065,7 @@ export component FindModal inherits Rectangle {
     callback page(string);
     callback plugins-folder();
     callback close();
-    background: #03050aa8;
+    background: #02060dc7;
     // a click outside the card closes it
     TouchArea {
         clicked => {
@@ -898,29 +1073,48 @@ export component FindModal inherits Rectangle {
         }
     }
     card := Rectangle {
-        width: Math.min(920px, root.width * 0.94);
+        width: Math.min(940px, root.width * 0.94);
         height: Math.min(lay.preferred-height, root.height * 0.88);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        background: Theme.bg-2;
-        border-radius: 16px;
+        background: Theme.panel-2;
+        border-radius: 18px;
         border-width: 1px;
-        border-color: Theme.line;
+        border-color: Theme.line-hover;
         drop-shadow-blur: 80px;
         drop-shadow-offset-y: 30px;
-        drop-shadow-color: #0000008c;
+        drop-shadow-color: #000000a6;
         TouchArea { }
         lay := VerticalLayout {
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 16px;
-                padding-top: 14px;
-                padding-bottom: 4px;
+                padding-left: 22px;
+                padding-right: 14px;
+                padding-top: 16px;
+                padding-bottom: 8px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        border-radius: 11px;
+                        background: Theme.grad;
+                        Icon {
+                            d: Icons.search;
+                            width: 18px;
+                            height: 18px;
+                            color: Theme.on-blue;
+                        }
+                    }
+                }
                 VerticalLayout {
                     horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 1px;
                     T {
                         text: "Find “" + view.show + "”";
-                        font-size: 16px;
+                        font-family: Theme.font-display;
+                        font-size: 18px;
                         font-weight: 700;
                         overflow: elide;
                     }
@@ -930,15 +1124,18 @@ export component FindModal inherits Rectangle {
                         font-size: 12.5px;
                     }
                 }
-                IconBtn {
-                    icon: Icons.close;
-                    clicked => {
-                        root.close();
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: Icons.close;
+                        clicked => {
+                            root.close();
+                        }
                     }
                 }
             }
             if !view.has-plugins: VerticalLayout {
-                padding: 20px;
+                padding: 22px;
                 spacing: 14px;
                 T {
                     text: "No search plugins yet. Put a search plugin (a .toml or .lua file) in your plugins folder and it shows up here. VRV comes with none.";
@@ -957,10 +1154,10 @@ export component FindModal inherits Rectangle {
                 }
             }
             if view.has-plugins: HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
+                padding-left: 22px;
+                padding-right: 22px;
                 padding-top: 8px;
-                padding-bottom: 6px;
+                padding-bottom: 8px;
                 spacing: 8px;
                 SearchBox {
                     horizontal-stretch: 1;
@@ -970,27 +1167,33 @@ export component FindModal inherits Rectangle {
                         root.search(t);
                     }
                 }
-                if view.plugins.length > 1: Select {
-                    width: 170px;
-                    options: view.plugins;
-                    index: view.plugin-index;
-                    selected(i) => {
-                        root.plugin(i);
+                if view.plugins.length > 1: VerticalLayout {
+                    alignment: center;
+                    Select {
+                        width: 180px;
+                        options: view.plugins;
+                        index: view.plugin-index;
+                        selected(i) => {
+                            root.plugin(i);
+                        }
                     }
                 }
-                Btn {
-                    text: view.busy ? "Searching…" : "Search";
-                    kind: "primary";
-                    enabled: !view.busy;
-                    clicked => {
-                        root.search(root.query);
+                VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: view.busy ? "Searching…" : "Search";
+                        kind: "primary";
+                        enabled: !view.busy;
+                        clicked => {
+                            root.search(root.query);
+                        }
                     }
                 }
             }
             if view.has-plugins && view.titles.length > 1: HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                padding-bottom: 6px;
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 8px;
                 spacing: 6px;
                 alignment: start;
                 T {
@@ -999,7 +1202,7 @@ export component FindModal inherits Rectangle {
                     font-size: 12.5px;
                     vertical-alignment: center;
                 }
-                for t[i] in view.titles: Chip {
+                for t[i] in view.titles: TitleChip {
                     text: t;
                     clicked => {
                         root.title(i);
@@ -1007,9 +1210,9 @@ export component FindModal inherits Rectangle {
                 }
             }
             if view.has-plugins: VerticalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                padding-bottom: 8px;
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 10px;
                 spacing: 2px;
                 if view.status != "": T {
                     text: view.status;
@@ -1033,9 +1236,9 @@ export component FindModal inherits Rectangle {
                     content-height: rl.preferred-height;
                     rl := VerticalLayout {
                         width: fl.width;
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-bottom: 12px;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-bottom: 14px;
                         spacing: 6px;
                         for h in view.hits: HitRow {
                             hit: h;

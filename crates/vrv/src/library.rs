@@ -338,6 +338,10 @@ pub struct UiPrefs {
     pub library_sort: u32,
     #[serde(default)]
     pub library_filter: u32,
+    /// The Library page's kind switch (0 everything, 1 anime, 2 films and
+    /// TV); it shows when the library has both.
+    #[serde(default)]
+    pub library_kind: u32,
 }
 
 fn background_dim() -> f32 {
@@ -356,6 +360,7 @@ impl Default for UiPrefs {
             player_stats: false,
             library_sort: 0,
             library_filter: 0,
+            library_kind: 0,
         }
     }
 }
@@ -855,6 +860,7 @@ mod tests {
             player_stats: true,
             library_sort: 2,
             library_filter: 1,
+            library_kind: 2,
         };
         st.save();
 
@@ -865,7 +871,7 @@ mod tests {
         let w = back.ui.window.expect("window placement saved");
         assert_eq!((w.x, w.y, w.width, w.height, w.maximized), (40, 50, 1600, 900, true));
         assert_eq!((back.ui.background, back.ui.background_name.as_str(), back.ui.background_dim), (true, "wallpaper.jpg", 0.35));
-        assert_eq!((back.ui.player_stats, back.ui.library_sort, back.ui.library_filter), (true, 2, 1));
+        assert_eq!((back.ui.player_stats, back.ui.library_sort, back.ui.library_filter, back.ui.library_kind), (true, 2, 1, 2));
         // Settings saved before the background existed: VRV's own, dimmed 60% once you set one.
         let old: UiPrefs = serde_json::from_str(r#"{"volume":1.0,"muted":false,"window":null}"#).unwrap();
         assert_eq!((old.background, old.background_name.as_str(), old.background_dim), (false, "", 0.6));

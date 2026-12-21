@@ -1,25 +1,103 @@
 // Downloads page: torrents (crates/torrent). Add a magnet link, a .torrent
 // link or file; choose the episodes; they play while they download.
 import { Theme, Icons } from "theme.slint";
-import { Opt, DlFile, DlRow, DlPick, DlPickFile, DlView, DlHit, DlSearch } from "structs.slint";
-import { T, Icon, Btn, Toggle, Select, ProgressBar, ScrollThumb } from "widgets.slint";
-import { H1, H2, Lede, ListItem } from "cards.slint";
+import { DlFile, DlRow, DlPick, DlView, DlSearch } from "structs.slint";
+import { T, Icon, Btn, Toggle, Select, ProgressBar, ScrollThumb, Overline, SettingRow, Divider } from "widgets.slint";
+import { H1, H2, Lede } from "cards.slint";
 
 component Panel inherits Rectangle {
-    border-radius: 12px;
+    border-radius: Theme.radius-l;
     background: Theme.panel;
     border-width: 1px;
     border-color: Theme.line;
+}
+
+// A block's heading inside a panel: an icon in the logo's colours and a title.
+component PanelHead inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> text;
+    in property <string> sub;
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            background: Theme.blue-soft;
+            Icon {
+                d: root.icon;
+                width: 17px;
+                height: 17px;
+                color: Theme.blue;
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 1px;
+        T {
+            text: root.text;
+            font-size: 15px;
+            font-weight: 700;
+        }
+        if root.sub != "": T {
+            text: root.sub;
+            color: Theme.muted;
+            font-size: 12.5px;
+            overflow: elide;
+        }
+    }
+}
+
+// A text box for links and searches.
+component Field inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    callback accepted(string);
+    height: 40px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.blue-ring : Theme.line;
+    background: Theme.well;
+    drop-shadow-blur: input.has-focus ? 14px : 0px;
+    drop-shadow-color: #2f8bff33;
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 14px;
+        selection-background-color: #2f8bff80;
+        single-line: true;
+        accepted => {
+            root.accepted(self.text);
+        }
+    }
+    if root.text == "": T {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.placeholder;
+        color: Theme.faint;
+        overflow: elide;
+    }
 }
 
 component FileLine inherits Rectangle {
     in property <DlFile> f;
     callback play(string);
     callback want(int);
-    min-height: 34px;
+    min-height: 40px;
+    border-radius: 8px;
+    background: fta.has-hover ? #ffffff08 : transparent;
+    fta := TouchArea { }
     HorizontalLayout {
         spacing: 12px;
-        padding-left: 4px;
+        padding-left: 10px;
+        padding-right: 4px;
         T {
             horizontal-stretch: 1;
             vertical-alignment: center;
@@ -36,19 +114,27 @@ component FileLine inherits Rectangle {
             color: f.done ? Theme.good : Theme.muted;
             font-size: 12.5px;
         }
-        if f.video && f.wanted: Btn {
-            text: "Play";
-            kind: "primary";
-            icon: Icons.play;
-            icon-filled: true;
-            clicked => {
-                root.play(f.path);
+        if f.video && f.wanted: VerticalLayout {
+            alignment: center;
+            Btn {
+                text: "Play";
+                kind: "primary";
+                size: "small";
+                icon: Icons.play;
+                icon-filled: true;
+                clicked => {
+                    root.play(f.path);
+                }
             }
         }
-        if !f.wanted: Btn {
-            text: "Download";
-            clicked => {
-                root.want(f.index);
+        if !f.wanted: VerticalLayout {
+            alignment: center;
+            Btn {
+                text: "Download";
+                size: "small";
+                clicked => {
+                    root.want(f.index);
+                }
             }
         }
     }
@@ -62,69 +148,114 @@ component TorrentCard inherits Panel {
     callback expand();
     callback play(string);
     callback want(int);
+    property <color> tone: r.tone == 1 ? Theme.good : r.tone == 3 ? Theme.warn : r.tone == 2 ? Theme.faint : Theme.blue;
     VerticalLayout {
-        padding: 14px;
-        spacing: 8px;
+        padding: 16px;
+        spacing: 12px;
         HorizontalLayout {
-            spacing: 10px;
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 11px;
+                    background: r.done ? #4fd6a21f : Theme.blue-soft;
+                    Icon {
+                        d: r.done ? Icons.check : Icons.download;
+                        width: 18px;
+                        height: 18px;
+                        color: r.done ? Theme.good : Theme.blue;
+                    }
+                }
+            }
             VerticalLayout {
                 horizontal-stretch: 1;
+                alignment: center;
                 spacing: 3px;
                 T {
                     text: r.name;
                     font-weight: 700;
                     overflow: elide;
                 }
-                T {
-                    text: r.detail;
-                    color: Theme.muted;
-                    font-size: 12.5px;
-                    overflow: elide;
-                }
-            }
-            T {
-                vertical-alignment: center;
-                text: r.state;
-                color: r.tone == 1 ? Theme.good : r.tone == 3 ? Theme.warn : r.tone == 2 ? Theme.faint : Theme.blue;
-                font-size: 12.5px;
-            }
-            if r.has-video: Btn {
-                text: "Play";
-                kind: "primary";
-                icon: Icons.play;
-                icon-filled: true;
-                clicked => {
-                    root.play(r.first-video);
-                }
-            }
-            Btn {
-                text: r.paused ? "Resume" : "Pause";
-                clicked => {
-                    if r.paused {
-                        root.resume();
-                    } else {
-                        root.pause();
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    T {
+                        text: r.state;
+                        color: root.tone;
+                        font-size: 12.5px;
+                        font-weight: 650;
+                    }
+                    if r.detail != "": T {
+                        text: "·";
+                        color: Theme.faint;
+                        font-size: 12.5px;
+                    }
+                    T {
+                        text: r.detail;
+                        color: Theme.muted;
+                        font-size: 12.5px;
+                        overflow: elide;
                     }
                 }
             }
-            Btn {
-                text: r.open ? "Hide files" : "Files";
-                kind: "ghost";
-                clicked => {
-                    root.expand();
+            if r.has-video: VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: "Play";
+                    kind: "primary";
+                    size: "small";
+                    icon: Icons.play;
+                    icon-filled: true;
+                    clicked => {
+                        root.play(r.first-video);
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: r.paused ? "Resume" : "Pause";
+                    size: "small";
+                    icon: r.paused ? Icons.play : Icons.pause;
+                    clicked => {
+                        if r.paused {
+                            root.resume();
+                        } else {
+                            root.pause();
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: r.open ? "Hide files" : "Files";
+                    kind: "ghost";
+                    size: "small";
+                    active: r.open;
+                    clicked => {
+                        root.expand();
+                    }
                 }
             }
             // Finished: off the list, the episodes stay. Not finished: the
             // download stops and its unfinished files go.
-            Btn {
-                text: r.done ? "Remove" : "Cancel";
-                kind: "ghost";
-                clicked => {
-                    root.remove(false);
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: r.done ? "Remove" : "Cancel";
+                    kind: "ghost";
+                    size: "small";
+                    clicked => {
+                        root.remove(false);
+                    }
                 }
             }
         }
         ProgressBar {
+            height: 4px;
             pct: r.pct;
         }
         if r.open: VerticalLayout {
@@ -140,20 +271,23 @@ component TorrentCard inherits Panel {
             }
             HorizontalLayout {
                 alignment: start;
-                spacing: 8px;
-                padding-top: 6px;
+                spacing: 12px;
+                padding-top: 8px;
                 Btn {
                     text: "Remove and delete its files";
+                    size: "small";
+                    icon: Icons.trash;
                     clicked => {
                         root.remove(true);
                     }
                 }
-            }
-            T {
-                text: "Remove (or Cancel) keeps the episodes that finished and deletes the unfinished ones; this button deletes them all.";
-                color: Theme.faint;
-                font-size: 12px;
-                wrap: word-wrap;
+                T {
+                    horizontal-stretch: 1;
+                    text: "Remove (or Cancel) keeps the episodes that finished and deletes the unfinished ones; this button deletes them all.";
+                    color: Theme.faint;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
             }
         }
     }
@@ -202,141 +336,177 @@ export component DownloadsPage inherits Rectangle {
     callback cache(int);
     callback show-folders(bool);
     callback forward(bool);
+    property <length> max-w: 1040px;
     fl := Flickable {
+        // Its own size, so Slint doesn't hand the content's height on as this
+        // area's largest: content shorter than the window would cap the window.
+        width: parent.width;
+        height: parent.height;
         content-width: self.width;
         content-height: lay.preferred-height;
         lay := VerticalLayout {
             width: fl.width;
-            padding-left: 34px;
-            padding-right: 34px;
-            padding-top: 28px;
-            padding-bottom: 60px;
-            spacing: 10px;
-            H1 {
-                text: "Downloads";
-            }
-            Lede {
-                text: "Torrents download to " + view.folder + ". Episodes play while they download, and finished ones appear in your library.";
+            padding-left: Theme.page-pad;
+            padding-right: Theme.page-pad;
+            padding-top: 36px;
+            padding-bottom: 64px;
+            spacing: 14px;
+            VerticalLayout {
+                max-width: root.max-w;
+                spacing: 2px;
+                H1 {
+                    text: "Downloads";
+                }
+                Lede {
+                    text: "Torrents download to " + view.folder + ". Episodes play while they download, and finished ones appear in your library.";
+                }
             }
             // network: which interface torrents are held to
-            ListItem {
-                max-width: 1000px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    T {
-                        text: "Network";
-                    }
-                    T {
-                        text: view.net;
-                        color: view.net-tone == 1 ? Theme.good : view.net-tone == 3 ? Theme.warn : Theme.muted;
-                        font-size: 12.5px;
-                        wrap: word-wrap;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Select {
-                        width: 260px;
-                        options: view.nets;
-                        index: view.net-index;
-                        selected(i) => {
-                            root.net(i);
+            Panel {
+                max-width: root.max-w;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: view.net-tone == 1 ? Theme.good : view.net-tone == 3 ? Theme.warn : Theme.faint;
+                            drop-shadow-blur: view.net-tone == 1 ? 10px : 0px;
+                            drop-shadow-color: #4fd6a2aa;
                         }
                     }
-                }
-                if view.can-retry: VerticalLayout {
-                    alignment: center;
-                    Btn {
-                        text: "Try again";
-                        clicked => {
-                            root.retry();
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        T {
+                            text: "Network";
+                            font-weight: 650;
+                        }
+                        T {
+                            text: view.net;
+                            color: view.net-tone == 1 ? Theme.good : view.net-tone == 3 ? Theme.warn : Theme.muted;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Select {
+                            width: 250px;
+                            options: view.nets;
+                            index: view.net-index;
+                            selected(i) => {
+                                root.net(i);
+                            }
+                        }
+                    }
+                    if view.can-retry: VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: "Try again";
+                            icon: Icons.refresh;
+                            clicked => {
+                                root.retry();
+                            }
                         }
                     }
                 }
             }
             // add a torrent
-            HorizontalLayout {
-                max-width: 1000px;
-                spacing: 8px;
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 38px;
-                    border-radius: 10px;
-                    border-width: 1px;
-                    border-color: input.has-focus ? Theme.blue : Theme.line;
-                    background: Theme.panel;
-                    input := TextInput {
-                        x: 12px;
-                        width: parent.width - 24px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        text <=> root.link;
-                        color: Theme.text;
-                        font-size: 14px;
-                        selection-background-color: #2f8bff80;
-                        single-line: true;
-                        accepted => {
-                            root.add(self.text);
+            Panel {
+                max-width: root.max-w;
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 14px;
+                    PanelHead {
+                        icon: Icons.plus;
+                        text: "Add a torrent";
+                        sub: "A magnet link, a link to a .torrent file, an info hash, or a .torrent file on this PC.";
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Field {
+                            horizontal-stretch: 1;
+                            placeholder: "Paste a magnet link, a link to a .torrent file, or an info hash";
+                            text <=> root.link;
+                            accepted(t) => {
+                                root.add(t);
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                text: "Add";
+                                kind: "primary";
+                                icon: Icons.plus;
+                                enabled: !view.busy;
+                                clicked => {
+                                    root.add(root.link);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                text: "Open .torrent…";
+                                icon: Icons.folder;
+                                enabled: !view.busy;
+                                clicked => {
+                                    root.open-file();
+                                }
+                            }
                         }
                     }
-                    if root.link == "": T {
-                        x: 12px;
-                        text: "Paste a magnet link, a link to a .torrent file, or an info hash";
-                        color: Theme.faint;
-                    }
-                }
-                Btn {
-                    text: "Add";
-                    kind: "primary";
-                    icon: Icons.plus;
-                    enabled: !view.busy;
-                    clicked => {
-                        root.add(root.link);
-                    }
-                }
-                Btn {
-                    text: "Open .torrent…";
-                    icon: Icons.folder;
-                    enabled: !view.busy;
-                    clicked => {
-                        root.open-file();
-                    }
-                }
-            }
-            if view.status != "": HorizontalLayout {
-                max-width: 1000px;
-                spacing: 10px;
-                T {
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                    text: view.status;
-                    color: view.warn ? Theme.warn : Theme.blue;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
-                }
-                if view.busy: Btn {
-                    text: "Cancel";
-                    clicked => {
-                        root.cancel();
+                    if view.status != "": HorizontalLayout {
+                        spacing: 10px;
+                        T {
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            text: view.status;
+                            color: view.warn ? Theme.warn : Theme.blue;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+                        if view.busy: Btn {
+                            text: "Cancel";
+                            size: "small";
+                            clicked => {
+                                root.cancel();
+                            }
+                        }
                     }
                 }
             }
             // choose the files of a torrent
-            if pick.open: Panel {
-                max-width: 1000px;
+            if pick.open: Rectangle {
+                max-width: root.max-w;
+                border-radius: Theme.radius-l;
+                background: Theme.panel-2;
+                border-width: 1px;
+                border-color: Theme.blue-ring;
+                drop-shadow-blur: 30px;
+                drop-shadow-color: #2f8bff26;
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 8px;
+                    padding: 18px;
+                    spacing: 10px;
+                    Overline {
+                        text: "CHOOSE WHAT TO DOWNLOAD";
+                    }
                     T {
                         text: pick.name;
-                        font-size: 15px;
+                        font-size: 16px;
                         font-weight: 700;
                         wrap: word-wrap;
                     }
                     T {
-                        text: pick.single ? pick.total : "Choose what to download: " + pick.count + " chosen · " + pick.total;
+                        text: pick.single ? pick.total : pick.count + " chosen · " + pick.total;
                         color: Theme.muted;
                         font-size: 12.5px;
                     }
@@ -345,7 +515,7 @@ export component DownloadsPage inherits Rectangle {
                         spacing: 8px;
                         Btn {
                             text: "All videos";
-                            kind: "ghost";
+                            size: "small";
                             clicked => {
                                 root.pick-all(true);
                             }
@@ -353,63 +523,87 @@ export component DownloadsPage inherits Rectangle {
                         Btn {
                             text: "None";
                             kind: "ghost";
+                            size: "small";
                             clicked => {
                                 root.pick-all(false);
                             }
                         }
+                        T {
+                            horizontal-stretch: 1;
+                            text: "Subtitle files that go with the episodes you choose come along by themselves.";
+                            color: Theme.faint;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
                     }
-                    if !pick.single: T {
-                        text: "Subtitle files that go with the episodes you choose come along by themselves.";
-                        color: Theme.faint;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                    if !pick.single: VerticalLayout {
-                        spacing: 2px;
-                        for f in pick.files: Rectangle {
-                            min-height: 32px;
-                            HorizontalLayout {
-                                spacing: 12px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Toggle {
-                                        checked: f.on;
-                                        toggled => {
-                                            root.pick-toggle(f.index);
-                                        }
+                    if !pick.single: Rectangle {
+                        border-radius: 12px;
+                        background: Theme.well;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 0px;
+                            for f in pick.files: Rectangle {
+                                min-height: 38px;
+                                border-radius: 8px;
+                                background: pta.has-hover ? #ffffff08 : transparent;
+                                pta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.pick-toggle(f.index);
                                     }
                                 }
-                                T {
-                                    horizontal-stretch: 1;
-                                    vertical-alignment: center;
-                                    text: f.name;
-                                    color: f.video ? Theme.text : Theme.muted;
-                                    font-size: 13px;
-                                    overflow: elide;
-                                }
-                                T {
-                                    vertical-alignment: center;
-                                    text: f.size;
-                                    color: Theme.muted;
-                                    font-size: 12.5px;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Toggle {
+                                            checked: f.on;
+                                            toggled => {
+                                                root.pick-toggle(f.index);
+                                            }
+                                        }
+                                    }
+                                    T {
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        text: f.name;
+                                        color: f.video ? Theme.text : Theme.muted;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                    }
+                                    T {
+                                        vertical-alignment: center;
+                                        text: f.size;
+                                        color: Theme.muted;
+                                        font-size: 12.5px;
+                                    }
                                 }
                             }
                         }
                     }
                     // where it goes
                     HorizontalLayout {
-                        spacing: 10px;
+                        spacing: 12px;
                         padding-top: 2px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                d: Icons.folder;
+                                width: 16px;
+                                height: 16px;
+                                color: Theme.muted;
+                            }
+                        }
                         VerticalLayout {
                             horizontal-stretch: 1;
                             alignment: center;
+                            spacing: 1px;
                             T {
-                                text: "Save to";
-                                font-size: 12.5px;
-                                color: Theme.muted;
-                            }
-                            T {
-                                text: pick.folder;
+                                text: "Save to " + pick.folder;
                                 font-size: 13px;
                                 overflow: elide;
                             }
@@ -423,7 +617,7 @@ export component DownloadsPage inherits Rectangle {
                             alignment: center;
                             Btn {
                                 text: "Change…";
-                                icon: Icons.folder;
+                                size: "small";
                                 clicked => {
                                     root.pick-folder();
                                 }
@@ -446,6 +640,7 @@ export component DownloadsPage inherits Rectangle {
                         }
                         Btn {
                             text: "Download";
+                            icon: Icons.download;
                             enabled: pick.count > 0;
                             clicked => {
                                 root.pick-confirm(false);
@@ -471,153 +666,144 @@ export component DownloadsPage inherits Rectangle {
                 }
             }
             // search plugins
-            H2 {
-                text: "Search";
-            }
-            if !search.has-plugins: ListItem {
-                max-width: 1000px;
+            Panel {
+                max-width: root.max-w;
                 VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    T {
-                        text: "No search plugins yet";
+                    padding: 18px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        PanelHead {
+                            icon: Icons.search;
+                            text: "Search";
+                            sub: search.has-plugins ? "With your search plugins." : "No search plugins yet.";
+                        }
+                        // Where the plugins are, to add or remove one.
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                text: "Plugins folder";
+                                kind: "ghost";
+                                size: "small";
+                                icon: Icons.folder;
+                                clicked => {
+                                    root.plugins-folder();
+                                }
+                            }
+                        }
                     }
-                    T {
+                    if !search.has-plugins: T {
                         text: "VRV comes without any. Put a search plugin (a .toml site description or a .lua script) in " + search.folder + " and it shows up here.";
-                        color: Theme.faint;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    if search.has-plugins: HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Select {
+                                width: 170px;
+                                options: search.plugins;
+                                index: search.plugin-index;
+                                selected(i) => {
+                                    root.plugin(i);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Select {
+                                width: 130px;
+                                options: search.cats;
+                                index: search.cat-index;
+                                selected(i) => {
+                                    root.category(i);
+                                }
+                            }
+                        }
+                        Field {
+                            horizontal-stretch: 1;
+                            placeholder: "Search for a show or an episode";
+                            text <=> root.query;
+                            accepted(t) => {
+                                root.find(t);
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                text: search.busy ? "Searching…" : "Search";
+                                kind: "primary";
+                                enabled: !search.busy;
+                                clicked => {
+                                    root.find(root.query);
+                                }
+                            }
+                        }
+                    }
+                    if search.status != "": T {
+                        text: search.status;
+                        color: search.warn ? Theme.warn : Theme.muted;
                         font-size: 12.5px;
                         wrap: word-wrap;
                     }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Btn {
-                        text: "Open the plugins folder";
-                        icon: Icons.folder;
-                        clicked => {
-                            root.plugins-folder();
-                        }
-                    }
-                }
-            }
-            if search.has-plugins: HorizontalLayout {
-                max-width: 1000px;
-                spacing: 8px;
-                Select {
-                    width: 170px;
-                    options: search.plugins;
-                    index: search.plugin-index;
-                    selected(i) => {
-                        root.plugin(i);
-                    }
-                }
-                Select {
-                    width: 130px;
-                    options: search.cats;
-                    index: search.cat-index;
-                    selected(i) => {
-                        root.category(i);
-                    }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 38px;
-                    border-radius: 10px;
-                    border-width: 1px;
-                    border-color: q.has-focus ? Theme.blue : Theme.line;
-                    background: Theme.panel;
-                    q := TextInput {
-                        x: 12px;
-                        width: parent.width - 24px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        text <=> root.query;
-                        color: Theme.text;
-                        font-size: 14px;
-                        selection-background-color: #2f8bff80;
-                        single-line: true;
-                        accepted => {
-                            root.find(self.text);
-                        }
-                    }
-                    if root.query == "": T {
-                        x: 12px;
-                        text: "Search for a show or an episode";
-                        color: Theme.faint;
-                    }
-                }
-                Btn {
-                    text: search.busy ? "Searching…" : "Search";
-                    kind: "primary";
-                    enabled: !search.busy;
-                    clicked => {
-                        root.find(root.query);
-                    }
-                }
-                // Where the plugins are, to add or remove one (with none
-                // installed, the box above has the same button).
-                Btn {
-                    text: "Plugins folder";
-                    kind: "ghost";
-                    icon: Icons.folder;
-                    clicked => {
-                        root.plugins-folder();
-                    }
-                }
-            }
-            if search.status != "": T {
-                max-width: 1000px;
-                text: search.status;
-                color: search.warn ? Theme.warn : Theme.muted;
-                font-size: 12.5px;
-                wrap: word-wrap;
-            }
-            if search.hits.length > 0: Panel {
-                max-width: 1000px;
-                VerticalLayout {
-                    padding: 8px;
-                    spacing: 2px;
-                    for h in search.hits: Rectangle {
-                        min-height: 44px;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 4px;
-                            spacing: 10px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 1px;
-                                T {
-                                    text: h.name;
-                                    font-size: 13px;
-                                    overflow: elide;
-                                }
-                                T {
-                                    text: h.info;
-                                    color: Theme.muted;
-                                    font-size: 12px;
-                                    overflow: elide;
-                                }
-                            }
-                            if h.page != "": VerticalLayout {
-                                alignment: center;
-                                Btn {
-                                    text: "Page";
-                                    kind: "ghost";
-                                    clicked => {
-                                        root.page(h.page);
+                    if search.hits.length > 0: Rectangle {
+                        border-radius: 12px;
+                        background: Theme.well;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+                            for h in search.hits: Rectangle {
+                                min-height: 50px;
+                                border-radius: 9px;
+                                background: hta.has-hover ? #ffffff08 : transparent;
+                                hta := TouchArea { }
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 6px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        T {
+                                            text: h.name;
+                                            font-size: 13px;
+                                            overflow: elide;
+                                        }
+                                        T {
+                                            text: h.info;
+                                            color: Theme.muted;
+                                            font-size: 12px;
+                                            overflow: elide;
+                                        }
                                     }
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Btn {
-                                    text: "Get";
-                                    kind: "primary";
-                                    icon: Icons.plus;
-                                    clicked => {
-                                        root.get(h.link);
+                                    if h.page != "": VerticalLayout {
+                                        alignment: center;
+                                        Btn {
+                                            text: "Page";
+                                            kind: "ghost";
+                                            size: "small";
+                                            icon: Icons.external;
+                                            clicked => {
+                                                root.page(h.page);
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Btn {
+                                            text: "Get";
+                                            kind: "primary";
+                                            size: "small";
+                                            icon: Icons.plus;
+                                            clicked => {
+                                                root.get(h.link);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -626,13 +812,10 @@ export component DownloadsPage inherits Rectangle {
                 }
             }
             HorizontalLayout {
-                max-width: 1000px;
+                max-width: root.max-w;
                 H2 {
                     text: "Torrents";
                     count: rows.length;
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
                 }
                 if root.any-done: VerticalLayout {
                     alignment: end;
@@ -640,18 +823,40 @@ export component DownloadsPage inherits Rectangle {
                     Btn {
                         text: "Clear finished";
                         kind: "ghost";
+                        size: "small";
                         clicked => {
                             root.clear-finished();
                         }
                     }
                 }
             }
-            if rows.length == 0: T {
-                text: "Nothing here yet. Add a magnet link or a .torrent file above.";
-                color: Theme.faint;
+            if rows.length == 0: Rectangle {
+                max-width: root.max-w;
+                height: 96px;
+                border-radius: Theme.radius-l;
+                border-width: 1px;
+                border-color: Theme.line;
+                background: #0e152680;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            d: Icons.download;
+                            width: 20px;
+                            height: 20px;
+                            color: Theme.faint;
+                        }
+                    }
+                    T {
+                        text: "Nothing here yet. Add a magnet link or a .torrent file above.";
+                        color: Theme.muted;
+                    }
+                }
             }
             for r in rows: TorrentCard {
-                max-width: 1000px;
+                max-width: root.max-w;
                 r: r;
                 pause => {
                     root.pause(r.id);
@@ -673,216 +878,131 @@ export component DownloadsPage inherits Rectangle {
                 }
             }
             // Download settings: folded away until you open them.
-            HorizontalLayout {
-                padding-top: 30px;
-                padding-bottom: 14px;
-                alignment: start;
-                Rectangle {
-                    width: fold.preferred-width;
-                    height: 30px;
-                    fold := HorizontalLayout {
-                        spacing: 10px;
-                        T {
-                            text: "Download settings";
-                            font-size: 18px;
-                            font-weight: 700;
-                            color: fold-ta.has-hover ? Theme.blue : Theme.text;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                d: root.settings-open ? Icons.chevron-down : Icons.chevron-right;
-                                width: 16px;
-                                height: 16px;
-                                color: Theme.muted;
-                            }
-                        }
-                        if !root.settings-open: T {
-                            text: "Folder, speed limits, sharing and port forwarding";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                        }
-                    }
-                    fold-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.settings-open = !root.settings-open;
-                        }
-                    }
-                }
-            }
-            if root.settings-open: VerticalLayout {
-                max-width: 1000px;
-                spacing: 8px;
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Download folder";
-                        }
-                        T {
-                            text: view.folder;
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            overflow: elide;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Btn {
-                            text: "Open";
-                            kind: "ghost";
-                            icon: Icons.folder;
+            Panel {
+                max-width: root.max-w;
+                VerticalLayout {
+                    Rectangle {
+                        height: 64px;
+                        fold-ta := TouchArea {
+                            mouse-cursor: pointer;
                             clicked => {
-                                root.open-folder();
+                                root.settings-open = !root.settings-open;
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            spacing: 12px;
+                            PanelHead {
+                                icon: Icons.settings;
+                                text: "Download settings";
+                                sub: "Folder, speed limits, the stream cache, sharing and port forwarding";
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    d: root.settings-open ? Icons.chevron-down : Icons.chevron-right;
+                                    width: 18px;
+                                    height: 18px;
+                                    color: fold-ta.has-hover ? Theme.text : Theme.muted;
+                                }
                             }
                         }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        Btn {
-                            text: "Change…";
-                            clicked => {
-                                root.change-folder();
+                    if root.settings-open: VerticalLayout {
+                        padding-left: 22px;
+                        padding-right: 22px;
+                        padding-bottom: 8px;
+                        Divider { }
+                        SettingRow {
+                            label: "Download folder";
+                            help: view.folder;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Btn {
+                                    text: "Open";
+                                    kind: "ghost";
+                                    icon: Icons.folder;
+                                    clicked => {
+                                        root.open-folder();
+                                    }
+                                }
+                                Btn {
+                                    text: "Change…";
+                                    clicked => {
+                                        root.change-folder();
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Episodes of shows you have go in their folders";
-                        }
-                        T {
-                            text: "A torrent with one episode of a show in your library is saved in that show's folder, unless a file with its name is already there. A torrent with several episodes gets a folder of its own in the download folder.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            checked: view.show-folders;
-                            toggled(on) => {
-                                root.show-folders(on);
+                        Divider { }
+                        SettingRow {
+                            label: "Episodes of shows you have go in their folders";
+                            help: "A torrent with one episode of a show in your library is saved in that show's folder, unless a file with its name is already there. A torrent with several episodes gets a folder of its own in the download folder.";
+                            Toggle {
+                                checked: view.show-folders;
+                                toggled(on) => {
+                                    root.show-folders(on);
+                                }
                             }
                         }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Download speed limit";
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Select {
-                            width: 160px;
-                            options: view.limit-opts;
-                            index: view.down-index;
-                            selected(i) => {
-                                root.down-limit(i);
+                        Divider { }
+                        SettingRow {
+                            label: "Download speed limit";
+                            Select {
+                                width: 160px;
+                                options: view.limit-opts;
+                                index: view.down-index;
+                                selected(i) => {
+                                    root.down-limit(i);
+                                }
                             }
                         }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Upload speed limit";
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Select {
-                            width: 160px;
-                            options: view.limit-opts;
-                            index: view.up-index;
-                            selected(i) => {
-                                root.up-limit(i);
+                        Divider { }
+                        SettingRow {
+                            label: "Upload speed limit";
+                            Select {
+                                width: 160px;
+                                options: view.limit-opts;
+                                index: view.up-index;
+                                selected(i) => {
+                                    root.up-limit(i);
+                                }
                             }
                         }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Stream cache";
-                        }
-                        T {
-                            text: "Stream plays a torrent without keeping it: VRV fetches about two minutes ahead of you into a hidden folder, keeps that folder under this size by letting go of what you've watched, and deletes it when the episode closes.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Select {
-                            width: 160px;
-                            options: view.cache-opts;
-                            index: view.cache-index;
-                            selected(i) => {
-                                root.cache(i);
+                        Divider { }
+                        SettingRow {
+                            label: "Stream cache";
+                            help: "Stream plays a torrent without keeping it: VRV fetches about two minutes ahead of you into a hidden folder, keeps that folder under this size by letting go of what you've watched, and deletes it when the episode closes.";
+                            Select {
+                                width: 160px;
+                                options: view.cache-opts;
+                                index: view.cache-index;
+                                selected(i) => {
+                                    root.cache(i);
+                                }
                             }
                         }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Keep sharing finished torrents while VRV is open";
-                        }
-                        T {
-                            text: "Off: a torrent pauses as soon as its episodes are done. Press Resume to share one again.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            checked: view.seed;
-                            toggled(on) => {
-                                root.seed(on);
+                        Divider { }
+                        SettingRow {
+                            label: "Keep sharing finished torrents while VRV is open";
+                            help: "Off: a torrent pauses as soon as its episodes are done. Press Resume to share one again.";
+                            Toggle {
+                                checked: view.seed;
+                                toggled(on) => {
+                                    root.seed(on);
+                                }
                             }
                         }
-                    }
-                }
-                ListItem {
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        T {
-                            text: "Ask Proton VPN to forward a port";
-                        }
-                        T {
-                            text: "On Proton's P2P servers (NAT-PMP), so other peers can connect to you. Only with the ProtonVPN network chosen above.";
-                            color: Theme.faint;
-                            font-size: 12.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            checked: view.forward;
-                            toggled(on) => {
-                                root.forward(on);
+                        Divider { }
+                        SettingRow {
+                            label: "Ask Proton VPN to forward a port";
+                            help: "On Proton's P2P servers (NAT-PMP), so other peers can connect to you. Only with the ProtonVPN network chosen above.";
+                            Toggle {
+                                checked: view.forward;
+                                toggled(on) => {
+                                    root.forward(on);
+                                }
                             }
                         }
                     }
@@ -891,7 +1011,7 @@ export component DownloadsPage inherits Rectangle {
         }
     }
     ScrollThumb {
-        x: parent.width - 10px;
+        x: parent.width - 9px;
         content-y: fl.content-y;
         content-height: fl.content-height;
         view-height: fl.height;

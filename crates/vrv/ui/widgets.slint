@@ -1,5 +1,5 @@
-// Controls styled after the web UI (.btn, .icon-btn, .toggle, .seg, select,
-// input[type=range], .chip, .badge, .progress, .track-btn).
+// VRV's controls: buttons, toggles, menus, sliders, chips and inputs, in the
+// logo's colours (see theme.slint).
 import { Theme, Icons } from "theme.slint";
 import { Opt, SeekPart } from "structs.slint";
 
@@ -7,6 +7,15 @@ import { Opt, SeekPart } from "structs.slint";
 export component T inherits Text {
     color: Theme.text;
     font-size: 14px;
+    vertical-alignment: center;
+}
+
+// A small upper-case label in REBORN blue: what a block is ("CONTINUE WATCHING").
+export component Overline inherits Text {
+    color: Theme.blue;
+    font-size: 11px;
+    font-weight: 750;
+    letter-spacing: 1.4px;
     vertical-alignment: center;
 }
 
@@ -23,41 +32,52 @@ export component Icon inherits Path {
     stroke: color;
     stroke-width: self.width / 12;
     stroke-line-cap: round;
+    stroke-line-join: round;
     fill: filled ? color : transparent;
 }
 
-// .btn / .btn.primary / .btn.ghost (active = aria-pressed).
+// A button. kind: "normal" (raised), "primary" (the logo's gradient: the
+// one thing to do), "ghost" (no frame); size: "small", "normal", "large";
+// active: pressed in (a switch that is on).
 export component Btn inherits Rectangle {
     in property <string> text;
     in property <string> icon;
     in property <bool> icon-filled: false;
     in property <string> kind: "normal";
+    in property <string> size: "normal";
     in property <bool> active: false;
     in property <bool> enabled: true;
     callback clicked();
-    height: 36px;
+    property <bool> primary: kind == "primary";
+    property <bool> hot: ta.has-hover && enabled;
+    property <color> ghost-bg: hot ? #ffffff0d : #ffffff00;
+    height: size == "small" ? 32px : size == "large" ? 44px : 38px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 10px;
-    border-width: kind == "primary" ? 0px : 1px;
-    border-color: active ? #4cb8ff80 : ta.has-hover ? Theme.line-hover : Theme.line;
-    background: kind == "primary"
-        ? (ta.has-hover ? @linear-gradient(180deg, #5cbcff 0%, #4497ff 100%) : @linear-gradient(180deg, #47b2ff 0%, #2f8bff 100%))
+    border-radius: size == "large" ? 12px : 10px;
+    border-width: primary ? 0px : 1px;
+    border-color: active ? Theme.blue-ring : kind == "ghost" ? (hot ? Theme.line : transparent) : hot ? Theme.line-hover : Theme.line;
+    background: primary ? (hot ? Theme.grad-btn-hover : Theme.grad-btn)
         : active ? @linear-gradient(0deg, Theme.blue-soft 0%, Theme.blue-soft 100%)
-        : kind == "ghost" ? @linear-gradient(0deg, transparent 0%, transparent 100%)
-        : ta.has-hover ? @linear-gradient(0deg, Theme.panel-2 0%, Theme.panel-2 100%)
-        : @linear-gradient(0deg, Theme.panel 0%, Theme.panel 100%);
-    opacity: enabled ? 1 : 0.5;
-    property <color> fg: kind == "primary" ? #04101f : active ? Theme.blue : Theme.text;
+        : kind == "ghost" ? @linear-gradient(0deg, ghost-bg 0%, ghost-bg 100%)
+        : hot ? @linear-gradient(0deg, Theme.panel-3 0%, Theme.panel-3 100%)
+        : @linear-gradient(0deg, Theme.panel-2 0%, Theme.panel-2 100%);
+    drop-shadow-blur: primary && hot ? 18px : 0px;
+    drop-shadow-color: #2f8bff66;
+    opacity: enabled ? 1 : 0.45;
+    animate drop-shadow-blur { duration: 160ms; }
+    property <color> fg: primary ? Theme.on-blue : active ? Theme.blue : Theme.text;
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
+        padding-left: size == "small" ? 12px : size == "large" ? 20px : 15px;
+        padding-right: self.padding-left;
         spacing: 8px;
         alignment: center;
         if icon != "": VerticalLayout {
             alignment: center;
             Icon {
                 d: icon;
+                width: size == "large" ? 18px : 16px;
+                height: self.width;
                 color: fg;
                 filled: icon-filled;
             }
@@ -65,11 +85,12 @@ export component Btn inherits Rectangle {
         T {
             text: root.text;
             color: fg;
-            font-weight: 600;
+            font-size: size == "small" ? 13px : size == "large" ? 15px : 14px;
+            font-weight: primary ? 700 : 600;
         }
     }
     ta := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: root.enabled ? pointer : default;
         enabled: root.enabled;
         clicked => {
             root.clicked();
@@ -77,21 +98,25 @@ export component Btn inherits Rectangle {
     }
 }
 
-// .icon-btn
+// A square button with an icon only.
 export component IconBtn inherits Rectangle {
     in property <string> icon;
     in property <color> tint: Theme.text;
     in property <bool> filled: false;
+    in property <bool> active: false;
+    in property <length> size: 38px;
     callback clicked();
-    width: 38px;
-    height: 38px;
+    width: size;
+    height: size;
     border-radius: 10px;
-    background: ta.has-hover ? Theme.panel-2 : transparent;
+    background: active ? Theme.blue-soft : ta.has-hover ? #ffffff12 : transparent;
+    border-width: active ? 1px : 0px;
+    border-color: Theme.blue-ring;
     Icon {
         d: icon;
-        width: 20px;
-        height: 20px;
-        color: root.tint;
+        width: root.size * 0.52;
+        height: self.width;
+        color: root.active ? Theme.blue : root.tint;
         filled: root.filled;
     }
     ta := TouchArea {
@@ -102,24 +127,28 @@ export component IconBtn inherits Rectangle {
     }
 }
 
-// .toggle (40 x 22, sliding knob)
+// An on/off switch (40 x 22, sliding knob).
 export component Toggle inherits Rectangle {
     in property <bool> checked;
     callback toggled(bool);
     width: 40px;
     height: 22px;
     border-radius: 11px;
-    background: checked ? @linear-gradient(90deg, Theme.blue-2 0%, Theme.blue 100%) : @linear-gradient(90deg, #26324f 0%, #26324f 100%);
+    background: checked ? Theme.grad : @linear-gradient(90deg, #233050 0%, #233050 100%);
+    border-width: checked ? 0px : 1px;
+    border-color: ta.has-hover ? Theme.line-hover : #2a3758;
     Rectangle {
         x: checked ? 21px : 3px;
         y: 3px;
         width: 16px;
         height: 16px;
         border-radius: 8px;
-        background: checked ? #ffffff : #cfd8ea;
-        animate x { duration: 150ms; }
+        background: checked ? #ffffff : #c3cde3;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000066;
+        animate x { duration: 160ms; easing: ease-out; }
     }
-    TouchArea {
+    ta := TouchArea {
         mouse-cursor: pointer;
         clicked => {
             root.toggled(!root.checked);
@@ -127,17 +156,17 @@ export component Toggle inherits Rectangle {
     }
 }
 
-// .seg: segmented buttons of equal width.
+// Segmented buttons of equal width: one of a few choices.
 export component Seg inherits Rectangle {
     in property <[Opt]> options;
     in property <string> value;
     in property <bool> enabled: true;
     callback selected(string);
-    height: 36px;
+    height: 38px;
     background: Theme.well;
     border-width: 1px;
     border-color: Theme.line;
-    border-radius: 9px;
+    border-radius: 11px;
     HorizontalLayout {
         padding: 3px;
         spacing: 2px;
@@ -145,21 +174,23 @@ export component Seg inherits Rectangle {
             property <bool> on: o.value == root.value;
             horizontal-stretch: 1;
             preferred-width: 1px;
-            border-radius: 7px;
-            background: on ? Theme.panel-2 : transparent;
+            border-radius: 8px;
+            background: on ? Theme.panel-3 : seg-ta.has-hover && root.enabled ? #ffffff08 : transparent;
             border-width: on ? 1px : 0px;
             border-color: Theme.line-hover;
+            drop-shadow-blur: on ? 6px : 0px;
+            drop-shadow-color: #00000059;
             opacity: root.enabled ? 1 : 0.35;
             T {
-                width: parent.width - 4px;
+                width: parent.width - 8px;
                 text: o.label;
-                font-size: 12.5px;
+                font-size: 13px;
                 font-weight: 650;
                 color: on ? Theme.text : Theme.muted;
                 horizontal-alignment: center;
                 overflow: elide;
             }
-            TouchArea {
+            seg-ta := TouchArea {
                 mouse-cursor: root.enabled ? pointer : default;
                 clicked => {
                     if root.enabled {
@@ -171,20 +202,21 @@ export component Seg inherits Rectangle {
     }
 }
 
-// select: a button that opens a list.
+// A dropdown: a field that opens a list.
 export component Select inherits Rectangle {
     in property <[Opt]> options;
     in property <int> index;
     callback selected(int);
-    height: 34px;
-    border-radius: 9px;
+    height: 38px;
+    border-radius: 10px;
     border-width: 1px;
-    border-color: ta.has-hover ? Theme.line-hover : Theme.line;
+    border-color: popup-open ? Theme.blue-ring : ta.has-hover ? Theme.line-hover : Theme.line;
     background: Theme.well;
+    property <bool> popup-open;
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 8px;
-        spacing: 6px;
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
         T {
             horizontal-stretch: 1;
             text: root.index >= 0 && root.index < root.options.length ? root.options[root.index].label : "";
@@ -208,30 +240,38 @@ export component Select inherits Rectangle {
     }
     popup := PopupWindow {
         x: 0;
-        y: root.height + 4px;
-        width: root.width;
+        y: root.height + 6px;
+        width: Math.max(root.width, 180px);
         Rectangle {
-            background: Theme.bg-2;
-            border-radius: 9px;
+            background: Theme.panel-3;
+            border-radius: 12px;
             border-width: 1px;
             border-color: Theme.line-hover;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000099;
-            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #000000b3;
+            drop-shadow-offset-y: 10px;
             VerticalLayout {
-                padding: 4px;
+                padding: 5px;
                 spacing: 2px;
                 for o[i] in root.options: Rectangle {
-                    height: 30px;
-                    border-radius: 7px;
-                    background: i == root.index ? Theme.blue-soft : opt-ta.has-hover ? Theme.panel-2 : transparent;
+                    height: 34px;
+                    border-radius: 8px;
+                    background: i == root.index ? Theme.blue-soft : opt-ta.has-hover ? #ffffff0f : transparent;
                     T {
-                        x: 10px;
-                        width: parent.width - 20px;
+                        x: 12px;
+                        width: parent.width - 44px;
                         text: o.label;
-                        font-size: 13px;
+                        font-size: 13.5px;
                         color: i == root.index ? Theme.blue : Theme.text;
+                        font-weight: i == root.index ? 600 : 400;
                         overflow: elide;
+                    }
+                    if i == root.index: Icon {
+                        x: parent.width - 28px;
+                        width: 15px;
+                        height: 15px;
+                        d: Icons.check;
+                        color: Theme.blue;
                     }
                     opt-ta := TouchArea {
                         mouse-cursor: pointer;
@@ -246,20 +286,19 @@ export component Select inherits Rectangle {
     }
 }
 
-// A "⋯" button that opens a short menu (a ghost button's look);
-// chosen: the picked item's value.
+// A "⋯" button that opens a short menu; chosen: the picked item's value.
 export component MoreMenu inherits Rectangle {
     in property <[Opt]> items;
-    in property <length> menu-width: 200px;
+    in property <length> menu-width: 210px;
     callback chosen(string);
-    width: 40px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 10px;
+    border-radius: 12px;
     border-width: 1px;
     border-color: ta.has-hover ? Theme.line-hover : Theme.line;
-    background: ta.has-hover ? Theme.panel-2 : transparent;
+    background: ta.has-hover ? Theme.panel-3 : Theme.panel-2;
     Icon {
         d: Icons.more;
         width: 20px;
@@ -275,28 +314,28 @@ export component MoreMenu inherits Rectangle {
     }
     popup := PopupWindow {
         x: 0;
-        y: root.height + 4px;
+        y: root.height + 6px;
         width: root.menu-width;
         Rectangle {
-            background: Theme.bg-2;
-            border-radius: 9px;
+            background: Theme.panel-3;
+            border-radius: 12px;
             border-width: 1px;
             border-color: Theme.line-hover;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000099;
-            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #000000b3;
+            drop-shadow-offset-y: 10px;
             VerticalLayout {
-                padding: 4px;
+                padding: 5px;
                 spacing: 2px;
                 for o in root.items: Rectangle {
-                    height: 32px;
-                    border-radius: 7px;
-                    background: item-ta.has-hover ? Theme.panel-2 : transparent;
+                    height: 36px;
+                    border-radius: 8px;
+                    background: item-ta.has-hover ? #ffffff0f : transparent;
                     T {
-                        x: 10px;
-                        width: parent.width - 20px;
+                        x: 12px;
+                        width: parent.width - 24px;
                         text: o.label;
-                        font-size: 13px;
+                        font-size: 13.5px;
                         overflow: elide;
                     }
                     item-ta := TouchArea {
@@ -312,14 +351,16 @@ export component MoreMenu inherits Rectangle {
     }
 }
 
-// input[type=range]: 4 px track filled up to the value, white thumb with a
-// blue ring. `moved` fires while dragging (input), `released` once (change).
+// A slider: a track filled with the logo's gradient up to the value, a white
+// knob. `moved` fires while dragging, `released` once. thick: the player's
+// seek bar (a taller track that grows under the mouse).
 export component Slider inherits Rectangle {
     in property <float> value;
     in property <float> minimum: 0;
     in property <float> maximum: 100;
     in property <float> step: 1;
     in property <bool> enabled: true;
+    in property <bool> thick: false;
     // Chapter starts, 0..1 along the track.
     in property <[float]> marks;
     // A torrent file's parts on this PC, 0..1 along the track.
@@ -334,7 +375,9 @@ export component Slider inherits Rectangle {
     callback released(float);
     property <float> shown: ta.pressed ? drag-value : value;
     property <float> pct: maximum > minimum ? Math.clamp((shown - minimum) / (maximum - minimum), 0, 1) : 0;
-    height: 18px;
+    property <bool> hot: ta.has-hover || ta.pressed;
+    property <length> track: thick ? (hot ? 7px : 5px) : 4px;
+    height: thick ? 22px : 18px;
     opacity: enabled ? 1 : 0.45;
     pure function at(x: length) -> float {
         let f = Math.clamp(x / Math.max(1px, self.width), 0, 1);
@@ -342,45 +385,46 @@ export component Slider inherits Rectangle {
         return step > 0 ? minimum + Math.round((v - minimum) / step) * step : v;
     }
     Rectangle {
-        y: (parent.height - 4px) / 2;
-        height: 4px;
-        border-radius: 2px;
-        background: #26324f;
+        y: (parent.height - self.height) / 2;
+        height: root.track;
+        animate height { duration: 120ms; }
+        border-radius: self.height / 2;
+        background: #ffffff1f;
+        clip: true;
         for p in fetched: Rectangle {
             x: parent.width * p.start;
             width: Math.max(1px, parent.width * (p.end - p.start));
             height: 100%;
-            background: #ffffff38;
+            background: #ffffff33;
         }
         Rectangle {
             x: 0;
             width: parent.width * pct;
             height: 100%;
-            border-radius: 2px;
-            background: Theme.blue;
+            background: @linear-gradient(90deg, Theme.blue-2 0%, Theme.sky 100%);
         }
     }
     for m in marks: Rectangle {
         x: root.width * m - 1px;
-        y: (root.height - 10px) / 2;
+        y: (root.height - root.track) / 2;
         width: 2px;
-        height: 10px;
-        border-radius: 1px;
-        background: #ffffff8c;
+        height: root.track;
+        background: #070b14b3;
     }
+    // The knob: always on a plain slider, under the mouse on the seek bar.
     Rectangle {
-        x: parent.width * pct - 11px;
-        y: (parent.height - 22px) / 2;
-        width: 22px;
-        height: 22px;
-        border-radius: 11px;
-        background: #4cb8ff40;
-        Rectangle {
-            width: 14px;
-            height: 14px;
-            border-radius: 7px;
-            background: #ffffff;
-        }
+        property <length> d: root.thick ? (root.hot ? 16px : 0px) : 16px;
+        x: parent.width * pct - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: d;
+        height: d;
+        animate width, height { duration: 120ms; }
+        border-radius: self.width / 2;
+        background: #ffffff;
+        border-width: root.hot ? 3px : 0px;
+        border-color: #4cb8ff80;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #00000080;
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -404,31 +448,34 @@ export component Slider inherits Rectangle {
     }
 }
 
-// .progress
+// A thin progress line (0..100), in the logo's gradient.
 export component ProgressBar inherits Rectangle {
     in property <float> pct;
     height: 3px;
-    border-radius: 2px;
-    background: #ffffff1f;
+    border-radius: self.height / 2;
+    background: #ffffff24;
     clip: true;
     Rectangle {
         x: 0;
         width: parent.width * Math.clamp(pct / 100, 0, 1);
         height: 100%;
-        background: @linear-gradient(90deg, Theme.blue-2 0%, Theme.blue 100%);
+        border-radius: parent.height / 2;
+        background: @linear-gradient(90deg, Theme.blue-2 0%, Theme.sky 100%);
     }
 }
 
-// .badge
+// A small blue label.
 export component Badge inherits Rectangle {
     in property <string> text;
-    height: 20px;
+    height: 22px;
     horizontal-stretch: 0;
-    border-radius: 10px;
+    border-radius: 11px;
     background: Theme.blue-soft;
+    border-width: 1px;
+    border-color: #4cb8ff40;
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 9px;
+        padding-right: 9px;
         T {
             text: root.text;
             color: Theme.blue;
@@ -438,25 +485,71 @@ export component Badge inherits Rectangle {
     }
 }
 
-// .chip (preset buttons in the player)
+// A quiet rounded label (genres).
+export component Pill inherits Rectangle {
+    in property <string> text;
+    height: 26px;
+    horizontal-stretch: 0;
+    border-radius: 13px;
+    background: #ffffff0d;
+    border-width: 1px;
+    border-color: #ffffff14;
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        T {
+            text: root.text;
+            color: Theme.text;
+            font-size: 12.5px;
+            font-weight: 500;
+        }
+    }
+}
+
+// A keyboard key: "Ctrl K".
+export component Kbd inherits Rectangle {
+    in property <string> text;
+    height: 20px;
+    // Its label's width, never stretched by a row's spare room.
+    horizontal-stretch: 0;
+    min-width: kl.preferred-width;
+    max-width: kl.preferred-width;
+    border-radius: 5px;
+    background: #ffffff0d;
+    border-width: 1px;
+    border-color: #ffffff1a;
+    kl := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        T {
+            text: root.text;
+            color: Theme.faint;
+            font-size: 11px;
+            font-weight: 600;
+        }
+    }
+}
+
+// A rounded button-like filter (on: picked).
 export component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> on;
     in property <bool> enabled: true;
     callback clicked();
-    height: 30px;
+    height: 32px;
     horizontal-stretch: 0;
-    border-radius: 15px;
+    border-radius: 16px;
     border-width: 1px;
-    border-color: on ? #4cb8ff99 : ta.has-hover ? Theme.line-hover : Theme.line;
-    background: on ? Theme.blue-soft : Theme.panel;
+    border-color: on ? Theme.blue-ring : ta.has-hover ? Theme.line-hover : Theme.line;
+    background: on ? Theme.blue-soft : ta.has-hover ? Theme.panel-3 : Theme.panel-2;
+    opacity: enabled ? 1 : 0.45;
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: 14px;
+        padding-right: 14px;
         T {
             text: root.text;
-            font-size: 12.5px;
-            font-weight: 650;
+            font-size: 13px;
+            font-weight: 600;
             color: on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
         }
     }
@@ -469,20 +562,20 @@ export component Chip inherits Rectangle {
     }
 }
 
-// .track-btn (Episodes / Audio / Subtitles in the controls row)
+// A labelled button in the player's controls (Episodes / Audio / Subtitles).
 export component TrackBtn inherits Rectangle {
     in property <string> icon;
     in property <string> text;
     in property <bool> on;
     callback clicked();
-    height: 32px;
+    height: 34px;
     horizontal-stretch: 0;
-    max-width: 170px;
-    border-radius: 9px;
+    max-width: 190px;
+    border-radius: 10px;
     border-width: 1px;
-    border-color: on ? #4cb8ff73 : ta.has-hover ? Theme.line-hover : Theme.line;
-    background: Theme.panel;
-    property <color> fg: on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
+    border-color: on ? Theme.blue-ring : ta.has-hover ? Theme.line-hover : transparent;
+    background: on ? Theme.blue-soft : ta.has-hover ? #ffffff0f : transparent;
+    property <color> fg: on ? Theme.blue : ta.has-hover ? Theme.text : #c9d4ea;
     // The label's whole width. An element with x and y set is left out of
     // its parent's size (Slint's default_geometry), so measuring it here
     // doesn't change the button's.
@@ -491,17 +584,16 @@ export component TrackBtn inherits Rectangle {
         y: 0;
         visible: false;
         text: root.text;
-        font-size: 12.5px;
-        font-weight: 650;
+        font-size: 13px;
+        font-weight: 600;
     }
-    // Too narrow for the whole label (a short bar: the Enhance panel open,
-    // Skip showing): the icon alone, centred, never a label cut to "J…".
-    // Only colours change, so the layout doesn't depend on this.
-    property <bool> squeezed: root.width < 44px + measure.preferred-width - 0.5px;
+    // Too narrow for the whole label: the icon alone, centred, never a
+    // label cut to "J…". Only colours change, so the layout doesn't depend on this.
+    property <bool> squeezed: root.width < 46px + measure.preferred-width - 0.5px;
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 6px;
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 7px;
         VerticalLayout {
             alignment: center;
             Icon {
@@ -512,8 +604,8 @@ export component TrackBtn inherits Rectangle {
         T {
             text: root.text;
             color: squeezed ? transparent : fg;
-            font-size: 12.5px;
-            font-weight: 650;
+            font-size: 13px;
+            font-weight: 600;
             overflow: elide;
         }
     }
@@ -531,31 +623,31 @@ export component TrackBtn inherits Rectangle {
     }
 }
 
-// Overlay scrollbar thumb for a Flickable (the web UI's slim dark scrollbar).
+// Overlay scrollbar thumb for a Flickable.
 export component ScrollThumb inherits Rectangle {
     in property <length> content-y;
     in property <length> content-height;
     in property <length> view-height;
-    width: 8px;
+    width: 6px;
     visible: content-height > view-height + 1px;
-    height: Math.max(36px, view-height * view-height / Math.max(1px, content-height));
+    height: Math.max(40px, view-height * view-height / Math.max(1px, content-height));
     y: content-height > view-height ? -content-y / (content-height - view-height) * (view-height - self.height) : 0;
-    border-radius: 4px;
-    background: #1d2740;
+    border-radius: 3px;
+    background: #ffffff1f;
 }
 
 // Round arrow button over a row's edge.
 export component Arrow inherits Rectangle {
     in property <string> icon;
     callback clicked();
-    width: 40px;
-    height: 40px;
-    border-radius: 20px;
-    background: ta.has-hover ? #1a2540f2 : #0c1120d9;
+    width: 42px;
+    height: 42px;
+    border-radius: 21px;
+    background: ta.has-hover ? #1d2947f5 : #0b1222e6;
     border-width: 1px;
-    border-color: Theme.line-hover;
-    drop-shadow-blur: 16px;
-    drop-shadow-color: #00000080;
+    border-color: ta.has-hover ? Theme.blue-ring : Theme.line-hover;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #000000a0;
     Icon {
         d: root.icon;
         width: 20px;
@@ -575,9 +667,9 @@ export component Arrow inherits Rectangle {
 // a touchpad's sideways swipe move it too. A plain wheel turn scrolls the
 // page, as before (Slint's Flickable passes it on).
 export component SideRow inherits Rectangle {
-    in property <length> spacing: 16px;
+    in property <length> spacing: 18px;
     // Where the arrows' tops go: the middle of the cards' pictures.
-    in property <length> arrow-y: (self.height - 40px) / 2;
+    in property <length> arrow-y: (self.height - 42px) / 2;
     property <length> target;
     property <bool> sliding;
     function slide(dx: length) {
@@ -591,7 +683,7 @@ export component SideRow inherits Rectangle {
         content-width: lay.preferred-width;
         content-height: self.height;
         lay := HorizontalLayout {
-            padding-top: 4px;
+            padding-top: 6px;
             spacing: root.spacing;
             alignment: start;
             @children
@@ -612,7 +704,7 @@ export component SideRow inherits Rectangle {
         }
     }
     if fl.content-x < -1px: Arrow {
-        x: 6px;
+        x: 8px;
         y: root.arrow-y;
         icon: Icons.chevron-left;
         clicked => {
@@ -620,7 +712,7 @@ export component SideRow inherits Rectangle {
         }
     }
     if fl.content-x > fl.width - fl.content-width + 1px: Arrow {
-        x: root.width - self.width - 6px;
+        x: root.width - self.width - 8px;
         y: root.arrow-y;
         icon: Icons.chevron-right;
         clicked => {
@@ -635,22 +727,33 @@ export component SearchBox inherits Rectangle {
     in-out property <string> text;
     callback accepted(string);
     callback edited(string);
-    height: 40px;
-    border-radius: 10px;
+    public function focus-input() {
+        input.focus();
+    }
+    height: 42px;
+    border-radius: 11px;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.blue : Theme.line;
-    background: Theme.panel;
+    border-color: input.has-focus ? Theme.blue-ring : box-ta.has-hover ? Theme.line-hover : Theme.line;
+    background: input.has-focus ? Theme.panel-2 : Theme.panel;
+    drop-shadow-blur: input.has-focus ? 14px : 0px;
+    drop-shadow-color: #2f8bff33;
+    box-ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 8px;
+        padding-left: 13px;
+        padding-right: 10px;
+        spacing: 9px;
         VerticalLayout {
             alignment: center;
             Icon {
                 d: Icons.search;
                 width: 16px;
                 height: 16px;
-                color: Theme.muted;
+                color: input.has-focus ? Theme.blue : Theme.muted;
             }
         }
         Rectangle {
@@ -683,10 +786,10 @@ export component SearchBox inherits Rectangle {
         if root.text != "": VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 22px;
-                height: 22px;
-                border-radius: 11px;
-                background: clear.has-hover ? Theme.line : transparent;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: clear.has-hover ? Theme.line-hover : transparent;
                 Icon {
                     d: Icons.close;
                     width: 12px;
@@ -702,5 +805,85 @@ export component SearchBox inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+// A raised block with a frame: the pages' panels. pad: its sides, pad-y:
+// its top and bottom, gap: between what is in it.
+export component Card inherits Rectangle {
+    in property <length> pad: 20px;
+    in property <length> pad-y: pad;
+    in property <length> gap: 14px;
+    background: Theme.panel;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: root.pad-y;
+        padding-bottom: root.pad-y;
+        spacing: root.gap;
+        @children
+    }
+}
+
+// One setting: its name and a line of help at the left, its control at the right.
+export component SettingRow inherits Rectangle {
+    in property <string> label;
+    in property <string> help;
+    min-height: 56px;
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 24px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            T {
+                text: root.label;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if root.help != "": T {
+                text: root.help;
+                color: Theme.muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            @children
+        }
+    }
+}
+
+// A hairline between rows.
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+// A turning arc: something is on its way.
+export component Spinner inherits Rectangle {
+    in property <length> size: 20px;
+    in property <color> tint: Theme.blue;
+    width: size;
+    height: size;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M12 3a9 9 0 1 1 -9 9";
+        stroke: root.tint;
+        stroke-width: 2.5px;
+        stroke-line-cap: round;
+        fill: transparent;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-rotation: Math.mod(animation-tick() / 1ms, 900) / 900 * 360deg;
     }
 }

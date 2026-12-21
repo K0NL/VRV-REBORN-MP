@@ -5,7 +5,7 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
-pub const VEYRA_CAPI_VERSION: u32 = 9;
+pub const VEYRA_CAPI_VERSION: u32 = 10;
 
 pub const VEYRA_OK: c_int = 0;
 pub const VEYRA_E_ARG: c_int = -1;
@@ -144,6 +144,10 @@ pub struct veyra_snapshot {
     pub saved_frame_path: [c_char; 520],
     // v7: VEYRA_VRR_* bits
     pub display_vrr_flags: u32,
+    // v10 (Veyra 2.2.6): source codec and input bitrates (0 until measured)
+    pub source_video_codec: [c_char; 32],
+    pub input_video_bps: u64,
+    pub input_audio_bps: u64,
 }
 
 #[repr(C)]
