@@ -147,6 +147,8 @@ pub struct Folder {
     /// its name gives.
     pub name: String,
     pub year: Option<i32>,
+    /// Whose version it is, when its name says so: "The Office (UK)".
+    pub country: Option<&'static str>,
     /// The season a season's folder holds.
     pub season: Option<u32>,
     /// Film or show, in the order to try: what the files say.
@@ -190,7 +192,8 @@ pub fn folder_of(key: &str, files: &[(String, Option<u32>)], roots: &[String]) -
     } else {
         own
     };
-    let (mut name, mut year) = title_year(&source);
+    let (mut name, mut year) = title_year(crate::series::unnumbered(&source));
+    let country = country(&source).0;
     // A folder named in release words alone: its files' name.
     if name.is_empty() && !is_root(key) && !videos.is_empty() {
         (name, year) = title_year(&from_files());
@@ -204,7 +207,7 @@ pub fn folder_of(key: &str, files: &[(String, Option<u32>)], roots: &[String]) -
         }
     }
     let episodes = videos.iter().filter_map(|(f, n)| n.map(|n| (library::season_of(f), n))).collect();
-    Folder { key: key.to_string(), name, year, season, kinds, episodes }
+    Folder { key: key.to_string(), name, year, country, season, kinds, episodes }
 }
 
 fn stem(file: &str) -> String {
@@ -218,7 +221,7 @@ pub fn extra_file(file: &str) -> bool {
 }
 
 /// Release words: where a title ends in a release's name.
-fn tag_word(w: &str) -> bool {
+pub(crate) fn tag_word(w: &str) -> bool {
     const TAGS: &[&str] = &[
         "4k", "8k", "uhd", "bluray", "blu-ray", "bdrip", "brrip", "bdremux", "remux", "webrip", "web-rip", "web-dl", "webdl", "hdtv", "pdtv", "dvdrip", "dvdscr",
         "hdrip", "x264", "x265", "h264", "h265", "hevc", "avc", "xvid", "divx", "av1", "vp9", "10bit", "10-bit", "8bit", "hdr", "hdr10", "hdr10plus", "dovi",
@@ -298,7 +301,7 @@ pub fn title_year(name: &str) -> (String, Option<i32>) {
 
 /// A title as compared: lowercase, accents and apostrophes off, "&" as
 /// "and", other marks as spaces.
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars().flat_map(char::to_lowercase) {
         let c = match c {
@@ -317,6 +320,8 @@ fn norm(s: &str) -> String {
         match c {
             '&' => out.push_str(" and "),
             '\'' | '’' | '`' => {}
+            // "Saiki Kusuo no Ψ-nan".
+            'ψ' => out.push_str("psi"),
             c if c.is_alphanumeric() => out.push(c),
             _ => out.push(' '),
         }
@@ -326,7 +331,7 @@ fn norm(s: &str) -> String {
 
 /// The same title: equal, or equal without a leading "the" or the spaces
 /// ("Spiderman", "Spider-Man").
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     let strip = |s: &str| s.strip_prefix("the ").unwrap_or(s).replace(' ', "");
     !a.is_empty() && !b.is_empty() && (a == b || strip(a) == strip(b))
 }
@@ -340,31 +345,68 @@ fn alike(a: &str, b: &str) -> bool {
     all > 0 && x.intersection(&y).count() * 5 >= all * 3
 }
 
+/// What a title is without its subtitle: "Code Geass: Lelouch of the
+/// Rebellion" -> "Code Geass", "Birdman or (The Unexpected Virtue of
+/// Ignorance)" -> "Birdman".
+fn before_subtitle(t: &str) -> Option<String> {
+    let end = [": ", " - ", " – ", " ("].iter().filter_map(|m| t.find(m)).min()?;
+    let main = norm(&t[..end]);
+    Some(main.strip_suffix(" or").map(str::to_string).unwrap_or(main))
+}
+
+/// "The Office (UK)", "The.Office.US": whose version a name means, the way
+/// TMDB has it ("GB"), and the name without that when it's a word of it.
+fn country(name: &str) -> (Option<&'static str>, Option<&str>) {
+    const TAGS: [(&str, &str); 10] = [("US", "US"), ("USA", "US"), ("UK", "GB"), ("GB", "GB"), ("AU", "AU"), ("CA", "CA"), ("NZ", "NZ"), ("IE", "IE"), ("JP", "JP"), ("KR", "KR")];
+    let of = |w: &str| TAGS.iter().find(|t| t.0 == w).map(|t| t.1);
+    if let Some(c) = name.split(['(', '[']).skip(1).find_map(|x| of(x.split([')', ']']).next()?.trim())) {
+        return (Some(c), None);
+    }
+    match name.trim().rsplit_once(' ') {
+        Some((rest, last)) if of(last).is_some() => (of(last), Some(rest)),
+        _ => (None, None),
+    }
+}
+
 /// The result a folder's name and year point to (its place in `results`):
 /// its title or original title is the name and, when the name gives a year,
 /// it came out then or a year either side. `strict` (films): the year must
 /// fit; a show's folder often gives its season's year, so a show's title
-/// alone will do. A title only like the name needs the year to fit. Of
-/// equals, TMDB's order (its relevance) decides.
-pub fn pick(results: &[Title], name: &str, year: Option<i32>, strict: bool) -> Option<usize> {
+/// alone will do. A title only like the name needs the year to fit; one that
+/// is the name and a subtitle comes after those that are the name alone.
+/// TMDB knows titles by other names, too, that its answers don't show: its
+/// first one counts when the year is right, and a show that's its only one.
+/// Of equals, the `country`'s, then TMDB's order (its relevance) decides. A
+/// title hardly anyone knows doesn't stand in a well-known one's way.
+pub fn pick(results: &[Title], name: &str, year: Option<i32>, strict: bool, country: Option<&str>) -> Option<usize> {
     let n = norm(name);
     if n.is_empty() {
         return None;
     }
-    let score = |t: &Title| -> Option<u8> {
+    let year_ok = |t: &Title| matches!((year, t.year()), (Some(y), Some(ty)) if (ty - y).abs() <= 1);
+    let sub = |t: &Title| [&t.name, &t.original].iter().filter_map(|x| before_subtitle(x)).any(|x| same(&x, &n));
+    let known = results.iter().any(|t| t.votes > 1000 && year_ok(t) && sub(t));
+    let score = |i: usize, t: &Title| -> Option<u8> {
         let names = [norm(&t.name), norm(&t.original)];
         let exact = names.iter().any(|x| same(x, &n));
         let near = names.iter().any(|x| alike(x, &n));
-        let year_ok = matches!((year, t.year()), (Some(y), Some(ty)) if (ty - y).abs() <= 1);
+        let words: Vec<&str> = n.split(' ').collect();
+        let most = words.iter().filter(|w| names.iter().any(|x| x.split(' ').any(|y| y == **w))).count() * 5 >= words.len() * 3;
+        let (year_ok, sub) = (year_ok(t), sub(t));
         match (exact, year) {
-            (true, None) => Some(2),
-            (true, Some(_)) if year_ok => Some(3),
-            (true, Some(_)) if !strict => Some(1),
-            (false, Some(_)) if near && year_ok => Some(2),
+            (true, Some(_)) if known && t.votes < 20 => Some(1),
+            (true, None) => Some(4),
+            (true, Some(_)) if year_ok => Some(5),
+            (true, Some(_)) if !strict => Some(3),
+            (false, Some(_)) if (near || sub) && year_ok => Some(4),
+            (false, None) if sub => Some(2),
+            (false, Some(_)) if i == 0 && year == t.year() => Some(1),
+            (false, None) if results.len() == 1 && !strict && most => Some(1),
             _ => None,
         }
     };
-    results.iter().enumerate().filter_map(|(i, t)| score(t).map(|s| (s, i))).max_by_key(|&(s, i)| (s, Reverse(i))).map(|(_, i)| i)
+    let from = |t: &Title| country.is_some_and(|c| t.countries.iter().any(|x| x == c));
+    results.iter().enumerate().filter_map(|(i, t)| score(i, t).map(|s| (from(t), s, Reverse(i)))).max().map(|x| x.2.0)
 }
 
 fn search_path(kind: Kind, query: &str, year: Option<i32>) -> String {
@@ -390,6 +432,8 @@ fn find(get: Get, f: &Folder) -> Result<Option<Id>, String> {
         return Ok(None);
     }
     let whole = f.year.map(|y| format!("{} {y}", f.name));
+    let (tagged, plain) = country(&f.name);
+    let from = f.country.or(tagged);
     for &kind in &f.kinds {
         // (search for, by year, pick by year)
         let mut tries: Vec<(&str, Option<i32>, Option<i32>)> = Vec::new();
@@ -397,12 +441,15 @@ fn find(get: Get, f: &Folder) -> Result<Option<Id>, String> {
             tries.push((&f.name, f.year, f.year));
         }
         tries.push((&f.name, None, f.year));
+        if let Some(p) = plain {
+            tries.push((p, None, f.year));
+        }
         if let Some(w) = &whole {
             tries.push((w, None, None));
         }
         for (q, by, want) in tries {
             let found = results(&get(&search_path(kind, q, by))?, kind);
-            if let Some(i) = pick(&found, q, want, kind == Kind::Movie) {
+            if let Some(i) = pick(&found, q, want, kind == Kind::Movie, from) {
                 return Ok(Some(found[i].id));
             }
         }
@@ -592,7 +639,7 @@ pub fn purge(store: &mut MetaStore, now: u64) -> bool {
             continue;
         }
         let tmdb = m.tmdb.take().map(|r| TmdbRef { kind: r.kind, id: r.id, season: r.season, ..Default::default() });
-        *m = ShowMeta { source: Source::Tmdb, query: std::mem::take(&mut m.query), manual: m.manual, fetched: 0, tmdb, ..Default::default() };
+        *m = ShowMeta { source: Source::Tmdb, query: std::mem::take(&mut m.query), manual: m.manual, picked: m.picked, fetched: 0, tmdb, ..Default::default() };
         changed = true;
     }
     let used: HashSet<String> = store.shows.values().filter_map(|m| m.tmdb.as_ref()).map(TmdbRef::dir_name).collect();
@@ -843,17 +890,17 @@ mod tests {
     fn picks_the_title_the_name_and_year_say() {
         let m = |id, name: &str, date: &str| title(Kind::Movie, id, name, name, date);
         let dunes = [m(1, "Dune: Part Two", "2024-02-27"), m(2, "Dune", "1984-12-14"), m(3, "Dune", "2021-09-15")];
-        assert_eq!(pick(&dunes, "Dune", Some(2021), true), Some(2));
-        assert_eq!(pick(&dunes, "Dune", Some(1984), true), Some(1));
+        assert_eq!(pick(&dunes, "Dune", Some(2021), true, None), Some(2));
+        assert_eq!(pick(&dunes, "Dune", Some(1984), true, None), Some(1));
         // No year: TMDB's first of that title.
-        assert_eq!(pick(&dunes, "Dune", None, true), Some(1));
+        assert_eq!(pick(&dunes, "Dune", None, true, None), Some(1));
         // A film's year a year off still fits; further off doesn't.
-        assert_eq!(pick(&dunes, "Dune", Some(2022), true), Some(2));
-        assert_eq!(pick(&dunes, "Dune", Some(2000), true), None);
+        assert_eq!(pick(&dunes, "Dune", Some(2022), true, None), Some(2));
+        assert_eq!(pick(&dunes, "Dune", Some(2000), true, None), None);
         // A show's folder can give its season's year.
         let shows = [title(Kind::Tv, 1396, "Breaking Bad", "Breaking Bad", "2008-01-20")];
-        assert_eq!(pick(&shows, "Breaking Bad", Some(2012), false), Some(0));
-        assert_eq!(pick(&shows, "Breaking Good", None, false), None);
+        assert_eq!(pick(&shows, "Breaking Bad", Some(2012), false, None), Some(0));
+        assert_eq!(pick(&shows, "Breaking Good", None, false, None), None);
         // Punctuation, "&", accents, a leading "The".
         let more = [
             m(10, "Mission: Impossible - Dead Reckoning Part One", "2023-07-08"),
@@ -861,17 +908,38 @@ mod tests {
             m(12, "Fast & Furious", "2009-04-02"),
             m(13, "The Matrix", "1999-03-30"),
         ];
-        assert_eq!(pick(&more, "Mission Impossible Dead Reckoning Part One", Some(2023), true), Some(0));
-        assert_eq!(pick(&more, "Amelie", None, true), Some(1));
-        assert_eq!(pick(&more, "Fast and Furious", Some(2009), true), Some(2));
-        assert_eq!(pick(&more, "Matrix", Some(1999), true), Some(3));
+        assert_eq!(pick(&more, "Mission Impossible Dead Reckoning Part One", Some(2023), true, None), Some(0));
+        assert_eq!(pick(&more, "Amelie", None, true, None), Some(1));
+        assert_eq!(pick(&more, "Fast and Furious", Some(2009), true, None), Some(2));
+        assert_eq!(pick(&more, "Matrix", Some(1999), true, None), Some(3));
         // Only like the name: the year has to say so.
         let hp = [m(671, "Harry Potter and the Philosopher's Stone", "2001-11-16")];
-        assert_eq!(pick(&hp, "Harry Potter and the Sorcerer's Stone", Some(2001), true), Some(0));
-        assert_eq!(pick(&hp, "Harry Potter and the Sorcerer's Stone", None, true), None);
+        assert_eq!(pick(&hp, "Harry Potter and the Sorcerer's Stone", Some(2001), true, None), Some(0));
+        assert_eq!(pick(&hp, "Harry Potter and the Sorcerer's Stone", None, true, None), None);
         // An original title counts too.
         let anime = [title(Kind::Movie, 372058, "Your Name.", "君の名は。", "2016-08-26")];
-        assert_eq!(pick(&anime, "Your Name", Some(2016), true), Some(0));
+        assert_eq!(pick(&anime, "Your Name", Some(2016), true, None), Some(0));
+        // A show by its name without the subtitle; one whose name it is goes
+        // first, and a film's year must fit all the same.
+        let show = |id, name: &str, date: &str, from: &str| Title { id: Id { kind: Kind::Tv, id }, name: name.into(), original: name.into(), date: date.into(), countries: vec![from.into()], ..Default::default() };
+        let geass = [show(1, "Code Geass: Lelouch of the Rebellion", "2006-10-05", "JP"), show(2, "Code Geass: Rozé of the Recapture", "2024-06-21", "JP")];
+        assert_eq!(pick(&geass, "Code Geass", None, false, None), Some(0));
+        assert_eq!(pick(&geass, "Code Geass", Some(2024), false, None), Some(1));
+        assert_eq!(pick(&geass, "Code", None, false, None), None);
+        let trek = [show(1, "Star Trek: The Next Generation", "1987-09-28", "US"), show(2, "Star Trek", "1966-09-08", "US")];
+        assert_eq!(pick(&trek, "Star Trek", None, false, None), Some(1));
+        // Whose version it is.
+        let offices = [show(1, "The Office", "2005-03-24", "US"), show(2, "The Office", "2001-07-09", "GB")];
+        assert_eq!((pick(&offices, "The Office", None, false, Some("GB")), pick(&offices, "The Office", None, false, None)), (Some(1), Some(0)));
+        assert_eq!((country("The Office (UK)"), country("The Office US"), country("The Last of Us")), ((Some("GB"), None), (Some("US"), Some("The Office")), (None, None)));
+        let film = |id, name: &str, date: &str, votes| Title { id: Id { kind: Kind::Movie, id }, name: name.into(), original: name.into(), date: date.into(), votes, ..Default::default() };
+        let birds = [film(1, "Birdman", "2014-03-01", 2), film(2, "Birdman or (The Unexpected Virtue of Ignorance)", "2014-10-17", 13000)];
+        assert_eq!((pick(&birds, "Birdman", Some(2014), true, None), pick(&birds[..1], "Birdman", Some(2014), true, None)), (Some(1), Some(0)));
+        // By a name TMDB knows and doesn't show: its first with the year, or
+        // the only show.
+        let svu = [show(1, "Law & Order: Special Victims Unit", "1999-09-20", "US")];
+        assert_eq!((pick(&svu, "Law and Order SVU", None, false, None), pick(&svu, "Law and Order SVU", Some(1999), false, None)), (Some(0), Some(0)));
+        assert_eq!((pick(&svu, "Law and Order SVU", None, true, None), pick(&svu, "Law and Order SVU", Some(1990), true, None)), (None, None));
     }
 
     #[test]
@@ -1047,6 +1115,35 @@ mod tests {
         println!("  film: {} ({:?}) {:?} min, {} genres, imdb {:?}, cover {:?}", m.title, m.year, m.length_min, m.genres.len(), m.tmdb.as_ref().map(|r| r.imdb.clone()), m.cover);
         assert_eq!(id.kind, Kind::Movie);
         assert_eq!(m.year, Some(2026));
+        // What people call their folders, and what TMDB has them as.
+        let mut wrong = Vec::new();
+        for (name, is) in [
+            ("Code Geass\\Season 01", "tv 31724"),
+            ("The Office (US)\\Season 1", "tv 2316"),
+            ("The Office (UK)\\Season 1", "tv 2996"),
+            ("The.Office.US.S01.1080p", "tv 2316"),
+            ("Avatar The Last Airbender (2005)\\Season 1", "tv 246"),
+            ("Avatar The Last Airbender (2024)\\Season 1", "tv 82452"),
+            ("Shogun (2024)\\Season 1", "tv 126308"),
+            ("House of Cards (US)\\Season 1", "tv 1425"),
+            ("Marvels Agents of SHIELD\\Season 1", "tv 1403"),
+            ("Law and Order SVU\\Season 1", "tv 2734"),
+            ("The Last of Us\\Season 1", "tv 100088"),
+            ("Kill Bill Vol 1 (2003)", "movie 24"),
+            ("Dune Part Two (2024)", "movie 693134"),
+            ("Dune Part 2 (2024)", "movie 693134"),
+            ("Birdman (2014)", "movie 194662"),
+            ("Spider-Man Into the Spider-Verse (2018)", "movie 324857"),
+        ] {
+            let key = format!("F:\\TV\\{name}");
+            let f = folder_of(&key, &files(&[&if is.starts_with("tv") { format!("{key}\\Show S01E01.mkv") } else { format!("{key}\\film.mkv") }]), &roots);
+            let got = find(&get, &f).unwrap().map_or("nothing".into(), |i| format!("{} {}", i.kind.path(), i.id));
+            println!("  {name}: {got}");
+            if got != is {
+                wrong.push(format!("{name}: {got}, not {is}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
         let show = folder_of(
             "F:\\TV\\Breaking.Bad.S01.1080p.BluRay.x265",
             &files(&["F:\\TV\\Breaking.Bad.S01.1080p.BluRay.x265\\Breaking.Bad.S01E01.Pilot.1080p.mkv", "F:\\TV\\Breaking.Bad.S01.1080p.BluRay.x265\\Breaking.Bad.S01E02.1080p.mkv"]),

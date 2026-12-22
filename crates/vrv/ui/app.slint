@@ -1,7 +1,7 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, ServerView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
+import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, DeleteView, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, ServerView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
 import { T, Icon, Btn, Kbd } from "widgets.slint";
 import { SearchPalette } from "search.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
@@ -9,7 +9,7 @@ import { DownloadsPage } from "downloads.slint";
 import { DiscoverPage, DiscoverShowPage, FindModal } from "discover.slint";
 import { PlayerPage } from "player.slint";
 import { Drawer } from "drawer.slint";
-import { MatchModal } from "modal.slint";
+import { MatchModal, DeleteModal } from "modal.slint";
 import { RenameModal } from "rename.slint";
 import { Splash } from "splash.slint";
 // The fullscreen controls' own window (src/overlay.rs).
@@ -241,6 +241,13 @@ export component MainWindow inherits Window {
     // The dimming slider: the value, and whether it was let go (saved then).
     callback bg-dim(float, bool);
     // ---- Rename to AniList names (Settings > Library, Rename… on a show) ----
+    // Deleting a show or a season (its page's menu).
+    in-out property <DeleteView> deleting;
+    in-out property <bool> delete-sure;
+    callback delete-open(string);
+    callback delete-pick(int);
+    callback delete-go();
+    callback delete-close();
     in property <RenameView> renamer;
     // A show's folder, or "" for the whole library.
     callback rename-open(string);
@@ -716,6 +723,9 @@ export component MainWindow inherits Window {
                         }
                         rename(k) => {
                             root.rename-open(k);
+                        }
+                        delete(k) => {
+                            root.delete-open(k);
                         }
                         season(i) => {
                             root.show-season(i);
@@ -1217,6 +1227,20 @@ export component MainWindow inherits Window {
             }
             close => {
                 root.match-close();
+            }
+        }
+        // ---------------- Delete ----------------
+        if deleting.open: DeleteModal {
+            view: deleting;
+            sure <=> root.delete-sure;
+            pick(i) => {
+                root.delete-pick(i);
+            }
+            go => {
+                root.delete-go();
+            }
+            close => {
+                root.delete-close();
             }
         }
         // ---------------- Find (search plugins) ----------------

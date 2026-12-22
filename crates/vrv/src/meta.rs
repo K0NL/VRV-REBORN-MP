@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::find::{self, Wanted};
+
 const API: &str = "https://graphql.anilist.co";
 /// AniList reports X-RateLimit-Limit: 30/min (checked 2026-11-28): stay under it.
 const MIN_GAP: Duration = Duration::from_millis(2200);
@@ -79,7 +81,15 @@ pub struct ShowMeta {
     pub query: String,
     /// Chosen by you in "Fix match": never replaced automatically.
     pub manual: bool,
+    /// When someone last said by hand what this is, or that its name should
+    /// say it again: the newest word counts, in VRV and on the server's pages
+    /// alike. 0: never, or before this was kept.
+    #[serde(default, skip_serializing_if = "never")]
+    pub picked: u64,
     pub fetched: u64,
+    /// How names were read when this was found by itself (find::READS).
+    #[serde(default, skip_serializing_if = "unread")]
+    pub looked: u32,
     /// Searched but nothing found (retried after a day or on Refresh).
     pub not_found: bool,
     pub title: String,
@@ -148,7 +158,28 @@ impl Source {
     }
 }
 
+fn never(t: &u64) -> bool {
+    *t == 0
+}
+
 impl ShowMeta {
+    /// See `picked`.
+    pub fn decided(&self) -> u64 {
+        if self.picked > 0 || !self.manual { self.picked } else { self.fetched }
+    }
+
+    /// What someone said by hand in the other program counts here, too: it's
+    /// the newer word, and says something else.
+    pub fn takes_over(mine: Option<&ShowMeta>, theirs: &ShowMeta) -> bool {
+        theirs.decided() > mine.map_or(0, ShowMeta::decided) && mine.is_none_or(|m| m.manual != theirs.manual || !m.same_title(theirs))
+    }
+
+    /// Both are the same entry, or both none.
+    pub fn same_title(&self, other: &ShowMeta) -> bool {
+        let title = |m: &ShowMeta| (m.not_found, m.tmdb.as_ref().map(|r| r.tmdb_id().key()), m.id.filter(|_| m.tmdb.is_none()));
+        title(self) == title(other)
+    }
+
     /// Matched: AniList's entry or TMDB's title.
     pub fn is_matched(&self) -> bool {
         !self.not_found && (self.id.is_some() || self.tmdb.is_some())
@@ -177,6 +208,10 @@ fn yes() -> bool {
     true
 }
 
+fn unread(n: &u32) -> bool {
+    *n == 0
+}
+
 impl Job {
     /// You asked for it: it goes ahead of background lookups, at once.
     fn urgent(&self) -> bool {
@@ -196,8 +231,9 @@ impl Job {
 }
 
 pub enum Job {
-    /// Auto-match a show by name.
-    Lookup { key: String, query: String },
+    /// Auto-match a show by what its folder says. `had`: what it was matched
+    /// to before; if it's that again, nothing else is read again.
+    Lookup { key: String, wanted: Wanted, had: Option<i64> },
     /// Load a specific AniList id for a show (Fix match / Refresh of a match).
     Fetch { key: String, id: i64, manual: bool, query: String },
     /// Search for the Fix match dialog.
@@ -208,6 +244,8 @@ pub enum Job {
 
 pub enum MetaEvent {
     Updated { key: String, meta: ShowMeta },
+    /// Looked up again: it's what it was matched to already.
+    Same { key: String },
     /// Fix match's search, on AniList or on TMDB (`source`).
     SearchResults { query: String, results: Vec<Value>, source: Source },
     Failed { key: Option<String>, error: String },
@@ -234,7 +272,7 @@ impl MetaStore {
 
     /// Queue lookups for shows that have no metadata yet (or whose last
     /// search found nothing more than a day ago).
-    pub fn queue_missing(&mut self, shows: &[(String, String)], jobs: &Sender<Job>) -> usize {
+    pub fn queue_missing(&mut self, shows: &[(String, Wanted)], jobs: &Sender<Job>) -> usize {
         if !self.enabled {
             return 0;
         }
@@ -243,20 +281,21 @@ impl MetaStore {
         // One show at a time is tried again for MyAnimeList's episodes, and
         // none while Jikan is known to be down.
         let mut probing = self.mal_probe.as_ref().is_some_and(|k| self.pending.contains(k)) || jikan_paused();
-        for (key, query) in shows {
+        for (key, wanted) in shows {
             if self.pending.contains(key) {
                 continue;
             }
+            let lookup = |had| (!wanted.nothing()).then(|| Job::Lookup { key: key.clone(), wanted: wanted.clone(), had });
             let fetch = |m: &ShowMeta| Some(Job::Fetch { key: key.clone(), id: m.id.unwrap_or_default(), manual: m.manual, query: m.query.clone() });
             let mut probe = false;
             let job = match self.shows.get(key) {
-                None if !query.trim().is_empty() => Some(Job::Lookup { key: key.clone(), query: query.clone() }),
+                None => lookup(None),
                 // Looked up on TMDB while its folder was a Films and TV one:
                 // AniList's turn now (your own pick stays).
-                Some(m) if m.source != Source::Anilist && !m.manual && !query.trim().is_empty() => Some(Job::Lookup { key: key.clone(), query: query.clone() }),
-                Some(m) if m.not_found && !m.manual && now.saturating_sub(m.fetched) > 86_400 && !query.trim().is_empty() => {
-                    Some(Job::Lookup { key: key.clone(), query: query.clone() })
-                }
+                Some(m) if m.source != Source::Anilist && !m.manual => lookup(None),
+                Some(m) if m.not_found && !m.manual && now.saturating_sub(m.fetched) > 86_400 => lookup(None),
+                // Matched by itself before names were read this well: once more.
+                Some(m) if !m.manual && m.looked < find::READS && !wanted.nothing() => lookup(m.id.filter(|_| m.details_checked && m.details_version >= DETAILS_VERSION)),
                 // Matched before these episode details existed: load them once.
                 Some(m) if m.id.is_some() && (!m.details_checked || m.details_version < DETAILS_VERSION) => fetch(m),
                 Some(m) if m.id.is_some() && m.mal_missed && !probing && now.saturating_sub(m.fetched) > MAL_RETRY => {
@@ -278,28 +317,44 @@ impl MetaStore {
         n
     }
 
-    /// Re-fetch everything: matched shows by id (keeps your Fix match choices),
-    /// unmatched ones by name. (The app hands it the shows whose info comes
-    /// from AniList; a TMDB pick of yours is left alone.)
-    pub fn refresh_all(&mut self, shows: &[(String, String)], jobs: &Sender<Job>) {
-        for (key, query) in shows {
+    /// Read everything again: your own picks (Fix match) by id, the rest
+    /// matched anew. (The app hands it the shows whose info comes from
+    /// AniList; a TMDB pick of yours is left alone.)
+    pub fn refresh_all(&mut self, shows: &[(String, Wanted)], jobs: &Sender<Job>) {
+        for (key, wanted) in shows {
             if self.pending.contains(key) || self.shows.get(key).is_some_and(|m| m.manual && m.source == Source::Tmdb) {
                 continue;
             }
+            let job = match self.shows.get(key) {
+                Some(m) if m.manual && let Some(id) = m.id => Job::Fetch { key: key.clone(), id, manual: true, query: m.query.clone() },
+                _ if wanted.nothing() => continue,
+                _ => Job::Lookup { key: key.clone(), wanted: wanted.clone(), had: None },
+            };
             self.pending.insert(key.clone());
-            match self.shows.get(key) {
-                Some(m) if m.id.is_some() => {
-                    let _ = jobs.send(Job::Fetch { key: key.clone(), id: m.id.unwrap(), manual: m.manual, query: m.query.clone() });
-                }
-                _ => {
-                    let _ = jobs.send(Job::Lookup { key: key.clone(), query: query.clone() });
-                }
-            }
+            let _ = jobs.send(job);
         }
     }
 
-    pub fn accept(&mut self, key: &str, meta: ShowMeta) {
+    /// Looked up again, and it was right.
+    pub fn same(&mut self, key: &str) {
         self.pending.remove(key);
+        if let Some(m) = self.shows.get_mut(key) {
+            m.looked = find::READS;
+            self.save();
+        }
+    }
+
+    pub fn accept(&mut self, key: &str, mut meta: ShowMeta) {
+        self.pending.remove(key);
+        if meta.picked == 0 {
+            // Reading its info again is no new word.
+            meta.picked = match self.shows.get(key) {
+                Some(had) if meta.manual && had.manual && had.same_title(&meta) => had.decided(),
+                Some(had) if !meta.manual && !had.manual => had.picked,
+                _ if meta.manual => crate::library::now(),
+                _ => 0,
+            };
+        }
         self.shows.insert(key.to_string(), meta);
         self.save();
     }
@@ -359,7 +414,8 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + Sync
                     let first = queue.iter().position(|b| b.manual).unwrap_or(0);
                     let Some(b) = queue.remove(first) else { continue };
                     let started = Instant::now();
-                    let meta = build(&agent, &cache_dir, &b.media, &b.query, b.manual);
+                    let mut meta = build(&agent, &cache_dir, &b.media, &b.query, b.manual);
+                    meta.looked = if b.manual { 0 } else { find::READS };
                     crate::app::tlog(&format!("meta: images and episodes took {} ms, {} waiting", started.elapsed().as_millis(), queue.len()));
                     notify(MetaEvent::Updated { meta, key: b.key });
                 }
@@ -413,12 +469,25 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + Sync
                         }
                         Err(e) => send(MetaEvent::Failed { key: None, error: e }),
                     },
-                    Job::Lookup { key, query } => {
-                        let r = graphql(&agent, search_query(), json!({ "q": query, "n": 1 }));
-                        match r.map(|v| media_list(&v).into_iter().next()) {
+                    Job::Lookup { key, wanted, had } => {
+                        let query = wanted.query();
+                        let mut asked = 0;
+                        let r = find::look(&wanted, MEDIA_FIELDS, |q, vars| {
+                            // The first request is this job's own; more of
+                            // them (a season found by its sequels) keep to
+                            // the limit too.
+                            asked += 1;
+                            if asked > 1 {
+                                std::thread::sleep(pace.wait(false, Instant::now()));
+                                pace.sent_at(Instant::now());
+                            }
+                            graphql(&agent, q, vars)
+                        });
+                        match r {
+                            Ok(Some(m)) if had.is_some() && m.get("id").and_then(Value::as_i64) == had => send(MetaEvent::Same { key }),
                             Ok(Some(m)) => finish(key, m, query, false),
                             Ok(None) => send(MetaEvent::Updated {
-                                meta: ShowMeta { query, not_found: true, fetched: crate::library::now(), ..Default::default() },
+                                meta: ShowMeta { query, not_found: true, looked: find::READS, fetched: crate::library::now(), ..Default::default() },
                                 key,
                             }),
                             Err(e) => send(MetaEvent::Failed { key: Some(key), error: e }),
@@ -682,7 +751,9 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
         id,
         query: query.to_string(),
         manual,
+        picked: 0,
         fetched: crate::library::now(),
+        looked: 0,
         not_found: false,
         title,
         romaji,
@@ -1117,7 +1188,7 @@ pub fn strip_html(s: &str) -> String {
 
 /// "S01E05 - The Raid", "E252 - Byakuya": a name that starts with the
 /// episode's number (as VRV's renamer names episodes) carries no show.
-fn leads_with_episode(title: &str) -> bool {
+pub(crate) fn leads_with_episode(title: &str) -> bool {
     let b = title.trim_start().as_bytes();
     let digits = |from: usize| b.get(from..).map_or(0, |r| r.iter().take_while(|c| c.is_ascii_digit()).count());
     let at = match b.first().map(u8::to_ascii_lowercase) {
@@ -1154,53 +1225,37 @@ pub fn folder_show_name(key: &str, folder_title: &str) -> String {
     if season > 1 { format!("{show} Season {season}") } else { show }
 }
 
-/// What to search AniList for: the common name of the episode files when
-/// they agree ("[SubsPlease] Frieren - 03" -> "Frieren"), else the folder.
-/// Generic folder names ("anime", "videos") never become the search.
-pub fn search_name(folder_title: &str, episode_titles: &[&str]) -> String {
-    let named: Vec<&str> = episode_titles.iter().copied().filter(|t| !leads_with_episode(t)).collect();
-    let episode_titles = named.as_slice();
-    let strip_tail = |s: &str| -> String {
-        let t = s.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-' || c == '.' || c == '_' || c == '#');
-        let t = t.trim();
-        // Drop a trailing "Episode", "Ep", "E" or "S01E" marker.
-        let lower = t.to_lowercase();
-        for marker in [" episode", " ep", " e"] {
-            if lower.ends_with(marker) {
-                return t[..t.len() - marker.len()].trim().to_string();
-            }
-        }
-        if let Some(i) = lower.rfind(" s") {
-            if lower[i + 2..].chars().all(|c| c.is_ascii_digit() || c == 'e') && lower.len() > i + 2 {
-                return t[..i].trim().to_string();
-            }
-        }
-        t.to_string()
-    };
-    let common = if episode_titles.len() >= 2 {
-        let mut prefix = episode_titles[0].to_string();
-        for t in &episode_titles[1..] {
-            let n = prefix.chars().zip(t.chars()).take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count();
-            prefix = prefix.chars().take(n).collect();
-        }
-        strip_tail(&prefix)
-    } else {
-        episode_titles.first().map(|t| strip_tail(t)).unwrap_or_default()
-    };
-    const GENERIC: &[&str] = &["anime", "animes", "videos", "video", "downloads", "download", "tv", "shows", "series", "movies", "media", "new folder"];
-    let folder_ok = !GENERIC.contains(&folder_title.trim().to_lowercase().as_str());
-    if common.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
-        common
-    } else if folder_ok {
-        folder_title.to_string()
-    } else {
-        String::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fix match in VRV and on the server's pages: the newest word counts.
+    #[test]
+    fn the_newest_pick_counts() {
+        let pick = |id, picked| ShowMeta { id: Some(id), manual: true, picked, fetched: 50, ..Default::default() };
+        let found = |id, picked| ShowMeta { id: Some(id), picked, fetched: 900, ..Default::default() };
+        let none = |picked| ShowMeta { manual: true, not_found: true, picked, ..Default::default() };
+        // Nothing said here yet: it comes over, from before the time was kept, too.
+        assert!(ShowMeta::takes_over(None, &pick(1, 100)) && ShowMeta::takes_over(Some(&found(2, 0)), &pick(1, 100)) && ShowMeta::takes_over(Some(&found(2, 0)), &pick(1, 0)));
+        // What was only found by its name never does.
+        assert!(!ShowMeta::takes_over(None, &found(1, 0)) && !ShowMeta::takes_over(Some(&pick(2, 100)), &found(1, 0)));
+        // Two picks, "none of these", and "by its name again".
+        assert!(ShowMeta::takes_over(Some(&pick(2, 100)), &pick(1, 101)) && !ShowMeta::takes_over(Some(&pick(2, 101)), &pick(1, 100)));
+        assert!(!ShowMeta::takes_over(Some(&pick(1, 100)), &pick(1, 200)));
+        assert!(ShowMeta::takes_over(Some(&pick(1, 100)), &none(101)) && !ShowMeta::takes_over(Some(&none(101)), &pick(1, 100)));
+        assert!(ShowMeta::takes_over(Some(&pick(1, 100)), &found(1, 101)) && !ShowMeta::takes_over(Some(&found(1, 101)), &pick(1, 100)));
+        // Its info read again is no new word; another pick is.
+        let mut s = MetaStore { path: std::env::temp_dir().join(format!("vrv-picks-{}.json", std::process::id())), ..Default::default() };
+        s.accept("a", pick(1, 100));
+        s.accept("a", pick(1, 0));
+        assert_eq!(s.shows["a"].picked, 100);
+        s.accept("a", pick(2, 0));
+        assert!(s.shows["a"].picked > 100);
+        s.accept("b", found(1, 70));
+        s.accept("b", found(3, 0));
+        assert_eq!((s.shows["b"].picked, s.shows["b"].decided()), (70, 70));
+        let _ = std::fs::remove_file(&s.path);
+    }
 
     /// Discover's filter queries as AniList answers them (network).
     #[test]
@@ -1279,7 +1334,7 @@ mod tests {
         let search = |t: &str| Job::Discover { request: Request::Search(Filters { text: t.into(), ..Filters::default() }, 1) };
         let mut queue: std::collections::VecDeque<Job> = [
             search("a"),
-            Job::Lookup { key: "k".into(), query: "show".into() },
+            Job::Lookup { key: "k".into(), wanted: Wanted { names: vec!["show".into()], ..Default::default() }, had: None },
             Job::Discover { request: Request::Rows },
             search("ab"),
             Job::Discover { request: Request::Show(5) },
@@ -1292,7 +1347,7 @@ mod tests {
             .map(|j| match j {
                 Job::Discover { request: Request::Search(f, _) } => format!("search {}", f.text),
                 Job::Discover { request } => format!("{request:?}"),
-                Job::Lookup { query, .. } => format!("lookup {query}"),
+                Job::Lookup { wanted, .. } => format!("lookup {}", wanted.query()),
                 _ => "other".into(),
             })
             .collect();
@@ -1362,26 +1417,27 @@ mod tests {
     }
 
     #[test]
-    fn search_names() {
-        // Your D:\anime case: the folder name is generic, the files carry the show.
-        assert_eq!(search_name("anime", &["Frieren - 01", "Frieren - 02", "Frieren - 03"]), "Frieren");
-        assert_eq!(search_name("Dandadan", &["Dandadan - 01", "Dandadan - 02"]), "Dandadan");
-        assert_eq!(search_name("Solo Leveling", &["Solo Leveling S01E01", "Solo Leveling S01E02"]), "Solo Leveling");
-        assert_eq!(search_name("Frieren", &["01", "02"]), "Frieren");
-        assert_eq!(search_name("anime", &["01", "02"]), "");
-        // Files named by the renamer ("S01E01 - Title") carry no show: the
-        // folder names it, and a season's folder by the one above it.
-        let s1 = ["S01E01 - What Do You Play Games For", "S01E02 - Sword Saint and Black Wolf", "S01E14 - Squish"];
-        let up = |key: &str| folder_show_name(key, &crate::library::clean_title(std::path::Path::new(key).file_name().unwrap().to_str().unwrap()));
-        assert_eq!(search_name(&up("E:\\Tv\\Shangri-La Frontier (2023)\\Season 01"), &s1), "Shangri-La Frontier");
-        assert_eq!(search_name(&up("E:\\Tv\\Shangri-La Frontier (2023)\\Season 02"), &["S02E26 - Half-Naked Birdman and the Gang in Golem Paradise"]), "Shangri-La Frontier Season 2");
-        assert_eq!(search_name(&up("E:\\Tv\\Bleach (2004)"), &["E001 - A Shinigami Is Born!", "E002 - A Shinigami's Work"]), "Bleach");
-        assert_eq!(search_name(&up("E:\\Tv\\Call of the Night (2022) - Season 2"), &["S02E01"]), "Call of the Night - Season 2");
-        // A folder named for itself stays; files that name the show still win.
-        assert_eq!(up("E:\\Tv\\Frieren"), "Frieren");
-        assert_eq!(search_name(&up("E:\\Tv\\Show\\Season 03"), &["Dandadan - 01", "Dandadan - 02"]), "Dandadan");
-        // A season folder right in the library: no show to take.
-        assert_eq!(search_name(&up("E:\\Tv\\Season 01"), &s1), "");
+    fn what_was_found_the_old_way_is_looked_up_once() {
+        let mut store = MetaStore { enabled: true, ..Default::default() };
+        let now = crate::library::now();
+        let found = |looked, manual| ShowMeta { id: Some(136), manual, looked, fetched: now, details_checked: true, details_version: DETAILS_VERSION, ..Default::default() };
+        store.shows.insert("old".into(), found(0, false));
+        store.shows.insert("new".into(), found(find::READS, false));
+        store.shows.insert("mine".into(), found(0, true));
+        store.shows.insert("details".into(), ShowMeta { details_version: 1, ..found(0, false) });
+        store.shows.insert("extras".into(), found(0, false));
+        let of = |k: &str| (k.to_string(), Wanted { names: vec!["Show".into()], kind: (k == "extras").then_some(crate::series::Kind::Extras), ..Default::default() });
+        let all: Vec<(String, Wanted)> = ["old", "new", "mine", "details", "extras", "none"].map(of).into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert_eq!(store.queue_missing(&all, &tx), 3);
+        let asked: Vec<(String, Option<i64>)> = rx.try_iter().map(|j| match j { Job::Lookup { key, had, .. } => (key, had), _ => panic!("a lookup") }).collect();
+        // What it had counts only when its details are up to date, too.
+        assert_eq!(asked, [("old".to_string(), Some(136)), ("details".to_string(), None), ("none".to_string(), None)]);
+        assert_eq!(store.shows["old"].looked, 0);
+    }
+
+    #[test]
+    fn names_that_start_with_the_episode() {
         for (t, yes) in [("S01E05 - The Raid", true), ("E252 - Byakuya", true), ("s2e3", true), ("Episode 5", false), ("86 - Eighty Six - 05", false), ("Solo Leveling S01E01", false), ("Steins;Gate 0 - 01", false), ("Eighty Six - 05", false)] {
             assert_eq!(leads_with_episode(t), yes, "{t}");
         }

@@ -8,11 +8,11 @@
 //! cache is over its size (`trim_stream`). The cache is deleted when the
 //! torrent is removed, and by `shutdown` and `start` for any left over.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -130,6 +130,9 @@ pub struct Status {
     /// The folder the torrent's files are in.
     pub folder: PathBuf,
     pub files: Vec<FileStatus>,
+    /// Whether anyone knows what of its files is here. Not while they're being
+    /// checked for the first time, or when that failed: they say 0 then.
+    pub known: bool,
     /// Played in stream mode: nothing of it is kept (see `Engine::stream`).
     pub stream: bool,
 }
@@ -145,8 +148,16 @@ pub struct FileStatus {
 }
 
 impl Status {
+    /// Everything that was chosen is here. Not said while its files are being
+    /// checked: `done` counts how much was looked at then.
     pub fn finished(&self) -> bool {
-        self.total > 0 && self.done >= self.total
+        self.state != State::Checking && self.total > 0 && self.done >= self.total
+    }
+
+    /// The files that didn't come whole, by their index: none of them while
+    /// nobody knows. (They're deleted when the torrent leaves the list.)
+    pub fn unfinished(&self) -> Vec<usize> {
+        self.files.iter().filter(|f| self.known && f.done < f.len).map(|f| f.index).collect()
     }
 
     /// Where file `index` is (or will be) on disk.
@@ -163,6 +174,11 @@ pub struct Engine {
     interface: Option<String>,
     /// Where stream mode's caches go: `<state_dir>\stream`.
     stream_dir: PathBuf,
+    /// rqbit's own list of torrents and what it has of them.
+    session_dir: PathBuf,
+    /// What was last known of each torrent's files, by its hash: rqbit doesn't
+    /// say while it checks them, and after it failed.
+    counted: Mutex<HashMap<String, Vec<u64>>>,
     rt: tokio::runtime::Runtime,
 }
 
@@ -282,6 +298,10 @@ impl Engine {
             ipv4_only,
             ..Default::default()
         };
+        // Before rqbit reads what it was doing.
+        if let Err(e) = crate::deleted::forget(&cfg.state_dir.join("session")) {
+            eprintln!("torrents: {e:#}");
+        }
         let session = rt
             .block_on(Session::new_with_opts(cfg.download_dir.clone(), opts))
             .context("start the torrent session")?;
@@ -293,6 +313,8 @@ impl Engine {
             seed: Arc::new(AtomicBool::new(cfg.seed)),
             interface: cfg.interface.clone(),
             stream_dir: cfg.state_dir.join("stream"),
+            session_dir: cfg.state_dir.join("session"),
+            counted: Mutex::default(),
             rt,
         };
         engine.sweep_streams();
@@ -691,6 +713,20 @@ impl Engine {
     fn status_of(&self, id: usize, h: &Arc<ManagedTorrent>) -> Status {
         let mut st = status_of(id, h);
         st.stream = h.is_stream_cache() || is_under(&st.folder, &self.stream_dir);
+        let mut counted = self.counted.lock().unwrap_or_else(|e| e.into_inner());
+        if st.known {
+            counted.insert(st.info_hash.clone(), st.files.iter().map(|f| f.done).collect());
+            return st;
+        }
+        // From before, or as it was last saved.
+        let last = counted.entry(st.info_hash.clone()).or_insert_with(|| {
+            let saved = crate::deleted::saved(&self.session_dir, &st.info_hash).unwrap_or_default();
+            st.files.iter().map_while(|f| saved.get(&f.index).map(|whole| if *whole { f.len } else { 0 })).collect()
+        });
+        if !last.is_empty() && last.len() == st.files.len() {
+            st.known = true;
+            st.files.iter_mut().zip(last.iter()).for_each(|(f, done)| f.done = *done);
+        }
         st
     }
 
@@ -735,7 +771,12 @@ impl Engine {
         let delete_files = delete_files || cache.is_some();
         // What's left of files that weren't chosen goes in any case.
         let parts: Vec<PathBuf> = self.status(id).map_or(Vec::new(), |s| s.files.iter().map(|f| part_path(&s.folder, &s.info_hash, f.index, Path::new(&f.path))).collect());
+        let hash = self.handle(id).ok().map(|h| h.info_hash().as_string());
         self.rt.block_on(self.session.delete(TorrentIdOrHash::Id(id.0), delete_files))?;
+        // Added again, it's looked at anew.
+        if let Some(h) = hash {
+            self.counted.lock().unwrap_or_else(|e| e.into_inner()).remove(&h);
+        }
         for p in parts {
             let _ = std::fs::remove_file(p);
         }
@@ -794,6 +835,7 @@ async fn skip<R: tokio::io::AsyncRead + Unpin>(s: &mut R, buf: &mut [u8], mut le
 fn status_of(id: usize, h: &Arc<ManagedTorrent>) -> Status {
     let st = h.stats();
     let wanted: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
+    let wants = |index: usize| wanted.as_ref().is_none_or(|w| w.contains(&index));
     let files = h
         .with_metadata(|m| {
             m.file_infos
@@ -804,8 +846,10 @@ fn status_of(id: usize, h: &Arc<ManagedTorrent>) -> Status {
                     index,
                     path: f.relative_filename.to_string_lossy().into_owned(),
                     len: f.len,
-                    done: st.file_progress.get(index).copied().unwrap_or(0),
-                    wanted: wanted.as_ref().is_none_or(|w| w.contains(&index)),
+                    // The torrent is finished a moment before its last file's
+                    // own count says so.
+                    done: if st.finished && wants(index) { f.len } else { st.file_progress.get(index).copied().unwrap_or(0) },
+                    wanted: wants(index),
                 })
                 .collect::<Vec<_>>()
         })
@@ -841,6 +885,7 @@ fn status_of(id: usize, h: &Arc<ManagedTorrent>) -> Status {
         uploaded: st.uploaded_bytes,
         folder: h.output_folder().to_path_buf(),
         files,
+        known: !st.file_progress.is_empty(),
         stream: h.is_stream_cache(),
     }
 }

@@ -796,12 +796,11 @@ export component ShowPage inherits Rectangle {
     callback watched(string, bool);
     callback fix-match(string);
     callback rename(string);
+    callback delete(string);
     callback library();
     // The season menu picked another of this show's folders.
     callback season(int);
     property <length> banner-h: 340px;
-    // Seasons as chips while they fit in a row, else a menu.
-    property <bool> season-chips: show.seasons.length * 190px < root.width - Theme.page-pad * 2;
     fl := Flickable {
         // Its own size, so Slint doesn't hand the content's height on as this
         // area's largest: content shorter than the window would cap the window.
@@ -809,6 +808,10 @@ export component ShowPage inherits Rectangle {
         height: parent.height;
         content-width: self.width;
         content-height: content.height;
+        // Another season, with less to show: no emptiness under it.
+        changed content-height => {
+            self.content-y = Math.min(0px, Math.max(self.content-y, self.height - self.content-height));
+        }
         content := Rectangle {
             width: fl.width;
             height: lay.preferred-height;
@@ -1035,18 +1038,22 @@ export component ShowPage inherits Rectangle {
                                     root.fix-match(show.key);
                                 }
                             }
-                            if show.matched || show.source == "AniList": MoreMenu {
+                            MoreMenu {
                                 menu-width: 240px;
                                 items: show.source != "AniList"
-                                    ? [{ value: "match", label: "Fix the " + show.source + " match…" }]
+                                    ? (show.matched
+                                    ? [{ value: "match", label: "Fix the " + show.source + " match…" }, { value: "delete", label: "Delete…" }]
+                                    : [{ value: "delete", label: "Delete…" }])
                                     : show.matched
-                                    ? [{ value: "match", label: "Fix the AniList match…" }, { value: "rename", label: "Rename to AniList names…" }]
-                                    : [{ value: "rename", label: "Rename to AniList names…" }];
+                                    ? [{ value: "match", label: "Fix the AniList match…" }, { value: "rename", label: "Rename to AniList names…" }, { value: "delete", label: "Delete…" }]
+                                    : [{ value: "rename", label: "Rename to AniList names…" }, { value: "delete", label: "Delete…" }];
                                 chosen(v) => {
                                     if v == "match" {
                                         root.fix-match(show.key);
                                     } else if v == "rename" {
                                         root.rename(show.key);
+                                    } else if v == "delete" {
+                                        root.delete(show.key);
                                     }
                                 }
                             }
@@ -1081,34 +1088,25 @@ export component ShowPage inherits Rectangle {
                             }
                         }
                     }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
                     // A show whose seasons are in folders of their own: pick one.
-                    if show.seasons.length > 1 && !root.season-chips: VerticalLayout {
+                    if show.seasons.length > 1: VerticalLayout {
                         alignment: center;
+                        padding-left: 6px;
                         Select {
-                            width: 360px;
+                            width: Math.max(140px, Math.min(420px, self.fit));
+                            list-width: 300px;
                             options: show.seasons;
+                            notes: show.season-notes;
                             index: show.season-index;
                             selected(i) => {
-                                root.season(i);
+                                if i != show.season-index {
+                                    root.season(i);
+                                }
                             }
                         }
                     }
-                }
-                if show.found && show.seasons.length > 1 && root.season-chips: HorizontalLayout {
-                    padding-bottom: 16px;
-                    spacing: 8px;
-                    alignment: start;
-                    for s[i] in show.seasons: Chip {
-                        text: s.label;
-                        on: i == show.season-index;
-                        clicked => {
-                            if i != show.season-index {
-                                root.season(i);
-                            }
-                        }
+                    Rectangle {
+                        horizontal-stretch: 1;
                     }
                 }
                 if show.found: VerticalLayout {

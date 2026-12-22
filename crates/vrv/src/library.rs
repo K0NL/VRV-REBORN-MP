@@ -419,7 +419,7 @@ pub struct Show {
     pub has_settings: bool,
     /// AniList details (title, cover, banner, description...) once matched.
     pub meta: Option<serde_json::Value>,
-    /// What VRV searches AniList for (shown in Fix match).
+    /// The show's name as its files, else its folder, give it (find.rs).
     pub search: String,
 }
 
@@ -682,6 +682,22 @@ pub fn show_folder_name(release: &str) -> String {
 /// (1080p) [ABCD].mkv" and "Show.Name.S01E05.1080p.mkv" -> "Show Name".
 pub fn release_show_name(release: &str) -> String {
     let stem = Path::new(release).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| release.to_string());
+    // "[Group] Show 2 [07][1080p]", "[Group][Show][09]": the show is what's
+    // before its episode, or the bracket before it.
+    if explicit_episode(&stem).is_none()
+        && let Some((i, _)) = bracketed_episode(&stem)
+    {
+        let before = stem[..i].trim();
+        let name = clean_title(before);
+        if name != before {
+            return name;
+        }
+        if let Some((group, show)) = before.trim_end_matches(']').rsplit_once('[')
+            && !group.trim().is_empty()
+        {
+            return show.replace(['_', '.'], " ").trim().to_string();
+        }
+    }
     let t = clean_title(&stem);
     // "Show - 05", "86 - Eighty Six - 05": before the last " - " that an episode follows.
     // "05", "05v2", "E05", "EP05", "S01E05", "S01E05-E06" (up to 4 digits).
@@ -757,9 +773,27 @@ fn season_number(stem: &str) -> Option<u32> {
     None
 }
 
+/// An episode's number in a bracket of its own, and where that begins:
+/// "[Group] Show 2 [07][1080p]", "[Group][Show][09v2][720p]", "[12 END]".
+fn bracketed_episode(stem: &str) -> Option<(usize, u32)> {
+    let mut from = 0;
+    while let Some(i) = stem[from..].find('[').map(|i| from + i) {
+        let part = stem[i + 1..].split_once(']')?.0;
+        from = i + part.len() + 2;
+        let word = part.trim().to_lowercase();
+        let word = word.trim_end_matches("end").trim_end_matches("fin").trim_end();
+        let digits = word.split('v').next().unwrap_or("");
+        // The first bracket is the group; 264 or 720 say how it's encoded.
+        if i > 0 && matches!(digits.len(), 1..=3) && digits.bytes().all(|b| b.is_ascii_digit()) && !["264", "265", "480", "540", "576", "720"].contains(&digits) {
+            return Some((i, digits.parse().ok()?));
+        }
+    }
+    None
+}
+
 /// S01E03 / E03 / EP03 / " - 03" / " 03 " (1-4 digits, not a year/resolution).
 pub(crate) fn episode_number(stem: &str) -> Option<u32> {
-    explicit_episode(stem).or_else(|| {
+    explicit_episode(stem).or_else(|| bracketed_episode(stem).map(|x| x.1)).or_else(|| {
         let clean = clean_title(stem);
         clean.split_whitespace().rev().find_map(|w| {
             let n: u32 = w.parse().ok()?;
@@ -895,6 +929,15 @@ mod tests {
         assert_eq!(season_number("The Apothecary Diaries - S01E02 - Chilly Apothecary"), Some(1));
         assert_eq!(season_number("Show S2 Special"), None);
         assert_eq!(season_number("[SubsPlease] Frieren - 03 (1080p)"), None);
+    }
+    #[test]
+    fn names_in_brackets() {
+        for (name, n) in [("[Nekomoe kissaten][Seitokai ni mo Ana wa Aru!][09][1080p][JPSC]", Some(9)), ("[Group] [Show] [12 END] [WebRip]", Some(12)), ("[Group][Show][03v2][720p]", Some(3)), ("[Group][Show][1080p]", None), ("[Group] Show 2 [07][1080p]", Some(7)), ("[VCB-Studio] Show [01][Ma10p_1080p][x265_flac]", Some(1)), ("[VCB-Studio] Show [NCOP1][Ma10p_1080p]", None), ("[Group] Show - 07 [720]", Some(7)), ("Show 07 [720][x264]", Some(7)), ("[86] Show", None)] {
+            assert_eq!(episode_number(name), n, "{name}");
+        }
+        for (name, show) in [("[Nekomoe kissaten][Seitokai ni mo Ana wa Aru!][09][1080p][JPSC].mp4", "Seitokai ni mo Ana wa Aru!"), ("[VCB-Studio] Show 2 [01][Ma10p_1080p].mkv", "Show 2"), ("[Group][Show.Name][03v2].mkv", "Show Name"), ("[Group] Show - 05 [07].mkv", "Show")] {
+            assert_eq!(release_show_name(name), show, "{name}");
+        }
     }
     #[test]
     fn titles() {

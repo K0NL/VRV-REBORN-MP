@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Deserialize;
 
 use crate::library::{self, Progress};
+use crate::meta::ShowMeta;
 
 /// The server's program: beside VRV (the installer puts it there), or the one
 /// VRV_SERVER_EXE names (tests).
@@ -141,6 +142,22 @@ fn progress(had: &mut Option<SystemTime>) -> Option<BTreeMap<String, Progress>> 
     Some(p)
 }
 
+/// What was picked by hand there (Fix match), when that changed since `had`.
+fn picks(had: &mut Option<SystemTime>) -> Option<Vec<(String, ShowMeta)>> {
+    #[derive(serde::Deserialize)]
+    struct Matches {
+        shows: BTreeMap<String, ShowMeta>,
+    }
+    let file = data().join("metadata.json");
+    let now = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+    if *had == Some(now) {
+        return None;
+    }
+    let all: Matches = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+    *had = Some(now);
+    Some(all.shows.into_iter().filter(|(_, m)| m.decided() > 0).collect())
+}
+
 /// The newer of the two for each episode; `not` is the one playing here.
 /// Returns whether anything changed.
 pub fn merge(mine: &mut BTreeMap<String, Progress>, theirs: BTreeMap<String, Progress>, not: Option<&str>) -> bool {
@@ -156,15 +173,19 @@ pub fn merge(mine: &mut BTreeMap<String, Progress>, theirs: BTreeMap<String, Pro
 
 /// Looks after the server in the background as long as VRV runs: `told` gets
 /// its state every few seconds while it's switched on (None: it doesn't
-/// run), `watched` what changed in its progress. What was watched while VRV
-/// was closed comes with the first look, also when it's switched off now.
-pub fn follow(on: &'static AtomicBool, told: fn(Option<State>), watched: fn(BTreeMap<String, Progress>)) {
+/// run), `watched` what changed in its progress, `picked` what shows were
+/// taken for by hand. What happened there while VRV was closed comes with the
+/// first look, also when it's switched off now.
+pub fn follow(on: &'static AtomicBool, told: fn(Option<State>), watched: fn(BTreeMap<String, Progress>), picked: fn(Vec<(String, ShowMeta)>)) {
     std::thread::spawn(move || {
-        let mut had = None;
+        let (mut had, mut matches) = (None, None);
         let mut was_on = false;
         loop {
             if let Some(p) = progress(&mut had) {
                 watched(p);
+            }
+            if let Some(p) = picks(&mut matches).filter(|p| !p.is_empty()) {
+                picked(p);
             }
             let is_on = on.load(Ordering::Relaxed);
             if is_on || was_on {

@@ -365,6 +365,9 @@ pub struct Title {
     pub end_date: String,
     /// A show's networks, or a film's companies (two at most).
     pub makers: Vec<String>,
+    /// Where a show is from ("GB"), and how many scored it.
+    pub countries: Vec<String>,
+    pub votes: u64,
 }
 
 impl Title {
@@ -391,6 +394,8 @@ impl Title {
             poster: text(v, "poster_path"),
             backdrop: text(v, "backdrop_path"),
             genre_ids: list(v, "genre_ids").iter().filter_map(Value::as_i64).collect(),
+            votes: v.get("vote_count").and_then(Value::as_u64).unwrap_or(0),
+            countries: list(v, "origin_country").iter().filter_map(|c| c.as_str().map(str::to_string)).collect(),
             score: v.get("vote_average").and_then(Value::as_f64).filter(|s| *s > 0.0 && v.get("vote_count").and_then(Value::as_u64) != Some(0)),
             ..Default::default()
         })

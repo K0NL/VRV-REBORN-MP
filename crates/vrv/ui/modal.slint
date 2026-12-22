@@ -1,8 +1,8 @@
 // "Fix match": search AniList (anime) or TMDB (films and TV) and pick the
 // right show.
 import { Theme, Icons } from "theme.slint";
-import { MatchResult } from "structs.slint";
-import { T, Icon, Btn, IconBtn, ScrollThumb, Seg, Divider } from "widgets.slint";
+import { MatchResult, DeleteView } from "structs.slint";
+import { T, Icon, Btn, IconBtn, ScrollThumb, Seg, Divider, Toggle } from "widgets.slint";
 
 export component MatchModal inherits Rectangle {
     in property <string> title;
@@ -269,5 +269,213 @@ export component MatchModal inherits Rectangle {
     }
     init => {
         input.focus();
+    }
+}
+
+// "Delete": what goes from the PC, how much that is, and where to. The way
+// back out is the button that stands out.
+export component DeleteModal inherits Rectangle {
+    in property <DeleteView> view;
+    in-out property <bool> sure;
+    callback pick(int);
+    callback go();
+    callback close();
+    property <bool> kept: view.choices.length == 0 || view.choices[view.index].kept;
+    background: #02060dc7;
+    TouchArea {
+        clicked => {
+            root.close();
+        }
+    }
+    card := Rectangle {
+        width: Math.min(600px, root.width * 0.92);
+        height: Math.min(lay.preferred-height, root.height * 0.9);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.panel-2;
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: Theme.line-hover;
+        drop-shadow-blur: 80px;
+        drop-shadow-offset-y: 30px;
+        drop-shadow-color: #000000a6;
+        clip: true;
+        TouchArea { }
+        lay := VerticalLayout {
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 14px;
+                padding-top: 18px;
+                padding-bottom: 14px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        border-radius: 11px;
+                        background: #ff6b8124;
+                        Icon {
+                            d: Icons.trash;
+                            width: 18px;
+                            height: 18px;
+                            color: Theme.bad;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    T {
+                        text: "Delete “" + view.title + "”";
+                        font-family: Theme.font-display;
+                        font-size: 18px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    T {
+                        text: root.kept ? "It goes to this PC’s Recycle Bin. You can put it back from there." : "It would be gone for good.";
+                        color: root.kept ? Theme.muted : Theme.warn;
+                        font-size: 12.5px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: Icons.close;
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 16px;
+                spacing: 8px;
+                for c[i] in view.choices: Rectangle {
+                    property <bool> on: view.choices.length > 1 && i == view.index;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: on ? Theme.blue-ring : pick-ta.has-hover && view.choices.length > 1 ? Theme.line-hover : Theme.line;
+                    background: on ? Theme.blue-soft : Theme.panel;
+                    HorizontalLayout {
+                        padding: 13px;
+                        padding-left: 15px;
+                        spacing: 13px;
+                        if view.choices.length > 1: VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                border-radius: 9px;
+                                border-width: on ? 5px : 1.5px;
+                                border-color: on ? Theme.blue : Theme.faint;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            T {
+                                text: c.label;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            T {
+                                text: c.info;
+                                color: Theme.muted;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            T {
+                                text: c.place;
+                                color: Theme.faint;
+                                font-size: 12.5px;
+                                wrap: char-wrap;
+                            }
+                            if c.warn != "": T {
+                                text: c.warn;
+                                color: Theme.warn;
+                                font-size: 12.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    pick-ta := TouchArea {
+                        enabled: view.choices.length > 1 && view.busy == "";
+                        mouse-cursor: self.enabled ? pointer : default;
+                        clicked => {
+                            root.pick(i);
+                        }
+                    }
+                }
+                if view.choices.length > 0 && !root.kept: HorizontalLayout {
+                    padding-top: 6px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            checked: root.sure;
+                            toggled(on) => {
+                                root.sure = on;
+                            }
+                        }
+                    }
+                    T {
+                        horizontal-stretch: 1;
+                        text: "Delete it for good. Nobody can put it back then.";
+                        font-size: 13.5px;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                if view.more != "": T {
+                    text: view.more;
+                    color: Theme.muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                if view.busy != "": T {
+                    text: view.busy;
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+                if view.error != "": T {
+                    text: view.error;
+                    color: Theme.bad;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+            Divider { }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 12px;
+                padding-bottom: 14px;
+                spacing: 10px;
+                alignment: end;
+                Btn {
+                    text: root.kept ? "Move to the Recycle Bin" : "Delete for good";
+                    kind: "danger";
+                    icon: Icons.trash;
+                    enabled: view.choices.length > 0 && view.busy == "" && (root.kept || root.sure);
+                    clicked => {
+                        root.go();
+                    }
+                }
+                Btn {
+                    text: "Keep it";
+                    kind: "primary";
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+        }
     }
 }

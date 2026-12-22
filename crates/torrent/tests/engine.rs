@@ -821,6 +821,110 @@ fn names(dir: &Path) -> Vec<String> {
     v
 }
 
+/// A torrent that's finished has its chosen files whole, at every moment: one
+/// that didn't come whole is deleted with its torrent.
+#[test]
+fn what_is_finished_is_whole() {
+    let seed_dir = temp_dir("seed-whole");
+    let s = batch_seeder(&seed_dir, "Batch", &[("A.mkv", 700_001), ("B.mkv", 900_003)]);
+    let (engine, root) = engine("whole");
+    let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
+    listing.peers.push(s.session.listen_addr().unwrap());
+    for round in 0..16 {
+        let folder = root.join(format!("Show {round}"));
+        let id = engine.add(&listing, &[0, 1], Some(&folder)).unwrap();
+        let begun = Instant::now();
+        // Asked without a pause, to see the very moment it's finished.
+        let st = loop {
+            let st = engine.status(id).unwrap();
+            if st.finished() {
+                break st;
+            }
+            assert!(begun.elapsed() < Duration::from_secs(30), "round {round}: still not finished");
+            std::thread::yield_now();
+        };
+        assert!(st.files.iter().all(|f| f.done == f.len), "round {round}: {:?}", st.files);
+        engine.remove(id, false).unwrap();
+        assert_eq!(names(&folder), ["A.mkv", "B.mkv"]);
+    }
+    engine.shutdown();
+}
+
+/// While its files are being checked a torrent doesn't say that finished ones
+/// are unfinished: those would be deleted with it.
+#[test]
+fn what_nobody_knows_is_not_called_unfinished() {
+    let seed_dir = temp_dir("seed-known");
+    let s = batch_seeder(&seed_dir, "Batch", &[("A.mkv", 700_001), ("B.mkv", 900_003), ("C.mkv", 6 * MIB)]);
+    let (engine, root) = engine("known");
+    let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
+    listing.peers.push(s.session.listen_addr().unwrap());
+    let folder = root.join("Show");
+    let id = engine.add(&listing, &[0, 1, 2], Some(&folder)).unwrap();
+    wait_for("all of it", 60, || engine.status(id).unwrap().finished());
+    // Every state on the way to the end of a check, asked without a pause.
+    let look = |engine: &Engine, known: bool| {
+        let id = engine.find(&listing.info_hash).unwrap();
+        let (begun, mut checks) = (Instant::now(), 0);
+        loop {
+            let st = engine.status(id).unwrap();
+            assert!(st.unfinished().is_empty(), "{:?}: {:?}", st.state, st.files);
+            match st.state {
+                State::Checking => {
+                    assert!(!st.finished() && (st.known || !known), "{st:?}");
+                    checks += 1;
+                }
+                State::Error(_) => break,
+                _ if st.finished() => break,
+                _ => {}
+            }
+            assert!(begun.elapsed() < Duration::from_secs(30), "{st:?}");
+            std::thread::yield_now();
+        }
+        checks
+    };
+    // Added again over its own files: nothing is known at first.
+    engine.remove(id, false).unwrap();
+    engine.add(&listing, &[0, 1, 2], Some(&folder)).unwrap();
+    println!("{} looks while it was checked", look(&engine, false));
+    // Started again: its own list says what had come.
+    let again = || {
+        let mut cfg = Config::new(root.join("downloads"), root.join("state"));
+        cfg.interface = Some(loopback());
+        cfg.dht = false;
+        Engine::start(&cfg).unwrap()
+    };
+    engine.shutdown();
+    drop(engine);
+    let engine = again();
+    println!("{} looks after a new start", look(&engine, true));
+    engine.shutdown();
+}
+
+/// Writing fails: the torrent says so, and which of its files are whole.
+#[test]
+fn a_failed_torrent_knows_its_whole_files() {
+    let seed_dir = temp_dir("seed-failed");
+    let s = batch_seeder(&seed_dir, "Batch", &[("A.mkv", 700_001), ("B.mkv", 900_003), ("C.mkv", 6 * MIB)]);
+    let (engine, root) = engine("failed");
+    let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
+    listing.peers.push(s.session.listen_addr().unwrap());
+    let folder = root.join("Show");
+    let id = engine.add(&listing, &[0, 1], Some(&folder)).unwrap();
+    wait_for("the first two", 60, || engine.status(id).unwrap().finished());
+    // One more, and another program takes hold of it: nothing goes in any more.
+    engine.add(&listing, &[2], None).unwrap();
+    let held = std::fs::OpenOptions::new().read(true).write(true).open(folder.join("C.mkv")).unwrap();
+    held.lock().unwrap();
+    wait_for("its end", 60, || matches!(engine.status(id).unwrap().state, State::Error(_)));
+    let st = engine.status(id).unwrap();
+    assert!(st.known && !st.finished(), "{st:?}");
+    assert_eq!(st.unfinished(), [2], "{st:?}");
+    engine.remove(id, false).unwrap();
+    assert!(names(&folder).starts_with(&["A.mkv".into(), "B.mkv".into()]));
+    engine.shutdown();
+}
+
 /// Files that weren't chosen aren't made: what of them comes along with the
 /// others is kept under a name no program takes for a video.
 #[test]
@@ -872,6 +976,50 @@ fn only_the_chosen_files_are_made() {
     engine.remove(id, true).unwrap();
     assert_eq!(names(&show), ["Z.mkv"]);
     engine.shutdown();
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(seed_dir);
+}
+
+/// A file that had come whole and was deleted since isn't fetched again.
+#[test]
+fn what_was_deleted_stays_deleted() {
+    let seed_dir = temp_dir("seed-deleted");
+    let s = batch_seeder(&seed_dir, "Batch", &[("A.mkv", 700_001), ("B.mkv", 900_003), ("C.mkv", 600_000), ("info.txt", 90)]);
+    let (engine, root) = engine("deleted");
+    let show = root.join("Library").join("Show");
+    let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
+    listing.peers.push(s.session.listen_addr().unwrap());
+    let id = engine.add(&listing, &[0, 1, 2, 3], Some(&show)).unwrap();
+    wait_for("all of it", 60, || engine.status(id).unwrap().finished());
+    engine.shutdown();
+    drop(engine);
+    let again = || {
+        let mut cfg = Config::new(root.join("downloads"), root.join("state"));
+        cfg.interface = Some(loopback());
+        cfg.dht = false;
+        Engine::start(&cfg).unwrap()
+    };
+    let video = |n: &str| std::fs::read_dir(&show).is_ok_and(|d| d.flatten().any(|e| e.file_name() == n));
+
+    // One episode: the others go on as they were.
+    std::fs::remove_file(show.join("B.mkv")).unwrap();
+    let engine = again();
+    let id = engine.find(&listing.info_hash).unwrap();
+    wait_for("the check", 30, || !matches!(engine.status(id).unwrap().state, State::Checking));
+    let wanted: Vec<bool> = engine.status(id).unwrap().files.iter().map(|f| f.wanted).collect();
+    assert_eq!(wanted, [true, false, true, true]);
+    assert!(video("A.mkv") && !video("B.mkv") && video("C.mkv"));
+    engine.shutdown();
+    drop(engine);
+
+    // The others too: a text alone keeps nothing going.
+    std::fs::remove_file(show.join("A.mkv")).unwrap();
+    std::fs::remove_file(show.join("C.mkv")).unwrap();
+    let engine = again();
+    assert!(engine.find(&listing.info_hash).is_none() && !video("A.mkv") && video("info.txt"));
+    engine.shutdown();
+    drop(engine);
     drop(s);
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(seed_dir);

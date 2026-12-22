@@ -9,6 +9,11 @@ description = "VRV (REBORN MP): native Slint UI over Veyra's enhancement engine"
 name = "vrv-reborn"
 path = "src/main.rs"
 
+[features]
+# Only for tests: the pages drawn without the graphics card, so pictures of
+# them can be taken on a desktop nobody sees (SLINT_BACKEND=winit-software).
+unseen = ["slint/renderer-software"]
+
 [dependencies]
 player = { path = "../player" }
 slint = { version = "1.19.1", default-features = false, features = [
@@ -24,7 +29,10 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    # The Recycle Bin (src/recycle.rs).
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Registry",
     # WM_COPYDATA: a second VRV hands its files to the one open (src/shell.rs).
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
@@ -32,6 +40,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-core = "0.62.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "0.15"
@@ -42,9 +51,10 @@ search = { path = "../search" }
 anyhow = "1"
 # Read-only NVAPI display list (src/nvdisplays.rs), the library folder
 # watcher (src/watch.rs), keep-awake and power throttling while playing
-# (src/power.rs), GPU utilisation counters (src/gpu_load.rs) and the OBS
+# (src/power.rs), GPU utilisation counters (src/gpu_load.rs), the stats'
+# processor and graphics card (src/sensors.rs) and the OBS
 # check for the GPU priority (src/obs.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_System_Power", "Win32_System_Performance", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Wdk_Graphics_Direct3D", "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_System_Power", "Win32_System_Performance", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

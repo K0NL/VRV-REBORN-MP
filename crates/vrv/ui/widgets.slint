@@ -66,7 +66,7 @@ export component Btn inherits Rectangle {
     drop-shadow-color: #2f8bff66;
     opacity: enabled ? 1 : 0.45;
     animate drop-shadow-blur { duration: 160ms; }
-    property <color> fg: primary ? Theme.on-blue : active ? Theme.blue : Theme.text;
+    property <color> fg: primary ? Theme.on-blue : active ? Theme.blue : kind == "danger" ? Theme.bad : Theme.text;
     HorizontalLayout {
         padding-left: size == "small" ? 12px : size == "large" ? 20px : 15px;
         padding-right: self.padding-left;
@@ -202,10 +202,29 @@ export component Seg inherits Rectangle {
     }
 }
 
-// A dropdown: a field that opens a list.
+// Overlay scrollbar thumb for a Flickable.
+export component ScrollThumb inherits Rectangle {
+    in property <length> content-y;
+    in property <length> content-height;
+    in property <length> view-height;
+    width: 6px;
+    visible: content-height > view-height + 1px;
+    height: Math.max(40px, view-height * view-height / Math.max(1px, content-height));
+    y: content-height > view-height ? -content-y / (content-height - view-height) * (view-height - self.height) : 0;
+    border-radius: 3px;
+    background: #ffffff1f;
+}
+
+// A dropdown: a field that opens a list, which scrolls when it's long.
+// notes: something short about each choice, at the end of its row.
 export component Select inherits Rectangle {
     in property <[Opt]> options;
+    in property <[string]> notes;
     in property <int> index;
+    // The list's width, where the field is narrower.
+    in property <length> list-width: 180px;
+    // As wide as what's chosen needs it.
+    out property <length> fit: chosen.preferred-width + 46px;
     callback selected(int);
     height: 38px;
     border-radius: 10px;
@@ -217,7 +236,7 @@ export component Select inherits Rectangle {
         padding-left: 12px;
         padding-right: 10px;
         spacing: 8px;
-        T {
+        chosen := T {
             horizontal-stretch: 1;
             text: root.index >= 0 && root.index < root.options.length ? root.options[root.index].label : "";
             overflow: elide;
@@ -241,7 +260,8 @@ export component Select inherits Rectangle {
     popup := PopupWindow {
         x: 0;
         y: root.height + 6px;
-        width: Math.max(root.width, 180px);
+        width: Math.max(root.width, root.list-width);
+        height: Math.min(root.options.length * 36px + 8px, 404px);
         Rectangle {
             background: Theme.panel-3;
             border-radius: 12px;
@@ -250,37 +270,64 @@ export component Select inherits Rectangle {
             drop-shadow-blur: 28px;
             drop-shadow-color: #000000b3;
             drop-shadow-offset-y: 10px;
-            VerticalLayout {
-                padding: 5px;
-                spacing: 2px;
-                for o[i] in root.options: Rectangle {
-                    height: 34px;
-                    border-radius: 8px;
-                    background: i == root.index ? Theme.blue-soft : opt-ta.has-hover ? #ffffff0f : transparent;
-                    T {
-                        x: 12px;
-                        width: parent.width - 44px;
-                        text: o.label;
-                        font-size: 13.5px;
-                        color: i == root.index ? Theme.blue : Theme.text;
-                        font-weight: i == root.index ? 600 : 400;
-                        overflow: elide;
-                    }
-                    if i == root.index: Icon {
-                        x: parent.width - 28px;
-                        width: 15px;
-                        height: 15px;
-                        d: Icons.check;
-                        color: Theme.blue;
-                    }
-                    opt-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.selected(i);
-                            popup.close();
+            list := Flickable {
+                x: 5px;
+                y: 5px;
+                width: parent.width - 10px;
+                height: parent.height - 10px;
+                content-width: self.width;
+                content-height: root.options.length * 36px - 2px;
+                interactive: self.content-height > self.height;
+                // What's chosen is in the middle, as far as that goes.
+                init => {
+                    self.content-y = -Math.max(0px, Math.min(self.content-height - self.height, root.index * 36px + 17px - self.height / 2));
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    for o[i] in root.options: Rectangle {
+                        height: 34px;
+                        border-radius: 8px;
+                        background: i == root.index ? Theme.blue-soft : opt-ta.has-hover ? #ffffff0f : transparent;
+                        T {
+                            x: 12px;
+                            width: parent.width - 24px - (root.notes.length > 0 ? note.preferred-width + 16px : 20px);
+                            text: o.label;
+                            font-size: 13.5px;
+                            color: i == root.index ? Theme.blue : Theme.text;
+                            font-weight: i == root.index ? 600 : 400;
+                            overflow: elide;
+                        }
+                        note := T {
+                            x: parent.width - 12px - self.width;
+                            width: self.preferred-width;
+                            text: i < root.notes.length ? root.notes[i] : "";
+                            font-size: 12.5px;
+                            color: Theme.muted;
+                        }
+                        if i == root.index && root.notes.length == 0: Icon {
+                            x: parent.width - 28px;
+                            width: 15px;
+                            height: 15px;
+                            d: Icons.check;
+                            color: Theme.blue;
+                        }
+                        opt-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.selected(i);
+                                popup.close();
+                            }
                         }
                     }
                 }
+            }
+            ScrollThumb {
+                x: parent.width - 9px;
+                y: 5px + (self.content-height > self.view-height ? -self.content-y / (self.content-height - self.view-height) * (self.view-height - self.height) : 0);
+                width: 4px;
+                content-y: list.content-y;
+                content-height: list.content-height;
+                view-height: list.height;
             }
         }
     }
@@ -336,6 +383,7 @@ export component MoreMenu inherits Rectangle {
                         width: parent.width - 24px;
                         text: o.label;
                         font-size: 13.5px;
+                        color: o.value == "delete" ? Theme.bad : Theme.text;
                         overflow: elide;
                     }
                     item-ta := TouchArea {
@@ -621,19 +669,6 @@ export component TrackBtn inherits Rectangle {
             root.clicked();
         }
     }
-}
-
-// Overlay scrollbar thumb for a Flickable.
-export component ScrollThumb inherits Rectangle {
-    in property <length> content-y;
-    in property <length> content-height;
-    in property <length> view-height;
-    width: 6px;
-    visible: content-height > view-height + 1px;
-    height: Math.max(40px, view-height * view-height / Math.max(1px, content-height));
-    y: content-height > view-height ? -content-y / (content-height - view-height) * (view-height - self.height) : 0;
-    border-radius: 3px;
-    background: #ffffff1f;
 }
 
 // Round arrow button over a row's edge.

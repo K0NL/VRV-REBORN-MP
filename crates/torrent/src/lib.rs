@@ -2,6 +2,7 @@
 //! tracker and DHT connection held to one network interface when asked
 //! (normally the VPN's; see third_party/README.md for the Windows patch).
 pub mod cache;
+mod deleted;
 mod engine;
 mod mkv;
 pub mod http;

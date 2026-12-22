@@ -35,8 +35,22 @@ export struct ShowDetail {
     // Where its info comes from, or would: "AniList" or "TMDB" (Find on,
     // Fix match; AniList names only for AniList's shows).
     source: string,
-    // The season menu: this show's other folders (empty for just one).
-    seasons: [Opt], season-index: int,
+    // The season menu: this show's folders (empty for just one), and how
+    // much is in each.
+    seasons: [Opt], season-notes: [string], season-index: int,
+}
+
+// The delete dialog: a season, or the whole show.
+export struct DeleteChoice {
+    label: string, info: string,
+    // Where that is, a line each; what its drive's Recycle Bin can't do.
+    place: string, warn: string,
+    kept: bool,
+}
+export struct DeleteView {
+    open: bool, title: string, choices: [DeleteChoice], index: int,
+    // Looking at the files, deleting; what went wrong; what else changes.
+    busy: string, error: string, more: string,
 }
 
 export struct EpRow {
@@ -194,7 +208,7 @@ export struct DiscoverDetail {
     found: bool, loading: bool, error: string, id: string, title: string, romaji: string, facts: string, genres: [string], desc: string,
     banner: image, has-banner: bool, img: image, has-img: bool, c1: color, c2: color, initials: string,
     airing: string, library-key: string, can-find: bool, ep-note: string,
-    seasons: [Opt], season-index: int, find-label: string, source: string,
+    seasons: [Opt], season-notes: [string], season-index: int, find-label: string, source: string,
 }
 // Settings > Show info: TMDB's key (own: yours is saved; checking: TMDB is
 // being asked about one).

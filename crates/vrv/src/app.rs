@@ -17,11 +17,14 @@ use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, Vec
 use windows::Win32::Foundation::HWND;
 
 use crate::art::{self, ArtCache, Kind};
+use crate::delete;
 use crate::discover;
+use crate::find;
 use crate::library::{self, Store};
 use crate::meta::{self, MetaEvent, MetaStore};
 use crate::moved;
 use crate::presets::{self, PRESETS};
+use crate::recycle;
 use crate::rename;
 use crate::series;
 use crate::tmdb;
@@ -30,7 +33,7 @@ use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
     AudioOut, BgView, ChainNode, ChainRow, ChipItem, ContinueCard, ControlsWindow, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
-    Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, Spotlight, SubView, TmdbInfo, TrackItem,
+    DeleteChoice, DeleteView, Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, Spotlight, SubView, TmdbInfo, TrackItem,
     ServerView, UpdateView,
     VrrView,
 };
@@ -569,6 +572,10 @@ pub struct App {
     toast_seq: u64,
     // Fix match
     match_key: Option<String>,
+    /// The delete dialog, while it's open.
+    deleting: Option<Deleting>,
+    /// Counts its openings: a slow look at the disk may end after it closed.
+    delete_seq: u64,
     match_results: Vec<Value>,
     match_status: (String, bool),
     /// Where Fix match searches: AniList or TMDB.
@@ -602,6 +609,8 @@ pub struct App {
     /// may be in effect), and whether the engine has a value from it.
     gpu_load: crate::gpu_load::GpuLoad,
     gpu_load_reported: bool,
+    /// The processor and the graphics card, while the stats are shown.
+    sensors: crate::sensors::Watch,
     /// Last GPU priority state shown in Settings (its revision).
     gpu_shown: Option<u64>,
     /// Looks for OBS on a thread of its own while the GPU priority choice
@@ -657,6 +666,11 @@ pub struct App {
     /// Films and TV folders' show info (tmdb_meta.rs), on a thread of its
     /// own; folders whose lookup failed, and when (tried again after RETRY).
     tmdb_lib_jobs: Sender<crate::tmdb_meta::Job>,
+    /// Where the info of folders without a pick of their own comes from when
+    /// others of their show have one (find_sources).
+    sources: HashMap<String, meta::Source>,
+    /// What each show's folder and files say it is (find.rs).
+    wanted: HashMap<String, find::Wanted>,
     tmdb_lib_failed: HashMap<String, u64>,
     /// Twice a day: TMDB info past its age goes, and is read again.
     tmdb_lib_timer: Timer,
@@ -762,6 +776,47 @@ fn follow_once(store: &mut Store, shows: &mut std::collections::BTreeMap<String,
         }
     }
     found
+}
+
+/// The delete dialog.
+#[derive(Default)]
+struct Deleting {
+    /// The page it was opened on.
+    key: String,
+    title: String,
+    /// The season, when there are others, and the whole show.
+    choices: Vec<Doomed>,
+    index: usize,
+    busy: &'static str,
+    /// It's being deleted.
+    going: bool,
+    error: String,
+}
+
+/// What can be deleted, and what's known about that.
+#[derive(Clone, Default)]
+struct Doomed {
+    label: String,
+    whole: bool,
+    /// How many, when there are several.
+    seasons: usize,
+    videos: Vec<String>,
+    folders: Vec<String>,
+    plan: delete::Plan,
+    bin: Option<recycle::Bin>,
+}
+
+impl Doomed {
+    /// The Recycle Bin takes it.
+    fn kept(&self) -> bool {
+        matches!(self.bin, Some(recycle::Bin::Keeps | recycle::Bin::Crowded))
+    }
+
+    /// This path is a folder that goes whole, not one of the videos or what's
+    /// named after them.
+    fn folders_of(&self, p: &Path) -> bool {
+        self.folders.iter().any(|f| Path::new(f).starts_with(p))
+    }
 }
 
 /// "2 folders and 62 files", "1 folder", "12 files".
@@ -925,6 +980,8 @@ pub fn run() {
             toasts: Vec::new(),
             toast_seq: 0,
             match_key: None,
+            deleting: None,
+            delete_seq: 0,
             match_results: Vec::new(),
             match_status: (String::new(), false),
             match_source: meta::Source::Anilist,
@@ -945,6 +1002,7 @@ pub fn run() {
             power: Default::default(),
             gpu_load: Default::default(),
             gpu_load_reported: false,
+            sensors: Default::default(),
             gpu_shown: None,
             obs: Default::default(),
             obs_running: false,
@@ -977,6 +1035,8 @@ pub fn run() {
             tmdb: Default::default(),
             tmdb_jobs,
             tmdb_lib_jobs,
+            sources: HashMap::new(),
+            wanted: HashMap::new(),
             tmdb_lib_failed: HashMap::new(),
             tmdb_lib_timer: Timer::default(),
             discover_kind: None,
@@ -1065,6 +1125,10 @@ fn wire(ui: &MainWindow) {
     ui.on_open_show(|k| with_app(move |a| a.navigate(Page::Show(k.to_string()))));
     ui.on_show_season(|i| with_app(move |a| a.show_season(i)));
     // Rename to AniList names: "" is the whole library, else a show's folder.
+    ui.on_delete_open(|k| with_app(move |a| a.delete_open(k.to_string())));
+    ui.on_delete_pick(|i| with_app(move |a| a.delete_pick(i)));
+    ui.on_delete_go(|| with_app(|a| a.delete_go()));
+    ui.on_delete_close(|| with_app(|a| a.delete_close()));
     ui.on_rename_open(|k| with_app(move |a| a.rename_open(Some(k.to_string()).filter(|k| !k.is_empty()))));
     ui.on_rename_toggle(|i, on| with_app(move |a| a.rename_toggle(i, on)));
     ui.on_rename_expand(|i| with_app(move |a| a.rename_expand(i)));
@@ -1355,8 +1419,7 @@ fn wire(ui: &MainWindow) {
     });
     ui.on_meta_refresh(|| {
         with_app(|a| {
-            let shows: Vec<(String, String)> =
-                a.view.shows.iter().filter(|s| a.wanted_source(&s.key) == meta::Source::Anilist).map(|s| (s.key.clone(), s.search.clone())).collect();
+            let shows = a.anilist_shows();
             a.meta.refresh_all(&shows, &a.meta_jobs);
             a.tmdb_lib_failed.clear();
             a.tmdb_library_queue(true);
@@ -2168,20 +2231,19 @@ impl App {
         }
         view.shows.retain(|s| !s.episodes.is_empty());
         view.continue_watching.retain(|c| !self.torrents.hidden(&c.file));
+        self.wanted.clear();
         for show in &mut view.shows {
-            let titles: Vec<&str> = show.episodes.iter().map(|e| e.title.as_str()).collect();
-            show.search = meta::search_name(&meta::folder_show_name(&show.key, &show.title), &titles);
+            let files: Vec<(&str, Option<u32>)> = show.episodes.iter().map(|e| (e.file.as_str(), e.number)).collect();
+            let w = find::wanted(&show.key, &files, &self.store.folders);
+            show.search = w.names.first().cloned().unwrap_or_default();
+            self.wanted.insert(show.key.clone(), w);
         }
         self.view = view;
+        self.find_sources();
         // Anime folders' shows get their info from AniList, Films and TV
-        // folders' from TMDB (a Fix match pick from where it was made).
-        let shows: Vec<(String, String)> = self
-            .view
-            .shows
-            .iter()
-            .filter(|s| self.wanted_source(&s.key) == meta::Source::Anilist)
-            .map(|s| (s.key.clone(), s.search.clone()))
-            .collect();
+        // folders' from TMDB (a Fix match pick from where it was made, and
+        // the show's other seasons with it). Extras are no entry of either.
+        let shows = self.anilist_shows();
         let queued = self.meta.queue_missing(&shows, &self.meta_jobs) + self.tmdb_library_queue(false);
         if queued > 0 {
             self.render_meta_status();
@@ -2273,13 +2335,79 @@ impl App {
     }
 
     /// Where a show's info comes from: your Fix match pick's source, else
-    /// its library folder's kind (Settings > Library: Anime or Films and TV).
+    /// that of what you picked for its other seasons, else its library
+    /// folder's kind (Settings > Library: Anime or Films and TV).
     fn wanted_source(&self, key: &str) -> meta::Source {
         if let Some(m) = self.meta.shows.get(key).filter(|m| m.manual) {
             return m.source;
         }
+        if let Some(s) = self.sources.get(key) {
+            return *s;
+        }
         let films = library::root_of(&self.store.folders, key).is_some_and(|r| self.store.library.is_films_tv(r));
         if films { meta::Source::Tmdb } else { meta::Source::Anilist }
+    }
+
+    /// The shows whose info comes from AniList, and what their folders say.
+    fn anilist_shows(&self) -> Vec<(String, find::Wanted)> {
+        let ask = |s: &&library::Show| self.wanted_source(&s.key) == meta::Source::Anilist && !series::extras_folder(&s.key);
+        self.view.shows.iter().filter(ask).filter_map(|s| Some((s.key.clone(), self.wanted.get(&s.key)?.clone()))).collect()
+    }
+
+    /// Folders without a pick of their own whose show has one elsewhere.
+    fn find_sources(&mut self) {
+        let keys: Vec<&str> = self.view.shows.iter().map(|s| s.key.as_str()).collect();
+        let picked: Vec<Option<meta::Source>> = keys.iter().map(|k| self.meta.shows.get(*k).filter(|m| m.manual && m.is_matched()).map(|m| m.source)).collect();
+        self.sources = keys.iter().zip(series::inherited(&keys, &self.view.folders, &picked)).filter_map(|(k, s)| Some((k.to_string(), s?))).collect();
+    }
+
+    /// What was picked by hand on the media server's pages: VRV takes it over
+    /// for the folders it has nothing newer picked for.
+    fn server_picked(&mut self, picks: Vec<(String, meta::ShowMeta)>) {
+        if !self.meta.enabled {
+            return;
+        }
+        let auth = self.tmdb_auth();
+        let roots = self.store.folders.clone();
+        let (mut changed, mut later) = (false, Vec::new());
+        for (key, theirs) in picks {
+            let Some(s) = self.view.shows.iter().find(|s| s.key == key) else { continue };
+            // Being looked up right now: what was picked counts after that.
+            if self.meta.is_pending(&key) {
+                later.push((key, theirs));
+                continue;
+            }
+            if !meta::ShowMeta::takes_over(self.meta.shows.get(&key), &theirs) {
+                continue;
+            }
+            // None of what was found, or its name says it again.
+            if !theirs.is_matched() || !theirs.manual {
+                let none = meta::ShowMeta { manual: theirs.manual, picked: theirs.decided(), not_found: true, source: theirs.source, query: theirs.query.clone(), ..Default::default() };
+                self.meta.accept(&key, none);
+                changed = true;
+                continue;
+            }
+            let sent = match (&theirs.tmdb, theirs.id) {
+                (Some(r), _) => {
+                    let files: Vec<(String, Option<u32>)> = s.episodes.iter().map(|e| (e.file.clone(), e.number)).collect();
+                    let folder = tmdb_meta::folder_of(&key, &files, &roots);
+                    auth.clone().is_some_and(|auth| self.tmdb_lib_jobs.send(tmdb_meta::Job::Fetch { folder, id: r.tmdb_id(), manual: true, query: theirs.query.clone(), auth }).is_ok())
+                }
+                (None, Some(id)) => self.meta_jobs.send(meta::Job::Fetch { key: key.clone(), id, manual: true, query: theirs.query.clone() }).is_ok(),
+                _ => false,
+            };
+            if sent {
+                tlog(&format!("picked on the server: {key}"));
+                self.meta.start(&key);
+            }
+        }
+        if !later.is_empty() {
+            Timer::single_shot(Duration::from_secs(5), move || with_app(move |a| a.server_picked(later)));
+        }
+        if changed {
+            self.refresh_library();
+        }
+        self.render_meta_status();
     }
 
     /// Sends TMDB the lookups the shows whose info comes from TMDB need: a
@@ -2374,11 +2502,13 @@ impl App {
         rel.as_ref().map(|r| self.meta.cache_dir.join(r).to_string_lossy().into_owned())
     }
 
-    /// The matched title, else the folder's name; a lone season folder
-    /// ("Code Geass\Season 01") goes by the show's folder above it, not
-    /// "Season 01".
+    /// The matched title, else what its folder is called; a season's or a
+    /// kind's folder goes by the show's above it: "Code Geass\Season 02" is
+    /// "Code Geass Season 2", "Alpha\Extra" "Alpha · Extras".
     fn show_title(&self, s: &library::Show) -> String {
-        self.matched(&s.key).map(|m| m.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| meta::folder_show_name(&s.key, &s.title))
+        let matched = self.matched(&s.key).map(|m| m.title.clone()).filter(|t| !t.is_empty());
+        let named = || self.wanted.get(&s.key).and_then(|w| w.title()).filter(|t| !t.is_empty());
+        matched.or_else(named).unwrap_or_else(|| meta::folder_show_name(&s.key, &s.title))
     }
 
     /// The library's shows grouped into series: a show's seasons, specials
@@ -2564,22 +2694,27 @@ impl App {
         self.toast(if self.store.ui.player_stats { "Stats shown (I hides them)" } else { "Stats hidden (I shows them)" });
     }
 
+    /// What a show of one or several folders is called.
+    fn series_title(&self, g: &series::Series, shows: &[library::Show]) -> String {
+        let lead = &shows[g.members[0]];
+        // The first season's AniList title, else an AniList title that is
+        // the folders' name, else that name.
+        if g.members.len() == 1 || self.matched_series(&lead.key) {
+            return self.show_title(lead);
+        }
+        let squash = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        g.members
+            .iter()
+            .filter_map(|&i| self.matched(&shows[i].key).map(|m| m.title.clone()))
+            .find(|t| !g.name.is_empty() && squash(t) == squash(&g.name))
+            .or_else(|| Some(g.name.clone()).filter(|n| !n.is_empty()))
+            .unwrap_or_else(|| self.show_title(lead))
+    }
+
     fn series_card(&mut self, g: &series::Series, shows: &[library::Show]) -> ShowCard {
         let members: Vec<&library::Show> = g.members.iter().map(|&i| &shows[i]).collect();
         let lead = members[0];
-        let squash = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-        // The first season's AniList title, else an AniList title that is
-        // the folders' name, else that name.
-        let title = if self.matched_series(&lead.key) {
-            self.show_title(lead)
-        } else {
-            members
-                .iter()
-                .filter_map(|s| self.matched(&s.key).map(|m| m.title.clone()))
-                .find(|t| !g.name.is_empty() && squash(t) == squash(&g.name))
-                .or_else(|| Some(g.name.clone()).filter(|n| !n.is_empty()))
-                .unwrap_or_else(|| self.show_title(lead))
-        };
+        let title = self.series_title(g, shows);
         // The poster of the first folder AniList matched as a series, else of
         // any matched folder, else one the folders have.
         let art = members
@@ -2612,27 +2747,14 @@ impl App {
         ShowCard { key: ss(key), title: ss(&title), sub: ss(sub), preset, img, has_img, c1, c2, initials: ss(art::initials(&title)), pct, done: n > 0 && watched == n, owned: false }
     }
 
-    /// The show page's season menu: the folders of this show's series.
-    fn season_menu(&self, series: &[series::Series], key: &str) -> (Vec<Opt>, i32) {
+    /// The show page's season menu: the folders of this show's series, how
+    /// much is in each, and which one `key` is.
+    fn season_menu(&self, series: &[series::Series], key: &str) -> (Vec<Opt>, Vec<SharedString>, i32) {
         let shows = &self.view.shows;
         let Some(g) = series.iter().find(|g| g.members.len() > 1 && g.members.iter().any(|&i| shows[i].key == key)) else {
-            return (Vec::new(), -1);
+            return (Vec::new(), Vec::new(), -1);
         };
-        let mut labels: Vec<String> = g
-            .members
-            .iter()
-            .zip(g.labels.iter().zip(&g.extras))
-            .map(|(&i, (l, &extra))| {
-                let n = shows[i].episodes.len();
-                let what = match (extra, n) {
-                    (true, 1) => "file",
-                    (true, _) => "files",
-                    (false, 1) => "episode",
-                    (false, _) => "episodes",
-                };
-                format!("{l} · {n} {what}")
-            })
-            .collect();
+        let mut labels = g.labels.clone();
         // Two the same: the folder's name tells them apart.
         let same: Vec<bool> = labels.iter().map(|l| labels.iter().filter(|x| *x == l).count() > 1).collect();
         for (p, &i) in g.members.iter().enumerate() {
@@ -2642,17 +2764,22 @@ impl App {
         }
         let index = g.members.iter().position(|&i| shows[i].key == key).map(|p| p as i32).unwrap_or(-1);
         let opts = g.members.iter().zip(labels).map(|(&i, l)| Opt { value: ss(&shows[i].key), label: ss(l) }).collect();
-        (opts, index)
+        let notes = g.members.iter().enumerate().map(|(k, &i)| ss(g.holds(k, shows[i].episodes.len()))).collect();
+        (opts, notes, index)
     }
 
-    /// The season menu: that folder's page.
+    /// The season menu: that folder's page, scrolled as far down as this one.
     fn show_season(&mut self, index: i32) {
         let Page::Show(key) = self.page.clone() else { return };
         let series = self.series();
-        let (opts, _) = self.season_menu(&series, &key);
+        let (opts, ..) = self.season_menu(&series, &key);
         if let Some(o) = usize::try_from(index).ok().and_then(|i| opts.get(i)) {
             if o.value.as_str() != key {
+                let at = self.ui().map_or(0.0, |ui| ui.get_show_scroll());
                 self.navigate(Page::Show(o.value.to_string()));
+                if let Some(ui) = self.ui() {
+                    ui.set_show_scroll(at);
+                }
             }
         }
     }
@@ -2968,9 +3095,10 @@ impl App {
                     }
                     let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
                     let banner = m.as_ref().and_then(|m| self.meta_file(&m.banner)).and_then(|p| self.art.file(&p, Kind::Banner));
-                    let (seasons, season_index) = self.season_menu(&series, &s.key);
+                    let (seasons, season_notes, season_index) = self.season_menu(&series, &s.key);
                     ui.set_detail(ShowDetail {
                         seasons: model(seasons),
+                        season_notes: model(season_notes),
                         season_index,
                         found: true,
                         key: ss(&s.key),
@@ -3175,6 +3303,11 @@ impl App {
                 self.refresh_library();
                 self.render_meta_status();
             }
+            MetaEvent::Same { key } => {
+                self.meta.same(&key);
+                self.meta_error = None;
+                self.render_meta_status();
+            }
             MetaEvent::SearchResults { results, source, .. } => {
                 // A search from before Fix match switched where it looks.
                 if source != self.match_source {
@@ -3369,6 +3502,9 @@ impl App {
             },
             |p| {
                 let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.server_watched(p)));
+            },
+            |p| {
+                let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.server_picked(p)));
             },
         );
     }
@@ -4766,6 +4902,7 @@ impl App {
             ep_note: ss(ep_note),
             title: ss(&t.name),
             seasons: model(seasons.iter().map(|s| Opt { value: ss(s.number.to_string()), label: ss(s.label()) }).collect()),
+            season_notes: model(seasons.iter().map(|s| ss(match s.episodes { 0 => String::new(), 1 => "1 episode".into(), n => format!("{n} episodes") })).collect()),
             season_index: at.map_or(0, |i| i as i32),
             find_label: ss(find_label),
             source: ss("TMDB"),
@@ -5053,6 +5190,186 @@ impl App {
         });
     }
 
+    // ---------------------------------------------------------------- Delete
+
+    /// The dialog that deletes a show, or the season its page is about.
+    fn delete_open(&mut self, key: String) {
+        let all = self.series();
+        let shows = &self.view.shows;
+        let Some((g, n)) = all.iter().find_map(|g| g.members.iter().position(|&i| shows[i].key == key).map(|n| (g, n))) else { return };
+        let title = self.series_title(g, shows);
+        // A season goes with what lies in its folder (its extras).
+        let low = key.to_lowercase();
+        let under = |k: &str| k.to_lowercase().strip_prefix(&low).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'));
+        let season: Vec<usize> = g.members.iter().copied().filter(|&i| under(&shows[i].key)).collect();
+        let of = |members: &[usize], label: String| Doomed {
+            label,
+            whole: members.len() == g.members.len(),
+            videos: members.iter().flat_map(|&i| &shows[i].episodes).map(|e| e.file.clone()).collect(),
+            folders: members.iter().map(|&i| shows[i].key.clone()).collect(),
+            ..Default::default()
+        };
+        let mut choices = Vec::new();
+        if season.len() < g.members.len() {
+            choices.push(of(&season, g.labels[n].clone()));
+        }
+        let whole = if choices.is_empty() { title.clone() } else { "The whole show".into() };
+        choices.push(Doomed { seasons: if g.seasons > 1 { g.seasons } else { 0 }, ..of(&g.members, whole) });
+        let (seq, roots) = (self.delete_seq + 1, self.view.folders.clone());
+        self.delete_seq = seq;
+        self.deleting = Some(Deleting { key, title, busy: "Looking at the files…", ..Default::default() });
+        if let Some(ui) = self.ui() {
+            ui.set_delete_sure(false);
+        }
+        self.render_delete();
+        // A sleeping disk takes its time.
+        std::thread::spawn(move || {
+            for c in &mut choices {
+                c.plan = delete::plan(&c.videos, &c.folders, &roots);
+                c.bin = Some(recycle::bin(&c.plan.paths));
+            }
+            choices.retain(|c| c.plan.videos > 0);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    let seq_now = a.delete_seq;
+                    let Some(d) = a.deleting.as_mut().filter(|_| seq_now == seq) else { return };
+                    d.busy = "";
+                    if choices.is_empty() {
+                        d.error = "Its files aren’t there any more.".into();
+                    }
+                    d.choices = choices;
+                    a.render_delete();
+                })
+            });
+        });
+    }
+
+    fn delete_pick(&mut self, index: i32) {
+        if let Some(d) = self.deleting.as_mut().filter(|d| d.busy.is_empty()) {
+            d.index = (index.max(0) as usize).min(d.choices.len().saturating_sub(1));
+        }
+        self.render_delete();
+    }
+
+    fn delete_close(&mut self) {
+        // While it's under way there is nothing to go back to.
+        if self.deleting.as_ref().is_some_and(|d| d.going) {
+            return;
+        }
+        self.deleting = None;
+        self.render_delete();
+        if let Some(ui) = self.ui() {
+            ui.invoke_focus_keys();
+        }
+    }
+
+    fn render_delete(&self) {
+        let Some(ui) = self.ui() else { return };
+        let Some(d) = &self.deleting else { return ui.set_deleting(DeleteView::default()) };
+        let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        let choices: Vec<DeleteChoice> = d
+            .choices
+            .iter()
+            .map(|c| {
+                let seasons = if c.seasons > 0 { format!("{}, ", count(c.seasons, "season")) } else { String::new() };
+                let others = match (c.plan.others, c.plan.kinds.len()) {
+                    (0, _) => String::new(),
+                    (n, 0) => format!(" and {}", count(n, "other file")),
+                    (n, _) => format!(" and {} ({})", count(n, "other file"), c.plan.kinds.iter().take(3).cloned().collect::<Vec<_>>().join(", ")),
+                };
+                let mut places: Vec<String> = Vec::new();
+                for (p, _) in &c.plan.paths {
+                    let place = if c.folders_of(p) { p.display().to_string() } else { format!("files in {}", p.parent().unwrap_or(Path::new("")).display()) };
+                    if !places.contains(&place) {
+                        places.push(place);
+                    }
+                }
+                let more = places.len().saturating_sub(3);
+                places.truncate(3);
+                if more > 0 {
+                    places.push(format!("and {more} more"));
+                }
+                let warn = match c.bin {
+                    Some(recycle::Bin::Crowded) => "It only just fits in the Recycle Bin: the oldest things in there go for good to make room.".to_string(),
+                    Some(recycle::Bin::TooSmall(most)) => format!("That’s more than the drive’s Recycle Bin takes ({}).", torrents::size(most)),
+                    Some(recycle::Bin::None) => "That drive has no Recycle Bin.".to_string(),
+                    _ => String::new(),
+                };
+                DeleteChoice {
+                    label: ss(&c.label),
+                    info: ss(format!("{seasons}{}{others} · {}", count(c.plan.videos, "video"), torrents::size(c.plan.bytes()))),
+                    place: ss(places.join("\n")),
+                    warn: ss(warn),
+                    kept: c.kept(),
+                }
+            })
+            .collect();
+        let shared = d.choices.last().map_or(0, |c| self.torrents_with(&c.videos).len());
+        let more = if shared == 0 { String::new() } else { format!("{} in Downloads has files of it. They aren’t shared or fetched again.", count(shared, "torrent")) };
+        ui.set_deleting(DeleteView { open: true, title: ss(&d.title), choices: model(choices), index: d.index as i32, busy: ss(d.busy), error: ss(&d.error), more: ss(more) });
+    }
+
+    /// The torrents that have any of these files among those they fetch.
+    fn torrents_with(&self, files: &[String]) -> Vec<torrent::Status> {
+        self.torrents.statuses.iter().filter(|t| !t.stream && t.files.iter().any(|f| f.wanted && files.iter().any(|x| library::same_path(x, &t.folder.join(&f.path).to_string_lossy())))).cloned().collect()
+    }
+
+    fn delete_go(&mut self) {
+        let sure = self.ui().is_some_and(|u| u.get_delete_sure());
+        let Some(d) = self.deleting.as_mut().filter(|d| d.busy.is_empty()) else { return };
+        let Some(c) = d.choices.get(d.index).cloned().filter(|c| c.kept() || sure) else { return };
+        (d.busy, d.going) = ("Deleting…", true);
+        d.error.clear();
+        let (title, key) = (d.title.clone(), d.key.clone());
+        self.render_delete();
+        // What plays of it stops: its file is open.
+        if self.file.as_ref().is_some_and(|f| c.videos.iter().any(|v| library::same_path(v, f))) {
+            self.close_player();
+        }
+        self.preview.hide();
+        let (engine, sharing) = (self.torrents.engine.clone(), self.torrents_with(&c.videos));
+        std::thread::spawn(move || {
+            // Its torrents let go: one of nothing else leaves the list, another
+            // one does without these files.
+            for t in &sharing {
+                let mine = |f: &torrent::FileStatus| c.videos.iter().any(|x| library::same_path(x, &t.folder.join(&f.path).to_string_lossy()));
+                let left: Vec<usize> = t.files.iter().filter(|f| f.wanted && !mine(f)).map(|f| f.index).collect();
+                let more = t.files.iter().any(|f| f.wanted && !mine(f) && torrents::is_video(&f.path));
+                let Some(e) = &engine else { continue };
+                let r = if more { e.set_files(t.id, &left) } else { e.remove(t.id, false) };
+                if let Err(e) = r {
+                    tlog(&format!("delete: {}: {e:#}", t.name));
+                }
+            }
+            let paths: Vec<PathBuf> = c.plan.paths.iter().map(|p| p.0.clone()).collect();
+            let r = recycle::delete(&paths, c.kept());
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.delete_done(title, key, c, r)));
+        });
+    }
+
+    fn delete_done(&mut self, title: String, key: String, c: Doomed, r: Result<bool, recycle::Failed>) {
+        self.torrent_poll();
+        self.refresh_library();
+        let name = if c.whole { title } else { format!("{title}, {}", c.label) };
+        match r {
+            Ok(kept) => {
+                self.deleting = None;
+                self.toast(&if kept { format!("{name} is in the Recycle Bin") } else { format!("{name} is deleted: {} are free again", torrents::size(c.plan.bytes())) });
+                // Its page went with it: on to another season, or back.
+                if matches!(&self.page, Page::Show(k) if *k == key) && !self.view.shows.iter().any(|s| s.key == key) {
+                    let up = |k: &str| k.rsplit_once('\\').map(|x| x.0.to_lowercase());
+                    let next = self.view.shows.iter().find(|s| !c.whole && up(&s.key) == up(&key) && self.view.folders.iter().all(|r| Some(r.trim_end_matches('\\').to_lowercase()) != up(&key))).map(|s| s.key.clone());
+                    self.navigate(next.map_or(Page::Library, Page::Show));
+                }
+            }
+            Err(e) => {
+                let Some(d) = self.deleting.as_mut() else { return self.toast(&e.say()) };
+                (d.busy, d.going, d.error) = ("", false, e.say());
+            }
+        }
+        self.render_delete();
+    }
+
     // ---------------------------------------------------------------- Fix match
 
     fn open_match(&mut self, key: String) {
@@ -5060,7 +5377,7 @@ impl App {
         // It searches where the show's info comes from (the window can switch).
         self.match_source = self.wanted_source(&key);
         let named = match self.match_source {
-            meta::Source::Anilist => show.search.clone(),
+            meta::Source::Anilist => self.wanted.get(&key).map(|w| w.query()).unwrap_or_default(),
             meta::Source::Tmdb => {
                 let files: Vec<(String, Option<u32>)> = show.episodes.iter().map(|e| (e.file.clone(), e.number)).collect();
                 tmdb_meta::folder_of(&key, &files, &self.store.folders).name
@@ -5501,6 +5818,7 @@ impl App {
     }
 
     fn stop_playback(&mut self, notify: bool) {
+        self.sensors.want(false);
         if let Some(c) = self.torrent_prepare.take() {
             c.store(true, Ordering::Relaxed);
         }
@@ -6103,12 +6421,21 @@ impl App {
             late.extra = ss(format!(" · {} skipped", s.preview_skipped));
             late.extra_tone = 3;
         }
+        self.sensors.want(self.store.ui.player_stats && !self.fullscreen);
+        let pc = self.sensors.now();
+        let row = |name: &str, parts: [Option<String>; 2]| {
+            let parts: Vec<String> = parts.into_iter().flatten().collect();
+            if parts.is_empty() { kv(name, "–".into(), 2) } else { kv(name, parts.join(" · "), 0) }
+        };
+        let percent = |v: Option<f64>| v.map(|v| format!("{v:.0} %"));
         ui.set_fx(model(vec![
             sr,
             fg,
             kv("RTX Video HDR", hdr_v, hdr_t),
             kv("Frames real / generated", format!("{} / {}", thousands(s.frames.saturating_sub(s.generated)), thousands(s.generated)), 0),
             late,
+            row("CPU", [percent(pc.load), pc.clock.map(|c| format!("{c:.2} GHz"))]),
+            row("GPU", [percent(pc.card_load), pc.card_heat.map(|h| format!("{h:.0} °C"))]),
         ]));
         ui.set_fps_now(ss(s.submission_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into())));
         ui.set_fps_low(ss(s.submission_low1_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into())));
@@ -6948,6 +7275,13 @@ impl App {
         if self.match_key.is_some() {
             if is_key(text, Key::Escape) {
                 self.close_match();
+                return true;
+            }
+            return false;
+        }
+        if self.deleting.is_some() {
+            if is_key(text, Key::Escape) {
+                self.delete_close();
                 return true;
             }
             return false;
@@ -8481,11 +8815,16 @@ impl App {
             }
         }
         std::thread::spawn(move || {
+            // As it is now: the list is up to a second old. While its files are
+            // being checked nobody may know what's whole: they all stay then.
+            let st = engine.status(id).unwrap_or(st);
+            let part = st.unfinished();
             let r = engine.remove(id, delete);
             if r.is_ok() && !delete {
-                for f in &st.files {
-                    if f.len == 0 || f.done < f.len {
-                        let _ = std::fs::remove_file(st.folder.join(&f.path));
+                for f in st.files.iter().filter(|f| f.len == 0 || part.contains(&f.index)) {
+                    let path = st.folder.join(&f.path);
+                    if f.wanted || torrents::made_by_a_torrent(&path) {
+                        let _ = std::fs::remove_file(path);
                     }
                 }
                 // The torrent's folder, if that left it empty (remove_dir only

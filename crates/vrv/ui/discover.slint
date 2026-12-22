@@ -864,20 +864,23 @@ export component DiscoverShowPage inherits Rectangle {
                             }
                         }
                     }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
                     // A TMDB show: its seasons to pick from.
                     if show.seasons.length > 0: VerticalLayout {
                         alignment: center;
+                        padding-left: 6px;
                         Select {
-                            width: 220px;
+                            width: Math.max(140px, Math.min(420px, self.fit));
+                            list-width: 300px;
                             options: show.seasons;
+                            notes: show.season-notes;
                             index: show.season-index;
                             selected(i) => {
                                 root.season(i);
                             }
                         }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
                     }
                 }
                 if show.found: VerticalLayout {

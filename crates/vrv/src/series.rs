@@ -46,6 +46,14 @@ pub struct Series {
     pub parts: Vec<Part>,
 }
 
+impl Series {
+    /// How much member `k` holds, for the season menu: `n` files.
+    pub fn holds(&self, k: usize, n: usize) -> String {
+        let files = self.extras.get(k) == Some(&true) || self.parts.get(k) == Some(&Part::Kind(Kind::Movies));
+        format!("{n} {}{}", if files { "file" } else { "episode" }, if n == 1 { "" } else { "s" })
+    }
+}
+
 /// What kind of folder holds something other than a season's episodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -147,7 +155,7 @@ fn season_at(ts: &[String], i: usize) -> Option<(u32, usize)> {
 }
 
 /// A word naming a kind of folder ("Specials", "NCOP", "Trailers").
-fn kind_word(w: &str) -> Option<Kind> {
+pub(crate) fn kind_word(w: &str) -> Option<Kind> {
     Some(match w {
         "movie" | "movies" | "film" | "films" => Kind::Movies,
         "ova" | "ovas" | "oad" | "oads" => Kind::Ova,
@@ -194,7 +202,7 @@ pub(crate) fn junk_word(t: &str) -> bool {
 }
 
 /// Kind words that end a show's name ("Bleach Movies", "Drifters OVA").
-fn ends_name(t: &str) -> bool {
+pub(crate) fn ends_name(t: &str) -> bool {
     matches!(
         t,
         "movies"
@@ -219,7 +227,7 @@ fn ends_name(t: &str) -> bool {
 }
 
 /// Separators and "the" / "and" / "of" off the end of a name.
-fn trim_name(s: &str) -> String {
+pub(crate) fn trim_name(s: &str) -> String {
     let mut s = s.to_string();
     loop {
         let t = s.trim_end_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '!' | '?' | ')')).trim_end().to_string();
@@ -230,11 +238,23 @@ fn trim_name(s: &str) -> String {
     }
 }
 
+/// "01. Tokyo Ghoul" -> 1, "Tokyo Ghoul": numbered so that they sort.
+fn numbered(name: &str) -> (Option<u32>, &str) {
+    match name.split_once(". ").map(|(n, rest)| (number(n.trim()), rest.trim())) {
+        Some((Some(n), rest)) if !rest.is_empty() && !rest.eq_ignore_ascii_case("season") => (Some(n), rest),
+        _ => (None, name),
+    }
+}
+
+pub(crate) fn unnumbered(name: &str) -> &str {
+    numbered(name).1
+}
+
 /// The show's name in a folder's name, before its season, release or batch
 /// words: "Call.of.the.Night.S02.1080p.BluRay" -> "Call of the Night",
 /// "[Anime Time] Bleach Complete Series & Movies" -> "Bleach".
 pub fn series_name(folder: &str) -> String {
-    let t = clean_title(folder);
+    let t = clean_title(unnumbered(folder));
     let sp = spans(&t);
     let ts: Vec<String> = sp.iter().map(|x| x.2.clone()).collect();
     let cut = (1..ts.len()).find(|&i| season_at(&ts, i).is_some() || junk_word(&ts[i]) || ends_name(&ts[i]));
@@ -247,7 +267,7 @@ pub fn series_name(folder: &str) -> String {
 /// What a folder's name alone says: a season, a kind of folder, or nothing
 /// ("New folder"); None for a name of its own.
 fn tag(name: &str) -> Option<Tag> {
-    let t = clean_title(name);
+    let t = clean_title(unnumbered(name));
     let sp = spans(&t);
     let ts: Vec<String> = sp.iter().map(|x| x.2.clone()).collect();
     if ts.is_empty() {
@@ -269,6 +289,19 @@ fn tag(name: &str) -> Option<Tag> {
 /// "Specials", "NC", "New folder"), not a name of its own.
 pub fn is_generic(name: &str) -> bool {
     tag(name).is_some()
+}
+
+/// A folder of openings, samples or trailers by its own name ("Extra", "NC").
+pub fn extras_folder(key: &str) -> bool {
+    matches!(tag(last_part(key)), Some(Tag::Kind(k)) if k.extra())
+}
+
+/// The kind of folder a name alone says ("Specials", "NCOP & NCED").
+pub(crate) fn kind_named(name: &str) -> Option<Kind> {
+    match tag(name) {
+        Some(Tag::Kind(k)) => Some(k),
+        _ => None,
+    }
 }
 
 /// The season a title names ("Mushoku Tensei Season 2" -> 2), if it names one.
@@ -304,12 +337,11 @@ fn most<T: PartialEq + Clone>(items: impl Iterator<Item = Option<T>>) -> Option<
     best.filter(|(_, n)| *n * 2 >= items.len()).map(|(v, _)| v)
 }
 
-/// The text of `name` after its first `k` words.
+/// The text of `name` after its first `k` words, without what separates it:
+/// "Tokyo Ghoul √A" -> "√A".
 fn after_words(name: &str, k: usize) -> String {
-    match spans(name).get(k) {
-        Some(x) => name[x.0..].trim().to_string(),
-        None => String::new(),
-    }
+    let at = k.checked_sub(1).map_or(0, |k| spans(name).get(k).map_or(name.len(), |x| x.1));
+    name[at..].trim_start_matches(|c: char| c.is_whitespace() || "-–—:~.,;!?'\"/&+)".contains(c)).trim_end().to_string()
 }
 
 /// The first `k` words of `name`, as written.
@@ -332,15 +364,157 @@ fn last_part(p: &str) -> &str {
     p.rsplit(['\\', '/']).find(|x| !x.is_empty()).unwrap_or(p)
 }
 
+/// The year a folder's name gives ("Rurouni Kenshin (2023)").
+fn year(name: &str) -> Option<u32> {
+    tokens(name).iter().skip(1).filter(|t| t.len() == 4).filter_map(|t| t.parse().ok()).find(|y| (1950..2100).contains(y))
+}
+
+/// What folders say by where they are and what they're called, whatever
+/// they're matched to.
+struct Places<'a> {
+    paths: Vec<String>,
+    roots: Vec<String>,
+    /// The folder's own name.
+    own: Vec<&'a str>,
+    /// The show's name a folder gives, its own or a generic folder's parent's
+    /// ("Saga of Tanya The evil\Season 2"), and the year beside it; none for
+    /// one in a library folder.
+    show: Vec<(String, Option<u32>)>,
+}
+
+impl<'a> Places<'a> {
+    fn new(keys: &[&'a str], roots: &[String]) -> Self {
+        let roots: Vec<String> = roots.iter().map(|r| norm_path(r)).collect();
+        let show = |key: &str| {
+            let mut dir = key.trim_end_matches(['\\', '/']);
+            loop {
+                if tag(last_part(dir)).is_none() {
+                    return (series_name(last_part(dir)), year(last_part(dir)));
+                }
+                match dir.rsplit_once(['\\', '/']) {
+                    Some((up, _)) if !up.is_empty() && !roots.contains(&norm_path(up)) => dir = up,
+                    _ => return Default::default(),
+                }
+            }
+        };
+        let show = keys.iter().map(|k| show(k)).collect();
+        Places { paths: keys.iter().map(|k| norm_path(k)).collect(), own: keys.iter().map(|k| last_part(k)).collect(), show, roots }
+    }
+
+    fn is_root(&self, p: &str) -> bool {
+        self.roots.iter().any(|r| r == p)
+    }
+
+    /// Its own name says it's a part of a show ("Season 2", "Show S02",
+    /// "Extra"), not a show.
+    fn part(&self, i: usize) -> bool {
+        tag(self.own[i]).is_some() || season_named(self.own[i]).is_some()
+    }
+
+    /// Both folders give the same show, and not two years.
+    fn same_show(&self, i: usize, j: usize) -> bool {
+        let ((a, x), (b, y)) = (&self.show[i], &self.show[j]);
+        !a.is_empty() && tokens(a) == tokens(b) && (x.is_none() || y.is_none() || x == y)
+    }
+
+    /// A folder, and one it's in, the nearest first.
+    fn inside(&self) -> Vec<(usize, usize)> {
+        let at: HashMap<&str, usize> = self.paths.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
+        let mut out = Vec::new();
+        for (i, p) in self.paths.iter().enumerate() {
+            let mut up = parent(p);
+            while let Some(d) = up.filter(|d| !self.is_root(d)) {
+                out.extend(at.get(d).map(|&j| (i, j)));
+                up = parent(d);
+            }
+        }
+        out
+    }
+
+    /// Side by side in a folder that isn't a library folder, and named after
+    /// it, or starting with the same two words.
+    fn beside(&self) -> Vec<(usize, usize)> {
+        let squash = |s: &str| tokens(s).concat();
+        let mut kids: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, p) in self.paths.iter().enumerate() {
+            if let Some(d) = parent(p).filter(|d| !self.is_root(d)) {
+                kids.entry(d).or_default().push(i);
+            }
+        }
+        let mut out = Vec::new();
+        for (dir, ks) in &kids {
+            let dir_name = squash(&series_name(last_part(dir)));
+            let related = |i: usize| {
+                let me = squash(&self.show[i].0);
+                tag(self.own[i]).is_some() || (dir_name.len() >= 3 && me.len() >= 3 && (me.starts_with(&dir_name) || dir_name.starts_with(&me)))
+            };
+            let named: Vec<usize> = ks.iter().copied().filter(|&i| related(i)).collect();
+            let parts: Vec<usize> = named.iter().copied().filter(|&i| self.part(i)).collect();
+            out.extend(parts.windows(2).chain(named.windows(2)).map(|w| (w[0], w[1])));
+            for (a, &i) in ks.iter().enumerate() {
+                for &j in &ks[a + 1..] {
+                    let (x, y) = (tokens(&self.show[i].0), tokens(&self.show[j].0));
+                    if x.iter().zip(&y).take_while(|(p, q)| p == q).count() >= 2 {
+                        out.push((i, j));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Folders of one name in one library folder ("Call.of.the.Night.S01..."
+    /// and "...S02..."), unless their years differ.
+    fn alike(&self) -> Vec<(usize, usize)> {
+        let root = |i: usize| self.roots.iter().filter(|r| self.paths[i].starts_with(&format!("{r}\\"))).max_by_key(|r| r.len());
+        let mut out = Vec::new();
+        let mut had: HashMap<(Option<&String>, String), Vec<usize>> = HashMap::new();
+        for (i, (name, _)) in self.show.iter().enumerate() {
+            let name = tokens(name).join(" ");
+            if name.len() < 3 {
+                continue;
+            }
+            let others = had.entry((root(i), name)).or_default();
+            out.extend(others.iter().filter(|&&j| self.same_show(i, j)).map(|&j| (i, j)));
+            others.push(i);
+        }
+        out
+    }
+}
+
+/// What a folder goes by that nothing was picked for: the pick of the folder
+/// it's in, else the one all the picked folders of its show have. (Season 1
+/// was matched on AniList by hand: so Season 2 is looked for there, too.)
+pub fn inherited<T: Copy + PartialEq>(keys: &[&str], roots: &[String], picked: &[Option<T>]) -> Vec<Option<T>> {
+    let p = Places::new(keys, roots);
+    let inside = p.inside();
+    let mut set: Vec<usize> = (0..keys.len()).collect();
+    for (a, b) in inside.iter().copied().chain(p.beside()).chain(p.alike()) {
+        let (a, b) = (set[a], set[b]);
+        set.iter_mut().filter(|x| **x == a).for_each(|x| *x = b);
+    }
+    (0..keys.len())
+        .map(|i| {
+            picked[i].or_else(|| inside.iter().filter(|x| x.0 == i).find_map(|x| picked[x.1])).or_else(|| {
+                let mut all = (0..keys.len()).filter(|&k| set[k] == set[i]).filter_map(|k| picked[k]);
+                all.next().filter(|first| all.all(|x| x == *first))
+            })
+        })
+        .collect()
+}
+
 /// Folders joined into series. A set keeps the TMDB title its folders are
 /// matched to: sets of two different ones never join (TMDB has one title
 /// for all of a show's seasons, so two are a film and its remake, or two
-/// shows of one name). Anime folders and Films and TV folders never join
-/// either: a live-action One Piece isn't a season of the anime.
+/// shows of one name). Anime folders and Films and TV folders don't join
+/// either: a live-action One Piece isn't a season of the anime. Only where
+/// the folders themselves say so ("Show\Season 1" and "Show\Season 2") they
+/// are one show, whatever each is matched to.
 struct Sets {
     up: Vec<usize>,
     title: Vec<Option<String>>,
-    films_tv: Vec<bool>,
+    /// None: it has both.
+    films_tv: Vec<Option<bool>>,
 }
 
 impl Sets {
@@ -348,7 +522,7 @@ impl Sets {
         Sets {
             up: (0..folders.len()).collect(),
             title: folders.iter().map(|f| f.tmdb.clone()).collect(),
-            films_tv: folders.iter().map(|f| f.films_tv).collect(),
+            films_tv: folders.iter().map(|f| Some(f.films_tv)).collect(),
         }
     }
 
@@ -366,13 +540,19 @@ impl Sets {
         r
     }
 
-    fn join(&mut self, a: usize, b: usize) {
+    /// `sure`: the folders say that they're one show's.
+    fn join(&mut self, a: usize, b: usize, sure: bool) {
         let (a, b) = (self.find(a), self.find(b));
-        if a == b || self.films_tv[a] != self.films_tv[b] || matches!((&self.title[a], &self.title[b]), (Some(x), Some(y)) if x != y) {
+        let two_kinds = matches!((self.films_tv[a], self.films_tv[b]), (Some(x), Some(y)) if x != y);
+        let two_titles = matches!((&self.title[a], &self.title[b]), (Some(x), Some(y)) if x != y);
+        if a == b || !sure && (two_kinds || two_titles) {
             return;
         }
         let (keep, gone) = (a.min(b), a.max(b));
         self.up[gone] = keep;
+        if self.films_tv[keep] != self.films_tv[gone] {
+            self.films_tv[keep] = None;
+        }
         if self.title[keep].is_none() {
             self.title[keep] = self.title[gone].take();
         }
@@ -383,8 +563,9 @@ impl Sets {
 /// Folders are one show's when:
 /// - one is inside the other (a show's "Extras" or "Specials" folder);
 /// - they're matched to the same AniList entry or TMDB title (folders
-///   matched to two different TMDB titles never are, nor an anime folder's
-///   show and a Films and TV folder's);
+///   matched to two different TMDB titles aren't, nor an anime folder's show
+///   and a Films and TV folder's, unless their own names say they're parts of
+///   the show they lie in: "Season 2", "Extra");
 /// - they give the same show name ("Call.of.the.Night.S01..." and "...S02...";
 ///   a folder named "Season 2" or "Specials" gives its parent folder's);
 /// - they're side by side in a folder (not a library folder itself) and named
@@ -392,38 +573,12 @@ impl Sets {
 ///   Psi-nan" and "...Psi-nan 2"). A folder of unrelated shows stays apart.
 pub fn group(folders: &[Folder], roots: &[String]) -> Vec<Series> {
     let n = folders.len();
-    let paths: Vec<String> = folders.iter().map(|f| norm_path(&f.key)).collect();
-    let roots: Vec<String> = roots.iter().map(|r| norm_path(r)).collect();
-    let is_root = |p: &str| roots.iter().any(|r| r == p);
-    let at: HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
-    let own: Vec<&str> = folders.iter().map(|f| last_part(&f.key)).collect();
-    // The show's name a folder gives: its own, or a generic folder's parent's
-    // ("Saga of Tanya The evil\Season 2"); none for one in a library folder.
-    let show: Vec<String> = (0..n)
-        .map(|i| {
-            let mut dir = folders[i].key.trim_end_matches(['\\', '/']).to_string();
-            loop {
-                if tag(last_part(&dir)).is_none() {
-                    return series_name(last_part(&dir));
-                }
-                match dir.rsplit_once(['\\', '/']) {
-                    Some((up, _)) if !up.is_empty() && !is_root(&norm_path(up)) => dir = up.to_string(),
-                    _ => return String::new(),
-                }
-            }
-        })
-        .collect();
-    let squash = |s: &str| tokens(s).concat();
+    let keys: Vec<&str> = folders.iter().map(|f| f.key.as_str()).collect();
+    let places = Places::new(&keys, roots);
     let mut sets = Sets::new(folders);
     // Inside another show's folder.
-    for (i, p) in paths.iter().enumerate() {
-        let mut up = parent(p);
-        while let Some(d) = up.filter(|d| !is_root(d)) {
-            if let Some(&j) = at.get(d) {
-                sets.join(i, j);
-            }
-            up = parent(d);
-        }
+    for (i, j) in places.inside() {
+        sets.join(i, j, places.part(i) && places.same_show(i, j));
     }
     // The same AniList entry; the same show name, as the folders give it or
     // as AniList titles it ("Firefly Wedding" and a "Hotaru no Yomeiri"
@@ -431,46 +586,27 @@ pub fn group(folders: &[Folder], roots: &[String]) -> Vec<Series> {
     let mut first: HashMap<String, usize> = HashMap::new();
     for i in 0..n {
         let f = &folders[i];
-        let names = [show[i].as_str(), f.title.as_str(), f.romaji.as_str()].map(|s| tokens(s).join(" "));
-        let mut keys: Vec<String> = f.anilist.map(|id| format!("id {id}")).into_iter().collect();
-        keys.extend(f.tmdb.as_ref().map(|t| format!("tmdb {t}")));
+        // A folder of extras is no entry's: what was found for "Extra" is
+        // some other show, or another show's extras, too.
+        let extras = matches!(tag(places.own[i]), Some(Tag::Kind(k)) if k.extra());
+        let titles = if extras { ["", ""] } else { [f.title.as_str(), f.romaji.as_str()] };
+        let names = [places.show[i].0.as_str(), titles[0], titles[1]].map(|s| tokens(s).join(" "));
+        let mut keys: Vec<String> = f.anilist.filter(|_| !extras).map(|id| format!("id {id}")).into_iter().collect();
+        keys.extend(f.tmdb.as_ref().filter(|_| !extras).map(|t| format!("tmdb {t}")));
         keys.extend(names.into_iter().filter(|s| s.len() >= 3).map(|s| format!("name {s}")));
         // Anime and Films and TV folders' keys apart: a name of both joins
         // each one's own.
         for k in keys.into_iter().map(|k| if f.films_tv { format!("films {k}") } else { k }) {
             match first.get(&k) {
-                Some(&j) => sets.join(i, j),
+                Some(&j) => sets.join(i, j, false),
                 None => {
                     first.insert(k, i);
                 }
             }
         }
     }
-    // Side by side in a folder that isn't a library folder.
-    let mut kids: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, p) in paths.iter().enumerate() {
-        if let Some(d) = parent(p).filter(|d| !is_root(d)) {
-            kids.entry(d).or_default().push(i);
-        }
-    }
-    for (dir, ks) in &kids {
-        let dir_name = squash(&series_name(last_part(dir)));
-        let related = |i: usize| {
-            let me = squash(&show[i]);
-            tag(own[i]).is_some() || (dir_name.len() >= 3 && me.len() >= 3 && (me.starts_with(&dir_name) || dir_name.starts_with(&me)))
-        };
-        let named: Vec<usize> = ks.iter().copied().filter(|&i| related(i)).collect();
-        for w in named.windows(2) {
-            sets.join(w[0], w[1]);
-        }
-        for (a, &i) in ks.iter().enumerate() {
-            for &j in &ks[a + 1..] {
-                let (x, y) = (tokens(&show[i]), tokens(&show[j]));
-                if x.iter().zip(&y).take_while(|(p, q)| p == q).count() >= 2 {
-                    sets.join(i, j);
-                }
-            }
-        }
+    for (i, j) in places.beside() {
+        sets.join(i, j, places.part(i) && places.part(j) && places.same_show(i, j));
     }
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut slot: HashMap<usize, usize> = HashMap::new();
@@ -482,20 +618,22 @@ pub fn group(folders: &[Folder], roots: &[String]) -> Vec<Series> {
         });
         groups[g].push(i);
     }
-    groups.into_iter().map(|m| series(folders, &paths, &own, &show, m)).collect()
+    groups.into_iter().map(|m| series(folders, &places, m)).collect()
 }
 
 /// One series: its name, each member's part, label and place.
-fn series(folders: &[Folder], paths: &[String], own: &[&str], show: &[String], members: Vec<usize>) -> Series {
+fn series(folders: &[Folder], places: &Places, members: Vec<usize>) -> Series {
+    let (paths, own) = (&places.paths, &places.own);
+    let show: Vec<&str> = places.show.iter().map(|s| s.0.as_str()).collect();
     // The show's name: the words all its folders' show names start with,
     // else the one most of them give.
     let named: Vec<usize> = members.iter().copied().filter(|&i| !show[i].is_empty()).collect();
-    let all: Vec<Vec<String>> = named.iter().map(|&i| tokens(&show[i])).collect();
+    let all: Vec<Vec<String>> = named.iter().map(|&i| tokens(show[i])).collect();
     let k = all.first().map(|f| (0..f.len()).take_while(|&w| all.iter().all(|t| t.get(w) == f.get(w))).count()).unwrap_or(0);
     let name = match named.first() {
-        Some(&i) if k > 0 => first_words(&show[i], k),
-        _ => most(named.iter().map(|&i| Some(tokens(&show[i]).join(" "))))
-            .and_then(|t| named.iter().find(|&&i| tokens(&show[i]).join(" ") == t).map(|&i| show[i].clone()))
+        Some(&i) if k > 0 => first_words(show[i], k),
+        _ => most(named.iter().map(|&i| Some(tokens(show[i]).join(" "))))
+            .and_then(|t| named.iter().find(|&&i| tokens(show[i]).join(" ") == t).map(|&i| show[i].to_string()))
             .unwrap_or_default(),
     };
     let base = tokens(&name);
@@ -508,7 +646,7 @@ fn series(folders: &[Folder], paths: &[String], own: &[&str], show: &[String], m
                 Some(Tag::Kind(k)) => return Part::Kind(k),
                 _ => {}
             }
-            let mine = clean_title(own[i]);
+            let mine = clean_title(unnumbered(own[i]));
             let ts = tokens(&mine);
             if let Some(s) = (0..ts.len()).find_map(|w| season_at(&ts, w).map(|x| x.0)) {
                 return Part::Season(s, String::new());
@@ -602,7 +740,9 @@ fn series(folders: &[Folder], paths: &[String], own: &[&str], show: &[String], m
             (Part::Kind(_), Some(h)) => (rank(&parts[h]), 1, rank(&parts[p])),
             _ => (rank(&parts[p]), 0, (0, 0)),
         };
-        key(a).cmp(&key(b)).then_with(|| labels[a].to_lowercase().cmp(&labels[b].to_lowercase())).then(members[a].cmp(&members[b]))
+        // The number a batch gives its folders goes before the alphabet.
+        let place = |p: usize| numbered(own[members[p]]).0;
+        key(a).cmp(&key(b)).then_with(|| place(a).cmp(&place(b))).then_with(|| labels[a].to_lowercase().cmp(&labels[b].to_lowercase())).then(members[a].cmp(&members[b]))
     });
     let extras: Vec<bool> = order.iter().map(|&p| matches!(parts[p], Part::Kind(k) if k.extra())).collect();
     // Seasons: each number once (two folders of season 1 are one season),
@@ -799,5 +939,118 @@ mod tests {
         // Both in anime folders: one show, as before.
         let anime: Vec<Folder> = folders.iter().map(|f| Folder { films_tv: false, tmdb: None, ..f.clone() }).collect();
         assert_eq!(group(&anime, &["E:\\Tv".to_string(), "F:\\TV".to_string()]).len(), 1);
+    }
+
+    #[test]
+    fn one_shows_folders_share_a_card() {
+        let films_tv = |f: Folder| Folder { films_tv: true, ..f };
+        let tmdb = |id: &str, f: Folder| Folder { tmdb: Some(id.into()), films_tv: true, ..f };
+        let g = "F:\\TV\\Code Geass";
+        let b = "F:\\TV\\Bleach (2004)";
+        let folders = [
+            // Season 1 was matched on AniList by hand, the rest by TMDB.
+            folder(&format!("{g}\\Season 01"), &["S01E01 - Stage 01.mkv"], Some(1575), "TV", "Code Geass: Lelouch of the Rebellion"),
+            films_tv(folder(&format!("{g}\\Season 02"), &["S02E01 - Turn 01.mkv"], None, "", "")),
+            folder(b, &["E001 - The Day I Became a Shinigami.mkv"], Some(269), "TV", "Bleach"),
+            tmdb("tv:30984", folder(&format!("{b}\\special"), &["Bleach - Special 1 - Memories in the Rain.mkv"], None, "TV", "Bleach")),
+            // Seasons of one show, whatever each was taken for.
+            tmdb("tv:1", folder("F:\\TV\\Dark\\Season 1", &["01.mkv"], None, "TV", "Dark")),
+            tmdb("tv:2", folder("F:\\TV\\Dark\\Season 2", &["01.mkv"], None, "TV", "Dark Matter")),
+            // Two shows that start alike, and two of one name.
+            tmdb("tv:3", folder("F:\\TV\\Zombies\\The Walking Dead S01", &["01.mkv"], None, "TV", "The Walking Dead")),
+            tmdb("tv:4", folder("F:\\TV\\Zombies\\The Walking Dead Daryl Dixon S01", &["01.mkv"], None, "TV", "The Walking Dead: Daryl Dixon")),
+            tmdb("tv:5", folder("F:\\TV\\Kenshin\\Kenshin (1996) S01", &["01.mkv"], None, "TV", "Rurouni Kenshin")),
+            tmdb("tv:6", folder("F:\\TV\\Kenshin\\Kenshin (2023) S01", &["01.mkv"], None, "TV", "Rurouni Kenshin")),
+            // Extras that were taken for the same strange thing.
+            folder("F:\\TV\\Tokyo Ghoul", &["Tokyo Ghoul - 01.mkv"], Some(20605), "TV", "Tokyo Ghoul"),
+            folder("F:\\TV\\Tokyo Ghoul\\Extra", &["NCED.mkv"], Some(3525), "OVA", "EXTRA"),
+            folder("F:\\TV\\Lain", &["Lain - 01.mkv"], Some(339), "TV", "Serial Experiments Lain"),
+            folder("F:\\TV\\Lain\\Extra", &["NCOP.mkv"], Some(3525), "OVA", "EXTRA"),
+        ];
+        let members: Vec<Vec<usize>> = group(&folders, &["F:\\TV".to_string()]).iter().map(|x| x.members.clone()).collect();
+        assert_eq!(members, [vec![0, 1], vec![2, 3], vec![4, 5], vec![6], vec![7], vec![8], vec![9], vec![10, 11], vec![12, 13]]);
+    }
+
+    #[test]
+    fn a_numbered_batch_is_one_show() {
+        let t = "F:\\TV\\(CBB) Tokyo Ghoul - The Complete Series (BD 1080p)(Dual-Audio)";
+        let folders = [
+            folder(&format!("{t}\\01. Tokyo Ghoul"), &["Tokyo Ghoul - 01.mkv"], Some(20605), "TV", "Tokyo Ghoul"),
+            folder(&format!("{t}\\01. Tokyo Ghoul\\Extra"), &["NCED.mkv"], None, "", ""),
+            folder(&format!("{t}\\02. Tokyo Ghoul √A"), &["Tokyo Ghoul √A - 01.mkv"], Some(20850), "TV", "Tokyo Ghoul √A"),
+            folder(&format!("{t}\\03. Tokyo Ghoul ~ re (Part 1)"), &["Tokyo Ghoul re - 01.mkv"], Some(100240), "TV", "Tokyo Ghoul:re"),
+            // Numbered, but of other shows.
+            folder("F:\\TV\\Studio Ghibli\\01. Nausicaa", &["Nausicaa.mkv"], Some(572), "MOVIE", "Nausicaä"),
+            folder("F:\\TV\\Studio Ghibli\\02. Laputa", &["Laputa.mkv"], Some(513), "MOVIE", "Laputa"),
+            folder("F:\\TV\\Dark\\01. Season 1", &["01.mkv"], None, "", ""),
+            folder("F:\\TV\\Dark\\02. Season 2", &["01.mkv"], None, "", ""),
+        ];
+        let s = group(&folders, &["F:\\TV".to_string()]);
+        assert_eq!(s.iter().map(|x| x.members.clone()).collect::<Vec<_>>(), [vec![0, 1, 2, 3], vec![4], vec![5], vec![6, 7]]);
+        assert_eq!((s[0].labels.clone(), s[0].name.as_str(), s[0].seasons), (["Tokyo Ghoul", "Tokyo Ghoul · Extras", "√A", "re"].map(String::from).to_vec(), "Tokyo Ghoul", 3));
+        assert_eq!(s[3].labels, ["Season 1", "Season 2"]);
+        // No numbering: the show's name starts with it.
+        assert_eq!(["86 - Eighty Six", "07-Ghost", "2.43 - Seiin", "91 Days", "3. Season"].map(unnumbered), ["86 - Eighty Six", "07-Ghost", "2.43 - Seiin", "91 Days", "3. Season"]);
+    }
+
+    #[test]
+    fn seasons_go_by_what_was_picked_for_their_show() {
+        let roots = ["E:\\Tv".to_string(), "F:\\TV".to_string()];
+        let of = |rows: &[(&str, Option<char>)]| -> String {
+            let keys: Vec<String> = rows.iter().map(|r| r.0.to_string()).collect();
+            let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+            inherited(&keys, &roots, &rows.iter().map(|r| r.1).collect::<Vec<_>>()).into_iter().map(|x| x.unwrap_or('-')).collect()
+        };
+        // The other seasons, and what lies in them.
+        assert_eq!(of(&[("F:\\TV\\Code Geass\\Season 01", Some('a')), ("F:\\TV\\Code Geass\\Season 02", None), ("F:\\TV\\Code Geass\\Season 02\\Extra", None), ("F:\\TV\\Dark", None)]), "aaa-");
+        assert_eq!(of(&[("F:\\TV\\Bleach (2004)", Some('a')), ("F:\\TV\\Bleach (2004)\\special", None)]), "aa");
+        // Releases of one name, in the same library folder only.
+        assert_eq!(of(&[("F:\\TV\\Call.of.the.Night.S01.1080p", Some('a')), ("F:\\TV\\Call.of.the.Night.S03.1080p", None), ("E:\\Tv\\Call of the Night", None)]), "aa-");
+        // Another year is another show; the folder it's in goes first.
+        assert_eq!(of(&[("F:\\TV\\Rurouni Kenshin (2023)", Some('a')), ("F:\\TV\\Rurouni Kenshin (1996)", None)]), "a-");
+        assert_eq!(of(&[("F:\\TV\\One Piece\\Season 1", Some('a')), ("F:\\TV\\One Piece\\Season 2", Some('t')), ("F:\\TV\\One Piece\\Season 2\\Extra", None), ("F:\\TV\\One Piece\\Season 3", None)]), "att-");
+    }
+
+    /// The cards a real library gives. VRV_DATA_DIR: a copy of its data; the
+    /// video folders are only read.
+    #[test]
+    #[ignore]
+    fn cards_of_a_library() {
+        use crate::meta::{MetaStore, Source};
+        let store = crate::library::Store::load();
+        let meta = MetaStore::load(&crate::library::data_dir());
+        let view = store.view();
+        let keys: Vec<&str> = view.shows.iter().map(|s| s.key.as_str()).collect();
+        let manual = |k: &str| meta.shows.get(k).filter(|m| m.manual);
+        let picked: Vec<Option<Source>> = keys.iter().map(|k| manual(k).filter(|m| m.is_matched()).map(|m| m.source)).collect();
+        let films = |k: &str| crate::library::root_of(&store.folders, k).is_some_and(|r| store.library.is_films_tv(r));
+        let from = inherited(&keys, &view.folders, &picked);
+        let folders: Vec<Folder> = view
+            .shows
+            .iter()
+            .zip(&from)
+            .map(|(s, from)| {
+                let m = meta.shows.get(&s.key).filter(|m| m.is_matched());
+                Folder {
+                    key: s.key.clone(),
+                    files: s.episodes.iter().map(|e| e.file.clone()).collect(),
+                    anilist: m.and_then(|m| m.id),
+                    format: m.map(|m| m.format.clone()).unwrap_or_default(),
+                    title: m.map(|m| m.title.clone()).unwrap_or_default(),
+                    romaji: m.map(|m| m.romaji.clone()).unwrap_or_default(),
+                    tmdb: m.and_then(|m| m.tmdb.as_ref()).map(|r| r.tmdb_id().key()),
+                    films_tv: manual(&s.key).map(|m| m.source).or(*from).map_or(films(&s.key), |s| s == Source::Tmdb),
+                }
+            })
+            .collect();
+        let all = group(&folders, &view.folders);
+        println!("{} folders, {} cards", folders.len(), all.len());
+        for g in all {
+            println!("* {} ({} seasons)", g.name, g.seasons);
+            for (&i, l) in g.members.iter().zip(&g.labels) {
+                let f = &folders[i];
+                println!("    {l:<34} {:<9} {:>4} files  {}{}", f.tmdb.clone().unwrap_or(f.anilist.map_or("-".into(), |i| format!("al {i}"))), f.files.len(), f.key, if picked[i].is_none() && from[i].is_some() { "   <- its show's pick" } else { "" });
+            }
+        }
     }
 }

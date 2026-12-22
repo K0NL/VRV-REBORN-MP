@@ -265,6 +265,14 @@ pub fn forward_port(interface: &str) -> Option<Result<u16, String>> {
     Some(torrent::natpmp::proton(gateway, local).map_err(|e| format!("{e:#}")))
 }
 
+/// Whether a file that wasn't chosen is a torrent's leftover, not one you had
+/// before: rqbit makes its files sparse, and older ones could be empty.
+pub fn made_by_a_torrent(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const SPARSE: u32 = 0x200;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && (m.len() == 0 || m.file_attributes() & SPARSE != 0))
+}
+
 fn key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
@@ -275,9 +283,12 @@ impl Torrents {
         self.files.clear();
         for t in &statuses {
             for f in &t.files {
+                // One you didn't choose isn't hidden for what nobody knows: it
+                // can be an episode you had before.
+                let complete = f.len > 0 && (f.done >= f.len || !t.known && !f.wanted);
                 self.files.insert(
                     key(&t.folder.join(&f.path)),
-                    FileRef { id: t.id, index: f.index, wanted: f.wanted, complete: f.len > 0 && f.done >= f.len, stream: t.stream },
+                    FileRef { id: t.id, index: f.index, wanted: f.wanted, complete, stream: t.stream },
                 );
             }
         }
@@ -591,6 +602,21 @@ mod tests {
 
     fn listing(files: &[&str]) -> torrent::Listing {
         torrent::Listing::for_test(files.iter().enumerate().map(|(i, p)| torrent::FileEntry { index: i, path: p.to_string(), len: 1000 }).collect())
+    }
+
+    /// Off the list, a file you didn't choose goes only if a torrent made it.
+    #[test]
+    fn leftovers_and_files_of_your_own() {
+        let dir = std::env::temp_dir().join(format!("vrv-leftovers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = |n: &str, b: &[u8]| {
+            std::fs::write(dir.join(n), b).unwrap();
+            dir.join(n)
+        };
+        let (mine, empty, part) = (f("mine.mkv", b"mine"), f("empty.mkv", b""), f("part.mkv", b"part"));
+        assert!(std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&part).output().unwrap().status.success());
+        assert_eq!((made_by_a_torrent(&mine), made_by_a_torrent(&empty), made_by_a_torrent(&part), made_by_a_torrent(&dir)), (false, true, true, false));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
