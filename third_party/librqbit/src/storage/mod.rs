@@ -181,6 +181,12 @@ pub trait TorrentStorage: Send + Sync {
         Ok(())
     }
 
+    /// VRV: the file was chosen, so it has to be there under its own name. Gives whether it
+    /// wasn't before. A storage that has every file from the start does nothing.
+    fn want_file(&self, _file_id: usize) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
     /// VRV: the bytes `offset..offset + len` of a file are no longer needed, because a
     /// stream cache forgot the piece they belong to. Give their space back if the storage
     /// can. Reading them afterwards may return anything. The default keeps them.
@@ -233,6 +239,10 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
 
     fn on_piece_completed(&self, piece_id: ValidPieceIndex) -> anyhow::Result<()> {
         (**self).on_piece_completed(piece_id)
+    }
+
+    fn want_file(&self, file_id: usize) -> anyhow::Result<bool> {
+        (**self).want_file(file_id)
     }
 
     fn discard(&self, file_id: usize, offset: u64, len: u64) -> anyhow::Result<()> {

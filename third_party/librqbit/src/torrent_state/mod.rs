@@ -45,7 +45,7 @@ use crate::file_info::FileInfo;
 use crate::limits::LimitsConfig;
 use crate::session::TorrentId;
 use crate::spawn_utils::BlockingSpawner;
-use crate::storage::BoxStorageFactory;
+use crate::storage::{BoxStorageFactory, TorrentStorage};
 use crate::stream_connect::StreamConnector;
 use crate::torrent_state::stats::LiveStats;
 use crate::type_aliases::FileInfos;
@@ -640,9 +640,11 @@ impl ManagedTorrent {
             ManagedTorrentState::Error(_) => {}
             ManagedTorrentState::None => {}
             ManagedTorrentState::Paused(p) => {
+                want_files(&metadata.file_infos, &p.files, only_files)?;
                 p.update_only_files(only_files)?;
             }
             ManagedTorrentState::Live(l) => {
+                want_files(&metadata.file_infos, &l.files, only_files)?;
                 l.update_only_files(only_files)?;
             }
         };
@@ -650,6 +652,20 @@ impl ManagedTorrent {
         g.only_files = Some(only_files.iter().copied().collect());
         Ok(())
     }
+}
+
+/// VRV: files that are chosen later get their own name and length then.
+fn want_files(
+    infos: &FileInfos,
+    files: &dyn TorrentStorage,
+    only_files: &HashSet<usize>,
+) -> anyhow::Result<()> {
+    for (idx, fi) in infos.iter().enumerate() {
+        if only_files.contains(&idx) && !fi.attrs.padding && files.want_file(idx)? {
+            files.ensure_file_length(idx, fi.len)?;
+        }
+    }
+    Ok(())
 }
 
 pub type ManagedTorrentHandle = Arc<ManagedTorrent>;

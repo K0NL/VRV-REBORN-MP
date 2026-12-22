@@ -301,9 +301,10 @@ impl Torrents {
         self.file(path).filter(|f| f.stream || (f.wanted && !f.complete))
     }
 
-    /// A torrent's file you didn't choose (an empty or partial file on disk).
+    /// A torrent's file you didn't choose, unless all of it is there (an
+    /// episode you had before).
     pub fn hidden(&self, path: &str) -> bool {
-        self.file(path).is_some_and(|f| !f.wanted)
+        self.file(path).is_some_and(|f| !f.wanted && !f.complete)
     }
 
     // ------------------------------------------------------------ page views

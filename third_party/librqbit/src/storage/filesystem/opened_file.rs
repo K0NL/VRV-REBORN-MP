@@ -132,9 +132,12 @@ fn pwrite_all_unvectored(
 
 #[derive(Default, Debug)]
 struct OpenedFileLocked {
-    #[allow(unused)]
     path: PathBuf,
     fd: Option<File>,
+    // VRV: what a file that wasn't chosen is called as long as only pieces of the files
+    // beside it reach into it, and whether it's there under that name now.
+    part: PathBuf,
+    in_part: bool,
     #[cfg(windows)]
     tried_marking_sparse: bool,
 }
@@ -153,6 +156,17 @@ impl DerefMut for OpenedFileLocked {
     }
 }
 
+/// VRV: opens a file as it is; `new` makes it if it isn't there.
+pub(crate) fn open(path: &std::path::Path, new: bool) -> anyhow::Result<File> {
+    std::fs::OpenOptions::new()
+        .create(new)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("error opening {path:?} in read/write mode"))
+}
+
 #[derive(Debug)]
 pub(crate) struct OpenedFile {
     file: RwLock<OpenedFileLocked>,
@@ -164,10 +178,67 @@ impl OpenedFile {
             file: RwLock::new(OpenedFileLocked {
                 path,
                 fd: Some(f),
-                #[cfg(windows)]
-                tried_marking_sparse: false,
+                ..Default::default()
             }),
         }
+    }
+
+    /// VRV: a file that isn't there under its own name: `f` is its part, if it has one.
+    pub fn new_part(path: PathBuf, part: PathBuf, f: Option<File>) -> Self {
+        Self {
+            file: RwLock::new(OpenedFileLocked {
+                path,
+                in_part: f.is_some(),
+                fd: f,
+                part,
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// VRV: gives the file its own name. True if it hadn't it before. Nothing is written
+    /// over: another file of this name is an error.
+    pub fn want(&self) -> anyhow::Result<bool> {
+        let mut g = self.file.write();
+        // Padding, given away (take_clone), or there already.
+        if g.path.as_os_str().is_empty() || g.fd.is_some() && !g.in_part {
+            return Ok(false);
+        }
+        if let Some(d) = g.path.parent() {
+            std::fs::create_dir_all(d).with_context(|| format!("error creating {d:?}"))?;
+        }
+        if g.path.try_exists()? {
+            anyhow::bail!("{:?} is there already", g.path);
+        }
+        if g.in_part {
+            // A virus scanner may look at it for a moment.
+            let mut tries = 0;
+            while let Err(e) = std::fs::rename(&g.part, &g.path) {
+                tries += 1;
+                if tries == 10 {
+                    return Err(e).with_context(|| format!("error renaming {:?}", g.part));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            g.in_part = false;
+        } else {
+            let f = open(&g.path, true)?;
+            g.fd = Some(f);
+        }
+        Ok(true)
+    }
+
+    /// VRV: before something is written: a file that wasn't chosen begins as a part.
+    pub fn begin(&self) -> anyhow::Result<()> {
+        if self.file.read().fd.is_some() {
+            return Ok(());
+        }
+        let mut g = self.file.write();
+        if g.fd.is_none() && !g.part.as_os_str().is_empty() {
+            let f = open(&g.part, true)?;
+            (g.fd, g.in_part) = (Some(f), true);
+        }
+        Ok(())
     }
 
     pub fn new_dummy() -> Self {

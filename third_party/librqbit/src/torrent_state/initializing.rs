@@ -272,6 +272,7 @@ impl TorrentStateInitializing {
                         if fi.attrs.padding {
                             continue;
                         }
+                        self.files.want_file(idx)?;
                         if let Err(err) = self.files.ensure_file_length(idx, fi.len) {
                             warn!(
                                 id=?self.shared.id, info_hash = ?self.shared.info_hash,

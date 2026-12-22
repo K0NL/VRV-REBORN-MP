@@ -657,9 +657,12 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<(PathBuf, u64)>) {
                 walk(&p, depth + 1, out);
             }
         } else if p.extension().is_some_and(|x| VIDEO_EXT.contains(&x.to_string_lossy().to_lowercase().as_str())) {
-            let added = e
-                .metadata()
-                .ok()
+            let m = e.metadata().ok();
+            // A download's placeholder. (A link has no size of its own.)
+            if ft.is_file() && m.as_ref().is_some_and(|m| m.len() == 0) {
+                continue;
+            }
+            let added = m
                 .and_then(|m| m.created().or_else(|_| m.modified()).ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());

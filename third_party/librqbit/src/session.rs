@@ -1418,8 +1418,18 @@ impl Session {
                 minfo.clone(),
                 metadata.clone(),
                 only_files.clone(),
-                self.spawner
-                    .block_in_place(|| minfo.storage_factory.create_and_init(&minfo, &metadata))?,
+                self.spawner.block_in_place(|| {
+                    let files = minfo.storage_factory.create_and_init(&minfo, &metadata)?;
+                    // VRV: what's chosen is there as soon as the torrent is.
+                    for (idx, fi) in metadata.file_infos.iter().enumerate() {
+                        if !fi.attrs.padding
+                            && only_files.as_ref().is_none_or(|o| o.contains(&idx))
+                        {
+                            files.want_file(idx)?;
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(files)
+                })?,
                 false,
             ));
             let handle = Arc::new(ManagedTorrent {

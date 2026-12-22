@@ -142,6 +142,10 @@ impl<U: TorrentStorage> TorrentStorage for WriteThroughCacheStorage<U> {
         self.underlying.on_piece_completed(piece_index)
     }
 
+    fn want_file(&self, file_id: usize) -> anyhow::Result<bool> {
+        self.underlying.want_file(file_id)
+    }
+
     fn discard(&self, file_id: usize, offset: u64, len: u64) -> anyhow::Result<()> {
         self.underlying.discard(file_id, offset, len)
     }

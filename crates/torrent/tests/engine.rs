@@ -808,3 +808,71 @@ fn stream_mode_subtitles_come_from_what_is_fetched() {
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(seed_dir);
 }
+
+/// The names in a folder, in order: a part's as "~C.mkv".
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    for n in &mut v {
+        if n.ends_with(".vrvpart") {
+            *n = format!("~{}", n.rsplitn(3, '.').last().unwrap());
+        }
+    }
+    v.sort();
+    v
+}
+
+/// Files that weren't chosen aren't made: what of them comes along with the
+/// others is kept under a name no program takes for a video.
+#[test]
+fn only_the_chosen_files_are_made() {
+    let seed_dir = temp_dir("seed-chosen");
+    let files = [("A.mkv", 700_001), ("B.mkv", 900_003), ("C.mkv", 600_000), ("D.mkv", 2_000_000)];
+    let s = batch_seeder(&seed_dir, "Batch", &files);
+    let part = |i: usize| {
+        let at: usize = files[..i].iter().map(|f| f.1).sum();
+        &s.data[at..at + files[i].1]
+    };
+    let (engine, root) = engine("chosen");
+    // The show's folder, with an episode of its own in it.
+    let show = root.join("Show");
+    std::fs::create_dir_all(&show).unwrap();
+    std::fs::write(show.join("Z.mkv"), b"mine").unwrap();
+    let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
+    listing.peers.push(s.session.listen_addr().unwrap());
+    let id = engine.add(&listing, &[1], Some(&show)).unwrap();
+    assert!(show.join("B.mkv").is_file(), "there as soon as it's added");
+    wait_for("the chosen file", 60, || engine.status(id).unwrap().finished());
+    assert_eq!(names(&show), ["B.mkv", "Z.mkv", "~A.mkv", "~C.mkv"], "D wasn't touched, A and C only by pieces of B");
+    assert!(std::fs::read(show.join("B.mkv")).unwrap() == part(1));
+
+    // One more is chosen: it gets its own name, and the rest of it comes.
+    engine.add(&listing, &[0], None).unwrap();
+    assert_eq!(names(&show), ["A.mkv", "B.mkv", "Z.mkv", "~C.mkv"]);
+    wait_for("the other file", 60, || engine.status(id).unwrap().finished());
+    assert!(std::fs::read(show.join("A.mkv")).unwrap() == part(0) && std::fs::read(show.join("B.mkv")).unwrap() == part(1));
+
+    // Started again, it goes on with what it has: nobody else is there now.
+    engine.shutdown();
+    drop(engine);
+    let mut cfg = Config::new(root.join("downloads"), root.join("state"));
+    cfg.interface = Some(loopback());
+    cfg.dht = false;
+    let engine = Engine::start(&cfg).unwrap();
+    let id = engine.find(&listing.info_hash).unwrap();
+    wait_for("the check", 30, || engine.status(id).unwrap().finished());
+    assert_eq!(names(&show), ["A.mkv", "B.mkv", "Z.mkv", "~C.mkv"]);
+
+    // Off the list, the finished files stay, and nothing else of it.
+    engine.remove(id, false).unwrap();
+    assert_eq!(names(&show), ["A.mkv", "B.mkv", "Z.mkv"]);
+    // Once more with its files: only its own go.
+    let id = engine.add(&listing, &[1, 2], Some(&show)).unwrap();
+    wait_for("the third file", 60, || engine.status(id).unwrap().finished());
+    assert!(std::fs::read(show.join("C.mkv")).unwrap() == part(2));
+    engine.remove(id, true).unwrap();
+    assert_eq!(names(&show), ["Z.mkv"]);
+    engine.shutdown();
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(seed_dir);
+}

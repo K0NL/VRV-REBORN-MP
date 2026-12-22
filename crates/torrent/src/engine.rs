@@ -20,6 +20,7 @@ use anyhow::{Context, Result, bail};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::DhtPersistenceConfig;
 use librqbit::limits::LimitsConfig;
+use librqbit::storage::filesystem::part_path;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerMode,
     ListenerOptions, ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig,
@@ -732,7 +733,12 @@ impl Engine {
             .map(|h| h.output_folder().to_path_buf())
             .filter(|f| is_under(f, &self.stream_dir));
         let delete_files = delete_files || cache.is_some();
+        // What's left of files that weren't chosen goes in any case.
+        let parts: Vec<PathBuf> = self.status(id).map_or(Vec::new(), |s| s.files.iter().map(|f| part_path(&s.folder, &s.info_hash, f.index, Path::new(&f.path))).collect());
         self.rt.block_on(self.session.delete(TorrentIdOrHash::Id(id.0), delete_files))?;
+        for p in parts {
+            let _ = std::fs::remove_file(p);
+        }
         if let Some(folder) = cache {
             let _ = std::fs::remove_dir_all(folder);
         }
