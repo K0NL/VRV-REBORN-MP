@@ -57,6 +57,9 @@ pub struct Store {
     /// Discover's films and TV (TMDB).
     #[serde(default)]
     pub discover: DiscoverPrefs,
+    /// Settings > Media server.
+    #[serde(default)]
+    pub server: ServerPrefs,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -276,6 +279,22 @@ impl Default for TorrentPrefs {
     }
 }
 
+/// Settings > Media server (server.rs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerPrefs {
+    #[serde(default)]
+    pub on: bool,
+    /// It goes on when VRV closes.
+    #[serde(default = "yes")]
+    pub keep: bool,
+}
+
+impl Default for ServerPrefs {
+    fn default() -> Self {
+        Self { on: false, keep: true }
+    }
+}
+
 /// Discover: your own TMDB key (Settings > Show info), used before the one
 /// VRV's installer carries.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -313,6 +332,7 @@ impl Default for SubtitlePrefs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UiPrefs {
     pub volume: f32,
     pub muted: bool,
@@ -436,12 +456,40 @@ pub fn data_dir() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("VRV-REBORN")
 }
 
+/// What's saved in a file of VRV's, None when there's nothing yet. A file
+/// that's there and can't be read (cut short when the PC lost power, say)
+/// would be written over, and with it what was watched or matched by hand. So
+/// it's kept aside, and the one VRV last opened fine is used.
+pub(crate) fn read_kept<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let beside = |what: &str| path.with_file_name(format!("{}.{what}.json", path.file_stem().unwrap_or_default().to_string_lossy()));
+    let good = beside("last-good");
+    // Another program (a virus scanner, a backup) can hold it a moment.
+    let mut tries = 0;
+    let bytes = loop {
+        match std::fs::read(path) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) if tries < 20 => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => break Vec::new(),
+        }
+        tries += 1;
+    };
+    if let Ok(v) = serde_json::from_slice(&bytes) {
+        let _ = std::fs::copy(path, &good);
+        return Some(v);
+    }
+    if let Some(aside) = (1..100).map(|n| beside(&format!("unreadable-{n}"))).find(|p| !p.exists()) {
+        let _ = std::fs::copy(path, aside);
+    }
+    serde_json::from_slice(&std::fs::read(&good).ok()?).ok()
+}
+
 impl Store {
     pub fn load() -> Self {
         let dir = data_dir();
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("library.json");
-        let mut s: Store = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut s: Store = read_kept(&path).unwrap_or_default();
         s.path = path;
         s
     }
@@ -535,10 +583,11 @@ impl Store {
             // Season first (a folder can hold S01 and S03 files), then episode.
             s.episodes.sort_by(|a, b| {
                 let season = |e: &Episode| Path::new(&e.file).file_stem().and_then(|n| season_number(&n.to_string_lossy())).unwrap_or(0);
-                season(a).cmp(&season(b)).then_with(|| match (a.number, b.number) {
-                    (Some(x), Some(y)) if x != y => x.cmp(&y),
-                    _ => natural_cmp(&a.file, &b.file),
-                })
+                // Files without a number go last. By name with some files and
+                // by number with others they'd have no order at all, and
+                // sorting ends the program when it notices.
+                let number = |e: &Episode| (e.number.is_none(), e.number);
+                season(a).cmp(&season(b)).then_with(|| number(a).cmp(&number(b))).then_with(|| natural_cmp(&a.file, &b.file))
             });
         }
         shows.sort_by(|a, b| natural_cmp(&a.title.to_lowercase(), &b.title.to_lowercase()));
@@ -790,6 +839,47 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
+    /// Its own folder for one test, gone when it ends.
+    struct Kept(std::path::PathBuf);
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_damaged_library_is_kept_aside_and_the_last_good_one_used() {
+        let d = Kept(std::env::temp_dir().join(format!("vrv-library-{}", std::process::id())));
+        std::fs::create_dir_all(&d.0).unwrap();
+        let (f, good, aside) = (d.0.join("library.json"), d.0.join("library.last-good.json"), d.0.join("library.unreadable-1.json"));
+        let read = |f: &std::path::Path| super::read_kept::<super::Store>(f).unwrap_or_default();
+        // Nothing yet: an empty library, and nothing is made up.
+        assert!(read(&f).folders.is_empty() && !good.exists());
+        let mut s = super::Store { folders: vec!["D:\\anime".into()], path: f.clone(), ..Default::default() };
+        s.progress.insert("a".into(), super::Progress { pos: 5.0, dur: 9.0, updated: 1, watched: false });
+        s.save();
+        assert_eq!(read(&f).progress.len(), 1);
+        // Cut short: what was there stays beside it, what was watched is back.
+        let whole = std::fs::read(&f).unwrap();
+        std::fs::write(&f, &whole[..whole.len() / 2]).unwrap();
+        let back = read(&f);
+        assert_eq!((back.folders.len(), back.progress.len()), (1, 1));
+        assert_eq!(std::fs::read(&aside).unwrap().len(), whole.len() / 2);
+        // Zeros, as a power cut can leave: a second one is kept, too.
+        std::fs::write(&f, vec![0; 700]).unwrap();
+        assert_eq!(read(&f).progress.len(), 1);
+        assert!(d.0.join("library.unreadable-2.json").is_file());
+        // Taken away on purpose: VRV starts afresh.
+        std::fs::remove_file(&f).unwrap();
+        assert!(read(&f).folders.is_empty());
+    }
+
+    #[test]
+    fn window_and_volume_may_be_missing() {
+        let s: super::Store = serde_json::from_str(r#"{"folders":["D:\\anime"],"ui":{"muted":true}}"#).unwrap();
+        assert!(s.ui.muted && s.ui.volume == 1.0 && s.ui.window.is_none() && s.folders.len() == 1);
+    }
+
     use super::*;
     #[test]
     fn episode_numbers() {
@@ -820,6 +910,22 @@ mod tests {
             let eps: usize = v.shows.iter().map(|s| s.episodes.len()).sum();
             println!("scan {round}: {} folders, {} shows, {eps} episodes in {:?}", s.folders.len(), v.shows.len(), t.elapsed());
         }
+    }
+
+    /// Loose files of many shows, some with a number and some without.
+    #[test]
+    fn a_folder_with_mixed_names_has_an_order() {
+        let dir = std::env::temp_dir().join(format!("vrv-mixed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..60 {
+            let show = ["Zeta", "Alpha", "Mid", "Beta"][i % 4];
+            let name = if i % 3 == 0 { format!("{show} film {}x.mkv", (b'a' + (i % 26) as u8) as char) } else { format!("{show} - {:02}.mkv", (i * 7) % 24 + 1) };
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let v = Store { folders: vec![dir.to_string_lossy().into_owned()], ..Default::default() }.view();
+        let _ = std::fs::remove_dir_all(&dir);
+        let numbers: Vec<Option<u32>> = v.shows[0].episodes.iter().map(|e| e.number).collect();
+        assert!(numbers.is_sorted_by_key(|n| (n.is_none(), *n)) && numbers.contains(&None) && numbers.contains(&Some(2)), "{numbers:?}");
     }
 
     #[test]

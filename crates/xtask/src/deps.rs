@@ -5,7 +5,7 @@
 //!   dovi:   cargo-c 0.10.26 + libdovi 3.4.0 (dovi_tool @ pinned commit)
 use std::process::Command;
 
-use crate::util::{copy, mkdir, run as sh};
+use crate::util::{copy, mkdir, neutral_paths, run as sh};
 use crate::{Args, Result};
 
 const VCPKG_COMMIT: &str = "30ef65cad98f08e7197c9a1656fbd871bcb72f2d"; // = vcpkg.json builtin-baseline
@@ -57,6 +57,7 @@ pub fn run(args: &Args) -> Result {
             sh(
                 Command::new("cargo")
                     .current_dir(root.join(r"sdk-src\dovi_tool\dolby_vision"))
+                    .env("CARGO_ENCODED_RUSTFLAGS", neutral_paths(&root.join("sdk-src"), "src"))
                     .args(["cinstall", "--release", "--locked", "--prefix"])
                     .arg(&prefix)
                     .args(["--library-type", "cdylib"]),

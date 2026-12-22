@@ -217,7 +217,7 @@ pub enum MetaEvent {
 impl MetaStore {
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join("metadata.json");
-        let mut s: MetaStore = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| MetaStore { enabled: true, ..Default::default() });
+        let mut s: MetaStore = crate::library::read_kept(&path).unwrap_or_else(|| MetaStore { enabled: true, ..Default::default() });
         s.path = path;
         s.cache_dir = data_dir.join("meta");
         s

@@ -7,6 +7,8 @@
 //!                                            install + verify the NVIDIA runtimes, NGX identity
 //!   cargo xtask icon                         render ui/brand/vrv.ico and icon-256.png
 //!   cargo xtask package [--installer]        stage the app folder (+ Inno Setup installer)
+//!       --public  without NVIDIA's files     --version 2026.12.22
+//!       --server <folder>  puts VRV Server in  --out <folder>
 //!   cargo xtask testplayer [video] [--preset 0-4]
 //!
 //! Common option: --root <dir> (default C:\anime-build, the Veyra build tree).
@@ -68,7 +70,7 @@ fn main() {
         std::process::exit(2);
     }
     let task = raw.remove(0);
-    let args = Args::parse(raw, &["root", "targets", "rtx-sdk-zip", "vfx-wheel", "out", "preset", "version"]);
+    let args = Args::parse(raw, &["root", "targets", "rtx-sdk-zip", "vfx-wheel", "out", "preset", "version", "server"]);
     let result = match task.as_str() {
         "deps" => deps::run(&args),
         "engine" => engine::run(&args),

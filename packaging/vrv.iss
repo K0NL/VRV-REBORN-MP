@@ -60,6 +60,11 @@ Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs crea
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
+#if FileExists(Stage + "\server\VRV Server.exe")
+; The media server by itself, for a PC that only serves. It's the same one as
+; VRV's (Settings > Media server), with the same data.
+Name: "{group}\VRV Server"; Filename: "{app}\server\VRV Server.exe"; WorkingDir: "{app}\server"
+#endif
 
 ; File Explorer: VRV in "Open with" for video files, and in Settings > Apps >
 ; Default apps. Nothing becomes VRV's on its own: you choose that (Open with >
@@ -106,3 +111,60 @@ Type: filesandordirs; Name: "{app}\runtime_local"
 Type: filesandordirs; Name: "{app}\ui"
 
 #include "update.iss"
+
+#define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
+[Code]
+{ The media server keeps running when VRV is closed. It has to end before its
+  files, and those of the RTX program it uses, can be replaced or removed;
+  one that ran is started again after an update. }
+var
+  ServerRan: Boolean;
+
+function Server(): String;
+begin
+  Result := ExpandConstant('{app}\server\VRV Server.exe');
+end;
+
+function ServerData(): String;
+begin
+  Result := '--data "' + ExpandConstant('{userappdata}\VRV-REBORN\server') + '"';
+end;
+
+function StopServer(): Boolean;
+var
+  Code: Integer;
+begin
+  Result := False;
+  if FileExists(Server()) then
+    if Exec(Server(), ServerData() + ' --stop', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Result := Code = 0;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  ServerRan := StopServer();
+  Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+begin
+  if (CurStep = ssPostInstall) and ServerRan and FileExists(Server()) then
+    Exec(Server(), ServerData() + ' --app "' + ExpandConstant('{userappdata}\VRV-REBORN') + '" --quiet', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    StopServer();
+    { It may have been set to start with Windows: this one, not a copy of the
+      server that lies somewhere else. }
+    if RegQueryStringValue(HKEY_CURRENT_USER, '{#RunKey}', 'VRV Server', Command) then
+      if Pos(Lowercase(ExpandConstant('{app}\server\')), Lowercase(Command)) > 0 then
+        RegDeleteValue(HKEY_CURRENT_USER, '{#RunKey}', 'VRV Server');
+  end;
+end;

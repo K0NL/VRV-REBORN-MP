@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::util::{app_dir, copy, copy_tree, mkdir, run as run_cmd, today};
+use crate::util::{app_dir, copy, copy_tree, mkdir, neutral_paths, run as run_cmd, today};
 use crate::{Args, Result, msvc};
 
 /// The key in tmdb-key.txt: its first line with text, without the spaces and
@@ -62,7 +62,8 @@ pub fn run(args: &Args) -> Result {
     // --version also goes into the exe (VRV_VERSION): Settings > Updates
     // compares it with GitHub's latest release.
     let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build.current_dir(&app).args(["build", "-p", "vrv", "--release"]);
+    build.current_dir(&app).args(["build", "-p", "vrv", "-p", "enhance", "--release"]);
+    build.env("CARGO_ENCODED_RUSTFLAGS", neutral_paths(&app, "vrv"));
     match args.value("version") {
         Some(v) => build.env("VRV_VERSION", v),
         None => build.env_remove("VRV_VERSION"),
@@ -89,6 +90,22 @@ pub fn run(args: &Args) -> Result {
 
     // 2. Exe + DLLs (skipping copies moved aside while an older one was running).
     copy(&rel.join("vrv-reborn.exe"), &stage.join("vrv-reborn.exe"))?;
+    // Enhanced streams for VRV Server: beside the app, whose engine DLLs,
+    // shaders and NVIDIA files it uses. The server is in server\ and looks here.
+    copy(&rel.join("vrv-enhance.exe"), &stage.join("vrv-enhance.exe"))?;
+    // VRV Server, a program of its own that isn't in this repository:
+    // --server <its folder>, as its own release tool makes it.
+    match args.value("server").map(PathBuf::from) {
+        Some(from) => {
+            for needed in ["VRV Server.exe", "ffmpeg.exe", "ffprobe.exe", r"licenses\VRV-Server.txt", r"licenses\THIRD-PARTY.txt", r"licenses\FFmpeg.txt"] {
+                if !from.join(needed).is_file() {
+                    return Err(format!("{} is missing: the server isn't packed without it", from.join(needed).display()));
+                }
+            }
+            copy_tree(&from, &stage.join("server"), &["*.pdb"])?;
+        }
+        None => eprintln!("without the media server (--server <its folder> puts it in)"),
+    }
     for entry in std::fs::read_dir(&rel).map_err(|e| e.to_string())?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let lower = name.to_ascii_lowercase();
@@ -185,8 +202,15 @@ pub fn run(args: &Args) -> Result {
              Source code and the changes made to Veyra: https://github.com/K0NL/VRV-REBORN-MP\r\n\
              Video engine: Veyra (GPL-3.0, github.com/Likely7/Veyra-NRVideo). Interface:\r\n\
              Slint (GPL-3.0). Licences of everything included: licenses\\.\r\n\
-             Unofficial personal project; not affiliated with Crunchyroll or NVIDIA.\r\n",
-            today()
+             {}Unofficial personal project; not affiliated with Crunchyroll or NVIDIA.\r\n",
+            today(),
+            if args.value("server").is_some() {
+                "The media server (server\\VRV Server.exe, Settings > Media server) is a program\r\n\
+                 of its own with a licence of its own: server\\licenses\\VRV-Server.txt. FFmpeg\r\n\
+                 (LGPL) is beside it: server\\licenses\\FFmpeg.txt.\r\n"
+            } else {
+                ""
+            }
         )
     } else {
         format!(

@@ -165,6 +165,12 @@ export struct RenameView {
 // Settings > Appearance: your own picture behind the pages. dim: 0 (as it
 // is) to 0.9; busy while a new one is read; error when one couldn't be.
 export struct BgView { on: bool, name: string, dim: float, busy: bool, error: string }
+// Settings > Media server. there: its program is part of this copy of VRV.
+// state: 0 off, 1 starting, 2 wants its password (set up in the browser),
+// 3 runs, 4 should run but doesn't. code: a QR code is shown.
+export struct ServerView {
+    there: bool, on: bool, state: int, status: string, note: string, addresses: [string], watching: [string],
+    code: bool, code-address: string, keep: bool, with-windows: bool }
 
 // ---- Discover (AniList, TMDB) and finding a show's episodes with search plugins ----
 export struct DiscoverRow { title: string, shows: [ShowCard] }

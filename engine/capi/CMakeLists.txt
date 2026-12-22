@@ -4,9 +4,14 @@
 set(VEYRA_UI_DIR "${CMAKE_SOURCE_DIR}/apps/veyra/ui")
 add_library(veyra_capi SHARED
   src/veyra_capi.cpp
+  # An enhanced stream for vrv-enhance.exe (include/veyra_stream.h).
+  src/veyra_stream.cpp
+  src/stream_encoder.cpp
   # Veyra's own subtitle renderer (layered window over the video), reused as-is.
   "${VEYRA_UI_DIR}/SubtitleOverlay.cpp")
 target_include_directories(veyra_capi PUBLIC include PRIVATE "${VEYRA_UI_DIR}")
+# NVENC headers, where Veyra has them.
+target_include_directories(veyra_capi PRIVATE "${VEYRA_NVENC_HEADERS_ROOT}/include")
 target_compile_features(veyra_capi PRIVATE cxx_std_20)
 target_compile_options(veyra_capi PRIVATE /utf-8)
 target_compile_definitions(veyra_capi PRIVATE VEYRA_CAPI_BUILD=1 NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)

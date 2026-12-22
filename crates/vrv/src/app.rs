@@ -20,6 +20,7 @@ use crate::art::{self, ArtCache, Kind};
 use crate::discover;
 use crate::library::{self, Store};
 use crate::meta::{self, MetaEvent, MetaStore};
+use crate::moved;
 use crate::presets::{self, PRESETS};
 use crate::rename;
 use crate::series;
@@ -30,12 +31,28 @@ use crate::video::{VideoEvent, VideoWindow};
 use crate::{
     AudioOut, BgView, ChainNode, ChainRow, ChipItem, ContinueCard, ControlsWindow, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
     Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, Spotlight, SubView, TmdbInfo, TrackItem,
-    UpdateView,
+    ServerView, UpdateView,
     VrrView,
 };
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Whether the media server is switched on, for the thread that follows it.
+static SERVER_ON: AtomicBool = AtomicBool::new(false);
+
+/// The media server's QR code, with the white edge cameras need.
+fn qr_image(l: &crate::server::Link) -> slint::Image {
+    let (n, dark) = (l.size + 8, l.squares.as_bytes());
+    let mut b = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(n as u32, n as u32);
+    for (i, p) in b.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = ((i % n).wrapping_sub(4), (i / n).wrapping_sub(4));
+        let on = x < l.size && y < l.size && dark.get(y * l.size + x) == Some(&b'1');
+        let v = if on { 0 } else { 255 };
+        *p = slint::Rgb8Pixel { r: v, g: v, b: v };
+    }
+    slint::Image::from_rgb8(b)
 }
 
 /// Runs `f` with the app. A call made while the app is already busy (for
@@ -656,6 +673,13 @@ pub struct App {
     torrent_intent: Option<(String, crate::discover::Intent)>,
     /// Settings > Updates.
     updater: crate::update::Updater,
+    /// Settings > Media server: what it said last (None: it doesn't run),
+    /// since when it was switched on, and the QR code shown (with how many
+    /// devices were signed in then, and until when it works).
+    server: Option<crate::server::State>,
+    server_since: Instant,
+    server_error: Option<String>,
+    server_code: Option<(crate::server::Link, usize, Instant)>,
     /// Settings > Appearance: a picture is being read; why the last one
     /// couldn't be.
     bg_busy: bool,
@@ -673,6 +697,71 @@ fn rekey<V>(map: &mut std::collections::BTreeMap<String, V>, done: &[rename::Ite
     let moves: Vec<(String, String)> = map.keys().filter_map(|k| rename::moved(done, k).map(|to| (k.clone(), to))).collect();
     let taken: Vec<(String, V)> = moves.into_iter().filter_map(|(from, to)| map.remove(&from).map(|v| (to, v))).collect();
     map.extend(taken);
+}
+
+/// What VRV remembers of videos that were moved or renamed outside VRV goes
+/// along to where they are now (moved.rs). `files`: the library's videos.
+fn follow(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta::ShowMeta>, files: &[String]) -> moved::Moves {
+    let mut all = moved::Moves::default();
+    // A show that came along can be what tells where another folder's is.
+    for _ in 0..3 {
+        let m = follow_once(store, shows, files);
+        if m == moved::Moves::default() {
+            break;
+        }
+        all.files.extend(m.files);
+        all.shows.extend(m.shows);
+    }
+    all
+}
+
+fn follow_once(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta::ShowMeta>, files: &[String]) -> moved::Moves {
+    let mut noted: Vec<String> = store.show_settings.keys().chain(store.show_tracks.keys()).chain(shows.keys()).cloned().collect();
+    noted.sort_unstable();
+    noted.dedup();
+    // Your Fix match pick is worth more than what VRV matched by itself, and
+    // a search that found nothing is worth nothing.
+    let better = |shows: &std::collections::BTreeMap<String, meta::ShowMeta>, a: &str, b: &str| match (shows.get(a), shows.get(b)) {
+        (Some(x), Some(y)) => !y.manual && (x.manual || x.is_matched() && !y.is_matched()),
+        (Some(x), None) => x.manual || x.is_matched(),
+        _ => false,
+    };
+    let found = {
+        let title = |k: &str| {
+            let m = shows.get(k).filter(|m| m.is_matched())?;
+            m.tmdb.as_ref().map(|t| t.tmdb_id().key()).or(m.id.map(|n| n.to_string()))
+        };
+        moved::find(&moved::Library {
+            files,
+            progress: &store.progress,
+            shows: &noted,
+            same_title: &|a, b| title(a).is_some_and(|t| title(b) == Some(t)),
+            useful: &|a, b| {
+                let lacks = |has: &dyn Fn(&str) -> bool| has(a) && !has(b);
+                lacks(&|k| store.show_settings.contains_key(k)) || lacks(&|k| store.show_tracks.contains_key(k)) || better(shows, a, b)
+            },
+            there: &moved::on_disk(),
+        })
+    };
+    moved::carry(&mut store.progress, &found.files);
+    moved::carry(&mut store.show_settings, &found.shows);
+    moved::carry(&mut store.show_tracks, &found.shows);
+    for m in &found.shows {
+        if better(shows, &m.from, &m.to) {
+            shows.remove(&m.to);
+        }
+    }
+    moved::carry(shows, &found.shows);
+    // From an anime folder into one of films and TV, or the other way round:
+    // its match stays what it was, as if you had picked it.
+    for m in &found.shows {
+        let films = library::root_of(&store.folders, &m.to).is_some_and(|r| store.library.is_films_tv(r));
+        let kind = if films { meta::Source::Tmdb } else { meta::Source::Anilist };
+        if let Some(x) = shows.get_mut(&m.to).filter(|x| x.is_matched() && x.source != kind) {
+            x.manual = true;
+        }
+    }
+    found
 }
 
 /// "2 folders and 62 files", "1 folder", "12 files".
@@ -896,6 +985,10 @@ pub fn run() {
             find: None,
             torrent_intent: None,
             updater: Default::default(),
+            server: None,
+            server_since: Instant::now(),
+            server_error: None,
+            server_code: None,
             bg_busy: false,
             bg_error: None,
             renamer: None,
@@ -1189,6 +1282,37 @@ fn wire(ui: &MainWindow) {
                 ui.set_watch_folders(on);
             }
         })
+    });
+    ui.on_server_on(|on| with_app(move |a| a.server_switch(on)));
+    ui.on_server_open(|| with_app(|a| a.server_open()));
+    ui.on_server_code(|| with_app(|a| a.server_new_code()));
+    ui.on_server_allow(|code| {
+        let code = code.to_string();
+        std::thread::spawn(move || {
+            let done = crate::server::allow(&code);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if let Some(ui) = a.ui().filter(|_| done) {
+                        ui.set_server_tv_code(ss(""));
+                    }
+                    a.toast(if done { "It’s signed in: its screen changes in a moment." } else { "No device shows that code now. Look at its screen again." });
+                })
+            });
+        });
+    });
+    ui.on_server_keep(|on| {
+        with_app(move |a| {
+            a.store.server.keep = on;
+            a.store.save();
+            a.render_server();
+        })
+    });
+    ui.on_server_with_windows(|on| {
+        std::thread::spawn(move || {
+            crate::server::start_with_windows(on);
+            let s = crate::server::state();
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.server_told(s)));
+        });
     });
     ui.on_update_check(|| with_app(|a| a.update_check(false)));
     ui.on_update_install(|| with_app(|a| a.update_install()));
@@ -1629,6 +1753,7 @@ impl App {
                         // Settings > Updates: installers from earlier updates go;
                         // GitHub is asked once VRV has settled.
                         std::thread::spawn(crate::update::clean_downloads);
+                        a.server_begin();
                         if a.store.updates.check_at_start && crate::update::current().is_some() && std::env::var_os("VRV_TEST_PAGE").is_none() {
                             Timer::single_shot(Duration::from_secs(8), || with_app(|a| a.update_check(true)));
                         }
@@ -1919,6 +2044,9 @@ impl App {
             return;
         }
         self.shut_down = true;
+        if self.store.server.on && !self.store.server.keep {
+            crate::server::stop();
+        }
         // A VRV started from now on waits for this one to end.
         crate::shell::closing();
         if let Some(o) = self.overlay.as_mut() {
@@ -2031,6 +2159,9 @@ impl App {
             return;
         }
         let mut view = self.store.view();
+        if self.follow_moved(&view) {
+            view = self.store.view();
+        }
         // Files of a torrent you didn't choose exist on disk too, empty.
         for s in &mut view.shows {
             s.episodes.retain(|e| !self.torrents.hidden(&e.file));
@@ -2074,6 +2205,33 @@ impl App {
             }
         }
         self.sync_watcher(false);
+    }
+
+    /// Videos that were moved or renamed outside VRV keep their progress and
+    /// their show's picks. True when some did.
+    fn follow_moved(&mut self, view: &library::View) -> bool {
+        let files: Vec<String> = view.shows.iter().flat_map(|s| &s.episodes).map(|e| e.file.clone()).filter(|f| !self.torrents.hidden(f)).collect();
+        let found = follow(&mut self.store, &mut self.meta.shows, &files);
+        if found == moved::Moves::default() {
+            return false;
+        }
+        for m in found.shows.iter().chain(&found.files) {
+            tlog(&format!("moved: {} -> {}{}", m.from, m.to, if m.keep { " (kept)" } else { "" }));
+        }
+        self.store.save();
+        self.meta.save();
+        if let Page::Show(key) = &self.page {
+            if let Some(m) = found.shows.iter().find(|m| m.from == *key) {
+                self.page = Page::Show(m.to.clone());
+            }
+        }
+        let n = found.files.len();
+        if n > 0 {
+            // Not under the splash.
+            let text = format!("{n} moved video{} found: your progress went along", if n == 1 { "" } else { "s" });
+            Timer::single_shot(Duration::from_millis(if self.booted { 0 } else { 3800 }), move || with_app(move |a| a.toast(&text)));
+        }
+        true
     }
 
     /// Watches the library folders (when that's on), restarting the watcher
@@ -3159,6 +3317,8 @@ impl App {
         tlog(&format!("update: running {}", setup.display()));
         self.updater.state = State::Installing;
         self.render_update();
+        // Its program is replaced, too; the new VRV starts it again.
+        crate::server::stop();
         match crate::update::run_installer(&setup) {
             Ok(()) => {
                 // The installer waits for this VRV to close, then starts the new one.
@@ -3190,6 +3350,144 @@ impl App {
             can_check: current.is_some(),
             progress: self.updater.progress(),
             check_at_start: self.store.updates.check_at_start,
+        });
+    }
+
+    // ---------------------------------------------------------------- media server
+
+    /// Once VRV is up: starts the server if it's switched on, and follows it.
+    fn server_begin(&mut self) {
+        SERVER_ON.store(self.store.server.on, Ordering::Relaxed);
+        if self.store.server.on {
+            self.server_start();
+        }
+        self.render_server();
+        crate::server::follow(
+            &SERVER_ON,
+            |s| {
+                let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.server_told(s)));
+            },
+            |p| {
+                let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.server_watched(p)));
+            },
+        );
+    }
+
+    fn server_start(&mut self) {
+        self.server_since = Instant::now();
+        self.server_error = crate::server::start().err();
+        if let Some(e) = &self.server_error {
+            tlog(e);
+        }
+    }
+
+    fn server_switch(&mut self, on: bool) {
+        self.store.server.on = on;
+        self.store.save();
+        SERVER_ON.store(on, Ordering::Relaxed);
+        self.server_code = None;
+        self.server_error = None;
+        if on {
+            self.server_start();
+        } else {
+            self.server = None;
+            // It takes a moment to end what it's sending.
+            std::thread::spawn(crate::server::stop);
+        }
+        self.render_server();
+    }
+
+    fn server_told(&mut self, s: Option<crate::server::State>) {
+        let s = s.filter(|_| self.store.server.on);
+        // Someone used the code: it's gone.
+        if let (Some((_, had, _)), Some(now)) = (&self.server_code, &s)
+            && now.devices > *had
+        {
+            self.server_code = None;
+            self.toast("A device signed in to the media server.");
+        }
+        if self.server_code.as_ref().is_some_and(|c| Instant::now() > c.2) {
+            self.server_code = None;
+        }
+        self.server = s;
+        self.render_server();
+    }
+
+    /// What was watched on other devices.
+    fn server_watched(&mut self, p: std::collections::BTreeMap<String, library::Progress>) {
+        let playing = self.file.clone();
+        if crate::server::merge(&mut self.store.progress, p, playing.as_deref()) {
+            self.store.save();
+            // While a video plays here the lists wait until it's closed.
+            if playing.is_none() {
+                self.refresh_library();
+            }
+        }
+    }
+
+    /// Its pages in this PC's browser, signed in (or its set-up).
+    fn server_open(&mut self) {
+        let ready = self.server.as_ref().is_some_and(|s| s.ready);
+        std::thread::spawn(move || {
+            if let Some(url) = crate::server::own_page(ready) {
+                crate::display::open_url(&url);
+            }
+        });
+    }
+
+    fn server_new_code(&mut self) {
+        let devices = self.server.as_ref().map_or(0, |s| s.devices);
+        std::thread::spawn(move || {
+            let Some(l) = crate::server::link() else { return };
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    a.server_code = Some((l, devices, Instant::now() + Duration::from_secs(590)));
+                    a.render_server();
+                })
+            });
+        });
+    }
+
+    fn render_server(&self) {
+        let Some(ui) = self.ui() else { return };
+        let on = self.store.server.on;
+        let there = crate::server::exe().is_some();
+        let (state, status, note) = match (&self.server, on) {
+            (_, false) if !there => (0, "Not part of this copy of VRV".to_string(), "Installed releases have it.".to_string()),
+            (_, false) => (0, "Off".into(), String::new()),
+            (Some(s), _) if !s.ready => (2, "Almost there: choose its password".into(), "Your devices sign in with it once. Its set-up opens in your browser.".into()),
+            (Some(s), _) => (
+                3,
+                "On".into(),
+                match s.devices {
+                    0 => "No device is signed in yet.".to_string(),
+                    1 => "1 device is signed in.".into(),
+                    n => format!("{n} devices are signed in."),
+                },
+            ),
+            (None, _) => match &self.server_error {
+                Some(e) => (4, "It isn’t running".into(), e.clone()),
+                None if self.server_since.elapsed() < Duration::from_secs(12) => (1, "Starting…".into(), "Windows may ask whether it can use your network: allow it.".into()),
+                None => (4, "It isn’t running".into(), "Switch it off and on again. Its log is server.log in VRV’s data folder.".into()),
+            },
+        };
+        let code = self.server_code.as_ref();
+        if let Some((l, _, _)) = code {
+            ui.set_server_code_image(qr_image(l));
+        }
+        let strings = |v: Vec<String>| slint::ModelRc::new(slint::VecModel::from(v.into_iter().map(ss).collect::<Vec<_>>()));
+        ui.set_server(ServerView {
+            there,
+            on,
+            state,
+            status: ss(status),
+            note: ss(note),
+            addresses: strings(self.server.as_ref().map(|s| s.addresses.clone()).unwrap_or_default()),
+            watching: strings(self.server.as_ref().map(|s| s.watching.iter().map(|(who, what, how)| format!("{what} · {who} · {how}")).collect()).unwrap_or_default()),
+            code: code.is_some(),
+            code_address: ss(code.map(|(l, _, _)| format!("{}{}", l.addresses.first().map(String::as_str).unwrap_or(""), l.path)).unwrap_or_default()),
+            keep: self.store.server.keep,
+            with_windows: self.server.as_ref().is_some_and(|s| s.with_windows),
         });
     }
 
@@ -7313,6 +7611,78 @@ impl App {
         let path = library::data_dir().join("preview-test.png");
         let saved = image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8).is_ok();
         tlog(&format!("test hover popup={},{} {}x{} window={},{} saved={saved}", r.left, r.top, w, h, win.left, win.top));
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+    use crate::library::{Progress, ShowTracks};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn picks_and_matches_go_along() {
+        // Nothing of this is on the disk, as after a move.
+        let d = std::env::temp_dir().join("vrv-follow-none");
+        let at = |p: &str| d.join(p).to_string_lossy().into_owned();
+        let files = vec![at(r"new\Show\Season 1\S01E01.mkv"), at(r"new\Show\Season 1\S01E02.mkv")];
+        let (old, new) = (at(r"old\Show\Season 1"), at(r"new\Show\Season 1"));
+        let mut s = Store::default();
+        s.progress.insert(format!(r"{old}\S01E01.mkv"), Progress { watched: true, updated: 5, ..Default::default() });
+        s.show_tracks.insert(old.clone(), ShowTracks::default());
+        let m = |id, manual| meta::ShowMeta { id: Some(id), manual, ..Default::default() };
+        // VRV had matched the new folder by itself: your pick is worth more.
+        let mut shows = BTreeMap::from([(old.clone(), m(7, true)), (new.clone(), m(8, false))]);
+        let f = follow(&mut s, &mut shows, &files);
+        assert_eq!((f.files.len(), f.shows.len()), (1, 1));
+        assert!(s.progress[&files[0]].watched && s.progress.len() == 1);
+        assert_eq!((s.show_tracks.keys().collect::<Vec<_>>(), shows.len(), shows[&new].id), (vec![&new], 1, Some(7)));
+        assert_eq!(follow(&mut s, &mut shows, &files), moved::Moves::default());
+        // A pick made in the new place stays, and so does the old one.
+        let mut shows = BTreeMap::from([(old.clone(), m(7, true)), (new.clone(), m(8, true))]);
+        assert_eq!(follow(&mut s, &mut shows, &files), moved::Moves::default());
+        assert_eq!((shows[&old].id, shows[&new].id), (Some(7), Some(8)));
+        // Into a folder for films and TV: what AniList said of it stays, also
+        // when TMDB was asked already and knew nothing.
+        s.folders = vec![at("new")];
+        s.library.set_films_tv(&at("new"), true);
+        let mut shows = BTreeMap::from([(old.clone(), m(7, false)), (new.clone(), meta::ShowMeta { not_found: true, source: meta::Source::Tmdb, ..Default::default() })]);
+        assert_eq!(follow(&mut s, &mut shows, &files).shows.len(), 1);
+        assert_eq!((shows[&new].id, shows[&new].manual, shows.len()), (Some(7), true, 1));
+        // A search that found nothing isn't carried: the new name may do better.
+        let mut shows = BTreeMap::from([(old, meta::ShowMeta { not_found: true, ..Default::default() })]);
+        assert_eq!(follow(&mut s, &mut shows, &files), moved::Moves::default());
+    }
+
+    /// What would go along in a copy of your data (VRV_DATA_DIR); saves
+    /// nothing. Run: cargo test -p vrv follow_real_library -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn follow_real_library() {
+        let (mut s, mut m) = (Store::load(), MetaStore::load(&library::data_dir()));
+        let count = |s: &Store| {
+            let v = s.view();
+            let watched = v.shows.iter().flat_map(|x| &x.episodes).filter(|e| e.watched).count();
+            (watched, v.continue_watching.len(), v)
+        };
+        let (watched, next, v) = count(&s);
+        let files: Vec<String> = v.shows.iter().flat_map(|x| &x.episodes).map(|e| e.file.clone()).collect();
+        let had = (s.progress.len(), s.show_settings.len(), s.show_tracks.len(), m.shows.len());
+        println!("{} videos, watched {watched}, to go on with {next}", files.len());
+        let t = Instant::now();
+        let f = follow(&mut s, &mut m.shows, &files);
+        println!("{} files and {} shows go along, in {:?}", f.files.len(), f.shows.len(), t.elapsed());
+        for x in f.shows.iter().chain(&f.files) {
+            println!("  {}{}\n    -> {}", x.from, if x.keep { " (kept)" } else { "" }, x.to);
+        }
+        let (watched, next, _) = count(&s);
+        println!("after: watched {watched}, to go on with {next}");
+        let kept = f.files.iter().filter(|x| x.keep).count();
+        assert_eq!((had.0 + kept, had.1, had.2), (s.progress.len(), s.show_settings.len(), s.show_tracks.len()));
+        println!("matches: {} before, {} after", had.3, m.shows.len());
+        let t = Instant::now();
+        assert_eq!(follow(&mut s, &mut m.shows, &files), moved::Moves::default());
+        println!("a second look, with nothing to do: {:?}", t.elapsed());
     }
 }
 

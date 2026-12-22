@@ -79,6 +79,8 @@ fn stage(from: &Path, to: &Path) {
     for e in entries.flatten() {
         let p = e.path();
         if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")) {
+            // One that was built anew is copied again.
+            println!("cargo:rerun-if-changed={}", p.display());
             let target = to.join(p.file_name().unwrap());
             let newer = match (p.metadata().and_then(|m| m.modified()), target.metadata().and_then(|m| m.modified())) {
                 (Ok(a), Ok(b)) => a > b,

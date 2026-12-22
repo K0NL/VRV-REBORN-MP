@@ -200,6 +200,13 @@ fn is_under(path: &Path, dir: &Path) -> bool {
     p.len() > d.len() && p.starts_with(d) && matches!(p.as_bytes()[d.len()], b'\\' | b'/')
 }
 
+/// A file's path in a torrent leads nowhere else. rqbit refuses ".." and
+/// slashes in names; on Windows "C:x" would lead to another drive, too, and
+/// "a:b" into a hidden part of a file.
+fn stays_inside(path: &str) -> bool {
+    !path.contains(':') || !cfg!(windows)
+}
+
 fn bps(kib: Option<u32>) -> Option<NonZeroU32> {
     kib.and_then(|k| NonZeroU32::new(k.saturating_mul(1024)))
 }
@@ -379,7 +386,7 @@ impl Engine {
         })?;
         match response {
             AddTorrentResponse::ListOnly(l) => {
-                let files = l
+                let files: Vec<FileEntry> = l
                     .info
                     .iter_file_details()
                     .enumerate()
@@ -390,6 +397,9 @@ impl Engine {
                         len: f.len,
                     })
                     .collect();
+                if let Some(f) = files.iter().find(|f| !stays_inside(&f.path)) {
+                    bail!("it holds a file Windows can't name: {}", f.path);
+                }
                 Ok(Listing {
                     info_hash: l.info_hash.as_string(),
                     name: l.info.name().map(|n| n.into_owned()).unwrap_or_else(|| l.info_hash.as_string()),
@@ -831,8 +841,14 @@ fn status_of(id: usize, h: &Arc<ManagedTorrent>) -> Status {
 
 #[cfg(test)]
 mod tests {
-    use super::is_under;
+    use super::{is_under, stays_inside};
     use std::path::Path;
+
+    #[test]
+    fn names_that_lead_elsewhere() {
+        assert!(stays_inside("Show S1\\Show - 01.mkv"));
+        assert!(!cfg!(windows) || !stays_inside("C:Windows\\x.dll") && !stays_inside("Show\\a.mkv:hidden"));
+    }
 
     #[test]
     fn under_a_folder_ignores_case_and_needs_a_separator() {

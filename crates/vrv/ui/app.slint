@@ -1,7 +1,7 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
+import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, ServerView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
 import { T, Icon, Btn, Kbd } from "widgets.slint";
 import { SearchPalette } from "search.slint";
 import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
@@ -321,6 +321,15 @@ export component MainWindow inherits Window {
     callback gpu-priority-changed(int);
     callback watch-folders-changed(bool);
     callback rescan();
+    in property <ServerView> server;
+    in property <image> server-code-image;
+    callback server-on(bool);
+    callback server-open();
+    callback server-code();
+    in-out property <string> server-tv-code;
+    callback server-allow(string);
+    callback server-keep(bool);
+    callback server-with-windows(bool);
     callback update-check();
     callback update-install();
     callback update-page();
@@ -948,6 +957,27 @@ export component MainWindow inherits Window {
                         }
                         rename => {
                             root.rename-open("");
+                        }
+                        server: root.server;
+                        server-code-image: root.server-code-image;
+                        server-on(on) => {
+                            root.server-on(on);
+                        }
+                        server-open => {
+                            root.server-open();
+                        }
+                        server-code => {
+                            root.server-code();
+                        }
+                        server-tv-code <=> root.server-tv-code;
+                        server-allow(c) => {
+                            root.server-allow(c);
+                        }
+                        server-keep(on) => {
+                            root.server-keep(on);
+                        }
+                        server-with-windows(on) => {
+                            root.server-with-windows(on);
                         }
                         upd: upd;
                         update-check => {

@@ -24,6 +24,21 @@ pub fn run(cmd: &mut Command, what: &str) -> Result {
     if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})")) }
 }
 
+/// Compiler flags that keep this PC's folders, and with them its user's name,
+/// out of the programs: without them, messages about errors name the source
+/// files by their full paths. The last prefix that fits is the one used.
+pub fn neutral_paths(source: &Path, name: &str) -> String {
+    let home = |of: &str, or: &str| std::env::var_os(of).map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|p| Path::new(&p).join(or)));
+    let mut flags = Vec::new();
+    let mut put = |from: Option<PathBuf>, to: &str| flags.extend(from.map(|f| format!("--remap-path-prefix={}={to}", f.display())));
+    put(std::env::var_os("USERPROFILE").map(PathBuf::from), "home");
+    put(home("CARGO_HOME", ".cargo").map(|p| p.join("registry").join("src")), "crates");
+    put(home("RUSTUP_HOME", ".rustup").map(|p| p.join("toolchains")), "rust");
+    put(Some(source.to_path_buf()), name);
+    // What cargo separates flags with, so a path may have spaces.
+    flags.join("\u{1f}")
+}
+
 /// Runs a command and returns its standard output.
 pub fn output(cmd: &mut Command, what: &str) -> Result<String> {
     let out = cmd.output().map_err(|e| format!("{what}: couldn't start ({e})"))?;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/veyra-sys", "crates/player", "crates/testplayer", "crates/vrv", "crates/xtask", "crates/nvsetup", "crates/torrent", "crates/search"]
+members = ["crates/veyra-sys", "crates/player", "crates/testplayer", "crates/vrv", "crates/xtask", "crates/nvsetup", "crates/torrent", "crates/search", "crates/enhance"]
 # spikes/* are standalone throwaway projects with their own Cargo.toml.
 # third_party/* are patched copies of crates.io crates (see [patch] below).
 exclude = ["spikes", "third_party"]

@@ -5,6 +5,9 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
+/// A file, enhanced, as a stream (veyra_stream.h).
+pub mod stream;
+
 pub const VEYRA_CAPI_VERSION: u32 = 10;
 
 pub const VEYRA_OK: c_int = 0;

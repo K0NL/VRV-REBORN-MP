@@ -121,7 +121,7 @@ fn spans(s: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
-fn tokens(s: &str) -> Vec<String> {
+pub(crate) fn tokens(s: &str) -> Vec<String> {
     spans(s).into_iter().map(|(_, _, w)| w).collect()
 }
 
@@ -164,7 +164,7 @@ fn kind_word(w: &str) -> Option<Kind> {
 }
 
 /// Release and batch words that end a show's name in a folder's name.
-fn junk_word(t: &str) -> bool {
+pub(crate) fn junk_word(t: &str) -> bool {
     matches!(
         t,
         "complete"
@@ -279,7 +279,7 @@ pub fn season_named(title: &str) -> Option<u32> {
 
 /// What kind of file a name says ("... - NCED01", "Season 2 OVA", "The
 /// Movie 3"), for a folder whose name doesn't.
-fn file_kind(file: &str) -> Option<Kind> {
+pub(crate) fn file_kind(file: &str) -> Option<Kind> {
     let stem = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     tokens(&stem).iter().find_map(|w| match w.trim_end_matches(|c: char| c.is_ascii_digit()) {
         "ova" | "oad" => Some(Kind::Ova),

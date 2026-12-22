@@ -50,6 +50,13 @@ Veyra credits these in its [THIRD_PARTY_NOTICES.md](https://github.com/Likely7/V
 | libdovi (dovi_tool) | MIT | Dolby Vision metadata |
 | Microsoft Visual C++ runtime | Microsoft redistributable | Runtime for the engine DLLs |
 
+## VRV Server
+The media server in `server\` is a separate program under its own licence, the PolyForm Strict License 1.0.0 (`server\licenses\VRV-Server.txt`). It contains no code from Veyra or any other GPL project.
+- **Rust crates:** 348, every one with its licence, address and text in `server\licenses\THIRD-PARTY.txt`. rqbit is in it too, with VRV's changes.
+- **FFmpeg 9.0.2** (`ffmpeg.exe`, `ffprobe.exe` and their DLLs): LGPL-2.1+, built from its unchanged source without the GPL parts, with zimg (WTFPL), dav1d (BSD-2-Clause), Intel VPL (MIT) and zlib. How it was built, where its source is, and every text: `server\licenses\FFmpeg.txt`.
+- **`vrv-enhance.exe`,** which makes its RTX streams, is part of VRV: Veyra's engine, GPL-3.0, source in [`crates/enhance`](crates/enhance) and [`engine/capi`](engine/capi).
+- **Plex, Jellyfin and Hayase** showed what a good media server and web player offer. No code of theirs is in it.
+
 ## Rust crates in the app
 | Crate | Licence |
 |---|---|

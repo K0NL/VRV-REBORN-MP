@@ -4,7 +4,8 @@
 
 <p align="center">
 A local anime and TV player for Windows that runs every episode through NVIDIA RTX upscaling,<br>
-RTX Video HDR and AI frame generation, using <a href="https://github.com/Likely7/Veyra-NRVideo">Veyra</a>'s video engine.
+RTX Video HDR and AI frame generation, using <a href="https://github.com/Likely7/Veyra-NRVideo">Veyra</a>'s video engine.<br>
+An optional media server shows the same library in the browser of an iPad, a phone or a TV.
 </p>
 
 <p align="center">
@@ -64,6 +65,8 @@ DLSS multi-frame generation (3X–6X, the "DLSS FG 4X" preset) needs an RTX 50 c
   - VRV remembers where you stopped in every episode.
   - Episodes show watched progress, and you can mark them watched yourself.
   - Enhancement settings can be saved per show.
+- **Files that move keep their progress.** Move your shows to another drive, or rename them: when VRV finds the same videos somewhere else in your folders, your watch progress, the show's settings and its match go along.
+- **A damaged library file isn't the end of your progress.** Each time VRV starts it keeps a copy of the library it opened. If the file can't be read the next time (after a power cut, for example), VRV uses that copy and keeps the damaged one aside.
 
 ### Veyra's enhancement chain on every episode
 VRV hands the video to [Veyra](https://github.com/Likely7/Veyra-NRVideo)'s engine (DirectX 12) and lays out its features in a player made for watching:
@@ -146,6 +149,21 @@ Only download what you have the right to. VRV doesn't come with, recommend or se
 
 AniList gets the list queries and what you search for, nothing about your files or what you watch, and TMDB gets the same for films and TV. Discover keeps TMDB's pictures only while VRV runs. VRV comes with no search plugins.
 
+### VRV Server: your library on an iPad, a phone or a TV
+An optional media server comes with VRV. It's off until you turn it on in **Settings → Media server**; if you only watch on this PC, you never need it.
+- **Nothing to install on the other device.** Your library opens in its web browser, over your home network. You choose a password once. After that a QR code lets an iPad or a phone in, and a TV or console shows a short code that you type into VRV.
+- **One library.** Folders, matches and watch progress are the same in both: stop an episode on the iPad and go on in VRV.
+- **Videos go out as they are** whenever the device can play them. Only what it can't play is converted (the picture, the sound, or both), on an NVIDIA, Intel or AMD graphics card, else with Windows' own encoder. Dolby Digital and Dolby Digital Plus, Atmos included, pass through untouched where the device takes them.
+- **RTX on every screen.** With an RTX card and VRV's NVIDIA setup done, the PC upscales an episode and adds FPS while it streams: 1440p or 4K at 60 FPS, or 1440p at 120 FPS. Upscaling and frame generation can each be turned off, or RTX as a whole. **RTX overnight** makes the next episodes ahead while nobody uses the PC, and a server on another PC, without a graphics card, can play them from a shared folder.
+- **Subtitles as they were made:** signs, karaoke and the video's own fonts, drawn on the device by a renderer of its own in Rust. Two tracks at once, their size, delay and a box behind them, and your own subtitle files.
+- **The player** has the episode list, chapters, previews over the seek bar, **Skip opening / ending**, Up next, speed, night mode, screenshots and volume up to 200%. It works by touch, with a mouse, with keys and with a TV's remote.
+- **Openings without chapters:** the server finds openings and endings by their sound, and shows the same Skip buttons. Nothing is skipped by itself, and you can turn it off.
+- **Discover, search plugins and torrents** work there too: download into your library, or stream. **Follow** a show, and its new episodes are downloaded once they've aired. Torrents use only the network adapter you choose on the server's Settings page (your VPN's, for example), and none until you've chosen. The server comes with no plugins, like VRV.
+- **On a PC of its own:** the server doesn't need an NVIDIA card or VRV running. Install VRV there and start **VRV Server** from the Start menu.
+- **Private:** only devices you let in see anything. For watching away from home, a private network such as [Tailscale](https://tailscale.com) is the way; don't open a port in your router, because at home the pages aren't encrypted.
+
+VRV Server is a program of its own, with [its own licence](#credits-and-licence).
+
 ### NVIDIA setup inside the app
 NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in-the-download)). **Settings → NVIDIA features → Set up NVIDIA features** fetches them:
 - **DLSS** and **Video Effects** download straight from NVIDIA.
@@ -169,6 +187,8 @@ NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in
 | **Discover**: what's trending and new on AniList | **Discover filters**: genres, year, season, format, status, sort |
 | ![Discover page for Frieren with its banner, synopsis and episodes, each with a Find button](docs/screenshots/10-discover-show.jpg) | ![Settings, NVIDIA features: the RTX 5070 found, and DLSS, Video Effects, the RTX Video SDK and DLSS NR installed](docs/screenshots/08-settings.jpg) |
 | **A show on Discover**: every episode, with Find | **Settings**: everything detected after the NVIDIA setup |
+| ![VRV Server's Home page at an iPad's size: Call of the Night Season 2 with 14 minutes left and Resume, then Continue watching](docs/screenshots/13-server-home.jpg) | ![VRV Server's player at an iPad's size with its menu open: quality, RTX looks with upscaling and frame generation, speed](docs/screenshots/14-server-player.jpg) |
+| **VRV Server** in an iPad's browser: the same library, going on where you stopped | **RTX on the iPad**: made by the PC while you watch; each half can be turned off |
 
 **Seek-bar preview:** hover the bar and see the frame at that point.
 
@@ -181,7 +201,8 @@ NVIDIA's runtime files aren't in the download ([why](#why-nvidias-files-arent-in
 - **Windows 10 or 11, 64-bit** (tested on Windows 11).
 - **An NVIDIA GeForce RTX graphics card** and a current driver. VRV is built and tested on an **RTX 5070**.
 - **Windows HDR** turned on, if you want RTX Video HDR.
-- About **1 GB** free: the app is about 55 MB. NVIDIA's components take about 410 MB once installed (about 590 MB downloaded once).
+- About **1 GB** free: the app is about 140 MB with its media server. NVIDIA's components take about 410 MB once installed (about 590 MB downloaded once).
+- **Only for the media server:** any PC with 64-bit Windows 10 or 11. Its RTX looks need the card above.
 
 ## Which features need which RTX card
 
@@ -224,6 +245,8 @@ Anything can be changed in the **Enhance** panel (`E`). A preset is a starting p
    - **RTX Video SDK** (61 MB): your browser opens **<https://developer.nvidia.com/rtx-video-sdk/getting-started>**. NVIDIA asks you to **sign in or create a free NVIDIA Developer account** before the download starts. Press **Download**, and VRV installs the zip from your Downloads folder by itself. If you saved it elsewhere, use **Add SDK zip…**.
 3. Click **Restart VRV now**. The cards under **Video engine** turn green.
 4. **Add a folder** (on the Home page) → pick your anime folder → open a show → Play.
+
+**Watching on an iPad, a phone or a TV:** turn on **Settings → Media server**, choose a password on the page that opens, then **Show a QR code** and point the device's camera at it. Allow **VRV Server** when Windows asks about your network. The rest is in [SETUP.txt](SETUP.txt).
 
 The RTX Video SDK is optional: without it you still get DLSS, NVIDIA VFG and RTX Video SR High bitrate/Streaming. It adds RTX Video HDR, the Standard SR tiers and Smart SR.
 
@@ -282,11 +305,21 @@ Results come from the engine's own logs, measurements in test runs, and use by h
 | **Videos from File Explorer, drag and drop** | ✅ On a test copy | Started with a video named on the command line, from the video's folder as Explorer does: it played 1.2–2.3 s after starting. A second start with another video handed it over in 0.14 s and ended without a window; the open VRV played it and came to the front. A start while the open VRV was closing waited for it to end, then played. A VRV with another data folder ran alongside. Drops onto the picture, sent the way Windows sends them: a subtitle file loaded and was picked, a video with a subtitle played with it, a text file got a message. Tests cover the handoff, the closing case and the installer's list of video types |
 | **Home and Library pages** | ✅ On a test copy | A copy of the test PC's library as 1-byte stand-ins with the real names and dates (1,030 files, 25 shows) and its watch progress. Home: the last show on top with **Resume** and the time left, Continue watching moved by its arrows, **Up next** on a show's next episode, Recently added from the files' dates (Overgeared: 11 new episodes, 2 days ago), Not started yet. Library: the search finds shows by English or romaji title (5 of 25 for "tok"), **In progress** kept 13 of 25, and the sort and filter picked are saved. **Folders…** opens Settings at Library. Stats are hidden at start and **I** shows them. Tests: when an episode came in, "how long ago" in words, the new settings saved and read back |
 | **New look: sidebar, search, player** | ✅ On a test copy | Every page at 1600×1000 on a copy of the test PC's library (stand-in files with the real names), the player also at 960×700. Search: "ghoul" listed the library's three Tokyo Ghoul shows, **Enter** opened the first one's page, and **↓** then **Enter** on *Anime on AniList* searched Discover for "frieren". Player: the preset strip, the **Episodes** panel opening without the window getting shorter, the seek preview, and the stats showing the codec and bitrate from Veyra 2.2.6 (a 1080p HEVC episode: 5.0 Mb/s + audio 189 kb/s, upscaled to 4K by RTX Video SR and VFG 2X at 48 fps, 0 audio underruns) |
+| **VRV Server on an iPad Pro** | ✅ By hand | Safari, over the home network: signed in and watched three shows. With the RTX 5070 making 1440p at 60 FPS out of Shangri-La Frontier, the iPad dropped 0 of 4,777 pictures and never stood still |
+| **VRV Server: pages and player** | ✅ In a test browser on the PC | Microsoft Edge without a window, at the sizes of a desktop, an iPad, a phone and a TV: every page, the player's buttons and keys, a remote's arrow keys, signing in by link and by a TV's code. No dropped pictures in six ways of playing (as it is, converted, and RTX at 1440p with 60 and 120 FPS among them), except 3 in the first half second of a browser that had just started |
+| **VRV Server: converting** | ✅ On the test PC | With the FFmpeg in the installer: eight videos (H.264, H.265 and AV1; AAC, Opus, Dolby Digital and Digital Plus) held against the originals. Every picture arrived at its own time, and the sound was within 2.3 ms. On NVIDIA's encoder, on Windows' own, and with NVIDIA's made to fail part way: Windows' took over. HDR brought into an ordinary range came out the same as with another FFmpeg |
+| **VRV Server: RTX streams** | ✅ On the RTX 5070 | 1440p at 60 FPS is made 1.7 times as fast as it plays, 1440p at 120 FPS 1.8 times, 4K at 60 FPS 1.6 times. Made ahead, a whole 24-minute episode took 13 minutes and 1.9 GB (1440p, 60 FPS) |
+| **VRV Server: openings by sound** | ✅ On the test PC's library | About 700 files of 20 shows: of the 1,048 openings and endings their chapters name, 999 were found, and 335 more where chapters name none. Between episodes of 17 different shows, none |
+| **VRV Server: styled subtitles** | ✅ Held against libass | 33 scripts from real releases, 4 to 6 busy moments each: in 29 of them 0.2% of the text's pixels or fewer differ on average |
+| **VRV Server: torrents** | ✅ On the test PC only | A local seeder on the loopback adapter: a stream began after 2.0 s, a jump far ahead took 6.3 s, the next episode 2.6 s, and a download ended up in the library |
+| **Files that moved** | ✅ On a copy of a real library | 123 videos moved to another drive were found again: 20 shows to go on with instead of 3, and no entry lost |
+| **Installer with the server** | ✅ On the test PC | A copy of it under another name: installed, installed again while its server was streaming with RTX (it stopped the server, replaced everything and started it again, no restart needed), and removed (the server ended, its data stayed) |
 | Proton port forwarding (NAT-PMP) | ⚠️ Protocol only | Tested against a stand-in gateway on the test PC |
 
 ### Not tested yet
 - **Any GPU other than the RTX 5070** (RTX 20 / 30 / 40, laptops). The card table above is NVIDIA's and Veyra's requirements.
 - **VRV in Explorer's Open with** after installing: the installer's entries were checked by compiling it, not by installing it. Dragging from Explorer onto VRV's controls or library pages: Windows' drop target is in place there, but only drops onto the picture were tested.
+- **VRV Server** on a second PC, on a PC without an NVIDIA card, with Intel's or AMD's encoder; on a real TV, console, iPhone or Android device; HDR on a device; torrents with real peers; RTX overnight through a whole night; and watching away from home.
 - DLSS Frame Generation at 2X, 3X, 5X and 6X (4X was checked), DLSS Super Resolution, DLAA, and the Standard RTX Video SR tiers.
 - Intel XeSS and AMD FSR frame generation.
 - HDR10 / Dolby Vision source files with debanding on.
@@ -366,6 +399,8 @@ cargo test -p vrv -p nvsetup --release
 cargo xtask package --public --installer
 ```
 
+This builds everything except VRV Server, whose source isn't in this repository. `vrv-enhance.exe`, which makes its RTX streams with Veyra's engine, is ([`crates/enhance`](crates/enhance)): it takes its orders as lines of text, described at the top of `src/main.rs`. `cargo xtask package --server <folder>` puts a server's folder into the installer.
+
 `cargo xtask` lists every task. `icon` renders the app icon; `testplayer` runs a bare engine test player.
 
 ---
@@ -379,10 +414,13 @@ crates/
               Films and TV folders: src/tmdb_meta.rs),
               library folder watching (src/watch.rs), seasons on
               one card (src/series.rs), renaming to AniList's names (src/rename.rs),
-              updates (src/update.rs), player, drawer,
+              updates (src/update.rs), files that moved (src/moved.rs),
+              the media server's switch (src/server.rs), player, drawer,
               seek previews (src/preview.rs), NVIDIA setup page (src/nvidia.rs)
   player/     Safe Rust wrapper over the engine bridge (settings, tracks, chapters, thumbnails)
   veyra-sys/  Raw FFI to veyra_capi.dll; build.rs stages the engine DLLs
+  enhance/    vrv-enhance.exe: upscaled streams with more FPS for VRV Server,
+              made with Veyra's engine
   nvsetup/    NVIDIA components: download, Authenticode + SHA-256 checks, install
   torrent/    Torrents: rqbit in the app, the local stream VRV plays from, network
               interfaces, NAT-PMP port forwarding, a web client held to the VPN
@@ -416,3 +454,5 @@ unofficial-search-plugins-for-rqbit/
 - **NVIDIA:** VRV uses NVIDIA DLSS, the NVIDIA RTX Video SDK and the NVIDIA Video Effects SDK, which you download from NVIDIA under NVIDIA's licences. NVIDIA, GeForce RTX and DLSS are trademarks of NVIDIA Corporation. VRV is not sponsored or endorsed by NVIDIA.
 
 VRV (REBORN MP) is free software under the **[GNU GPL v3](LICENSE)**, the same licence as Veyra. It comes with no warranty.
+
+**VRV Server** (`server\` in the installed folder) is not part of that. It's a separate program that contains nothing of Veyra, and it's under the [PolyForm Strict License 1.0.0](https://polyformproject.org/licenses/strict/1.0.0): free to use for anything noncommercial, but not to pass on or change. Its licence, those of the 348 Rust crates in it, and FFmpeg's (LGPL-2.1, built from its unchanged source) are in `server\licenses`.

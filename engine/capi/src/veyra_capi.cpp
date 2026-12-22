@@ -275,6 +275,15 @@ void clearSubtitles(veyra_engine& e) {
 
 }  // namespace
 
+// For veyra_stream.cpp (an enhanced stream instead of a window).
+#include "stream_settings.h"
+std::string vrv::settingsFrom(const veyra_settings& from, EnhancementSettings& to) {
+    if (!sized(&from)) return "struct_size mismatch";
+    if (const char* r = rangeError(from)) return r;
+    to = fromFlat(EnhancementSettings{}, from);
+    return to.validate();
+}
+
 extern "C" {
 
 uint32_t veyra_capi_version(void) { return VEYRA_CAPI_VERSION; }

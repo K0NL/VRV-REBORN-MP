@@ -1,6 +1,6 @@
 // Home, Library, Show and Settings pages.
 import { Theme, Icons } from "theme.slint";
-import { ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, Spotlight, TmdbInfo } from "structs.slint";
+import { ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, ServerView, Spotlight, TmdbInfo } from "structs.slint";
 import { T, Icon, Btn, Toggle, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu, Seg, Overline, Pill, Card, SettingRow, Divider } from "widgets.slint";
 import { Art, H1, H2, Lede, WideCard, PosterCard, PosterGrid, EmptyBox, ListItem, SpotlightCard, CardSize } from "cards.slint";
 
@@ -1242,6 +1242,39 @@ component Progress inherits Rectangle {
     }
 }
 
+// The code a TV or console shows (Settings > Media server).
+component CodeBox inherits Rectangle {
+    in-out property <string> text;
+    callback accepted(string);
+    height: 38px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.blue-ring : Theme.line;
+    background: Theme.well;
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 15px;
+        letter-spacing: 1.5px;
+        selection-background-color: #2f8bff80;
+        single-line: true;
+        accepted => {
+            root.accepted(self.text);
+        }
+    }
+    if root.text == "" && !input.has-focus: T {
+        x: 12px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: "Code";
+        color: Theme.faint;
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     in property <[Feature]> features;
     in property <MetaInfo> meta;
@@ -1286,6 +1319,15 @@ export component SettingsPage inherits Rectangle {
     callback add-folder();
     callback remove-folder(string);
     callback folder-kind(string, int);
+    in property <ServerView> server;
+    in property <image> server-code-image;
+    callback server-on(bool);
+    callback server-open();
+    callback server-code();
+    in-out property <string> server-tv-code;
+    callback server-allow(string);
+    callback server-keep(bool);
+    callback server-with-windows(bool);
     callback nv-setup();
     callback nv-page();
     callback nv-zip();
@@ -1351,6 +1393,7 @@ export component SettingsPage inherits Rectangle {
                     { id: "appearance", icon: Icons.palette, label: "Appearance" },
                     { id: "info", icon: Icons.tag, label: "Show info" },
                     { id: "library", icon: Icons.folder, label: "Library" },
+                    { id: "server", icon: Icons.stream, label: "Media server" },
                     { id: "updates", icon: Icons.refresh, label: "Updates" },
                     { id: "about", icon: Icons.info, label: "About" },
                 ]: SubNavItem {
@@ -1951,6 +1994,204 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
                             }
+                        }
+                    }
+                    // ---------------- Media server ----------------
+                    if root.section == "server": VerticalLayout {
+                        spacing: 16px;
+                        max-width: root.max-w;
+                        H1 {
+                            text: "Media server";
+                        }
+                        Lede {
+                            text: "Watch your library in a browser on an iPad, a phone, a TV or a console. This PC sends the video, and converts it when a device can’t play it.";
+                        }
+                        Card {
+                            pad: 22px;
+                            gap: 14px;
+                            HorizontalLayout {
+                                spacing: 18px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 44px;
+                                        height: 44px;
+                                        border-radius: 12px;
+                                        background: server.state == 3 ? Theme.grad : @linear-gradient(0deg, Theme.panel-3 0%, Theme.panel-3 100%);
+                                        Icon {
+                                            d: Icons.stream;
+                                            width: 22px;
+                                            height: 22px;
+                                            color: server.state == 3 ? Theme.on-blue : Theme.muted;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    T {
+                                        text: server.status;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    if server.note != "": T {
+                                        text: server.note;
+                                        color: server.state == 4 ? Theme.warn : Theme.muted;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        horizontal-stretch: 0;
+                                        alignment: end;
+                                        spacing: 16px;
+                                        if server.state == 2 || server.state == 3: Btn {
+                                            text: server.state == 2 ? "Set it up" : "Open";
+                                            icon: Icons.external;
+                                            kind: server.state == 2 ? "primary" : "normal";
+                                            clicked => {
+                                                root.server-open();
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Toggle {
+                                                checked: server.on;
+                                                toggled(on) => {
+                                                    root.server-on(on);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if server.state == 3: Card {
+                            pad: 22px;
+                            gap: 14px;
+                            HorizontalLayout {
+                                spacing: 22px;
+                                if server.code: Rectangle {
+                                    width: 184px;
+                                    height: 184px;
+                                    border-radius: 12px;
+                                    background: white;
+                                    clip: true;
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: server-code-image;
+                                        image-rendering: pixelated;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 8px;
+                                    T {
+                                        text: "Let a device in";
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                    }
+                                    T {
+                                        text: server.code ? "Point the camera of your iPad or phone at this within ten minutes. It works once." : "Your iPad’s or phone’s camera reads a QR code that signs it in. Any other device: open an address below on it, and type the password.";
+                                        color: Theme.muted;
+                                        wrap: word-wrap;
+                                    }
+                                    for a in server.addresses: TextInput {
+                                        text: a;
+                                        read-only: true;
+                                        single-line: true;
+                                        color: Theme.text;
+                                        font-family: Theme.font;
+                                        font-size: 14px;
+                                        selection-background-color: Theme.blue;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        padding-top: 4px;
+                                        Btn {
+                                            text: server.code ? "Another QR code" : "Show a QR code";
+                                            kind: server.code ? "normal" : "primary";
+                                            clicked => {
+                                                root.server-code();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if server.state == 3: Card {
+                            pad: 22px;
+                            pad-y: 10px;
+                            gap: 0px;
+                            SettingRow {
+                                label: "Let a TV or console in";
+                                help: "Open an address above on it: it shows a code to type here.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    CodeBox {
+                                        width: 150px;
+                                        text <=> root.server-tv-code;
+                                        accepted(c) => {
+                                            root.server-allow(c);
+                                        }
+                                    }
+                                    Btn {
+                                        text: "Let it in";
+                                        clicked => {
+                                            root.server-allow(root.server-tv-code);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if server.watching.length > 0: Card {
+                            pad: 22px;
+                            gap: 8px;
+                            T {
+                                text: "Watching now";
+                                font-size: 16px;
+                                font-weight: 700;
+                            }
+                            for w in server.watching: T {
+                                text: w;
+                                color: Theme.muted;
+                                overflow: elide;
+                            }
+                        }
+                        if server.on: Card {
+                            pad: 22px;
+                            pad-y: 6px;
+                            gap: 0px;
+                            SettingRow {
+                                label: "Keep it running when VRV is closed";
+                                help: "It stays by the clock. Off: it stops together with VRV.";
+                                Toggle {
+                                    checked: server.keep;
+                                    toggled(on) => {
+                                        root.server-keep(on);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                label: "Start it with Windows";
+                                help: "It’s there after a restart, without opening VRV.";
+                                Toggle {
+                                    checked: server.with-windows;
+                                    toggled(on) => {
+                                        root.server-with-windows(on);
+                                    }
+                                }
+                            }
+                        }
+                        Note {
+                            text: "Your folders, matches and watch progress are the same in both. The server only answers devices on your own network that you let in. To watch away from home, put Tailscale on this PC and on the device.";
                         }
                     }
                     // ---------------- Updates ----------------
