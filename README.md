@@ -62,7 +62,7 @@ An optional media server brings the same library to an iPad, a phone or a TV.
 
 ![A film with the Enhance panel open: upscaling to 4K, denoising and frame generation at 6X](docs/screenshots/02-enhance-drawer.jpg)
 
-**Timing:** every picture is shown at its own moment, on any refresh rate. With G-SYNC on, the screen waits for the picture instead of the other way round.
+**Timing:** every picture is shown at its own moment, on any refresh rate. A G-SYNC screen waits for the picture instead of the other way round, and VRV notices by itself which of the two a screen does.
 
 **Presets** (keys `1` to `5`, or the strip at the top of the player):
 
@@ -174,7 +174,7 @@ It comes with VRV and is off until you turn it on (**Settings → Media server**
 ## Install
 
 1. Run **`VRV-REBORN-MP-Setup.exe`** from [Releases](../../releases/latest). It installs for your account only. It isn't code-signed, so Windows may ask: **More info → Run anyway**.
-2. With an RTX card: **Settings → NVIDIA features → Set up NVIDIA features**. VRV fetches DLSS and Video Effects from NVIDIA. For the RTX Video SDK NVIDIA wants a free account: VRV opens the page and installs the file as soon as it's in your Downloads. The first effect you switch on can take up to a minute to get ready; after that it's a few seconds.
+2. With an RTX card: **Settings → NVIDIA features → Set up NVIDIA features**. VRV fetches DLSS and Video Effects from NVIDIA. For the RTX Video SDK NVIDIA wants a free account: VRV opens the page and installs the file as soon as it's in your Downloads. The first effect you switch on can take up to a minute to get ready; after that VRV loads them while you're still on Home.
 3. **Add a folder,** open a show, play.
 
 **Updates:** **Settings → Updates.** The download is checked against the checksum GitHub lists.

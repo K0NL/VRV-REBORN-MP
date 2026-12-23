@@ -70,7 +70,8 @@ can't include them. VRV fetches them from NVIDIA for you:
 
 The very first time you switch on one of NVIDIA's effects, it can take up to
 a minute until it's at work: NVIDIA's files are prepared for your card then.
-VRV says so meanwhile. After that it takes a few seconds.
+VRV says so meanwhile. After that VRV loads them while you're still on Home,
+and they're there almost at once.
 
 You don't strictly need the RTX Video SDK. Without it you still get DLSS,
 NVIDIA VFG frame generation and RTX Video Super Resolution "High bitrate" and
@@ -149,10 +150,11 @@ If the graphics card can't keep up with the frame generation, the multiplier
 goes down by itself, and up again when there's room.
 
 G-SYNC: Enhance > Motion > "G-SYNC / variable refresh". The line below it says
-whether it runs on the screen the video is on, and why not. VRV's full screen
-is a window without a frame. If NVIDIA's driver lets programs use G-SYNC in
-full screen only, click "Allow G-SYNC in a window" there once and restart VRV;
-"Restore driver setting" takes that back.
+whether it runs on the screen the video is on, and why not. If the screen
+doesn't follow the video, VRV fits the frames to the screen instead. VRV's
+full screen is a window without a frame. If NVIDIA's driver lets programs use
+G-SYNC in full screen only, click "Allow G-SYNC in a window" there once and
+restart VRV; "Restore driver setting" takes that back.
 
 
 Media server (optional)

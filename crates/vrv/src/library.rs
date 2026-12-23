@@ -574,23 +574,32 @@ impl Store {
         (!p.watched && p.pos > 20.0 && p.pos < p.dur - 60.0).then_some(p.pos)
     }
 
+    /// Reads the folders, and what's in them as VRV shows it.
+    #[cfg(test)]
     pub fn view(&self) -> View {
-        let mut shows: BTreeMap<String, Show> = BTreeMap::new();
-        for root in &self.folders {
-            let mut files = Vec::new();
-            walk(Path::new(root), 0, &mut files);
-            for (f, added) in files {
-                let dir = f.parent().unwrap_or(Path::new(root)).to_path_buf();
-                let key = dir.to_string_lossy().into_owned();
-                let show = shows.entry(key.clone()).or_insert_with(|| Show {
-                    title: clean_title(&dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                    poster: POSTER_NAMES.iter().map(|n| dir.join(n)).find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()),
-                    has_settings: self.show_settings.contains_key(&key),
-                    meta: None,
-                    search: String::new(),
-                    key,
-                    episodes: Vec::new(),
-                });
+        self.view_of(&Disk::read(&self.folders))
+    }
+
+    /// What VRV shows of what was in the folders. Asks no drive.
+    pub fn view_of(&self, disk: &Disk) -> View {
+        let mut shows: Vec<Show> = Vec::new();
+        for (key, found) in &disk.shows {
+            // Its library folder was taken off the list since.
+            if root_of(&self.folders, key).is_none() {
+                continue;
+            }
+            let dir = Path::new(key);
+            let mut show = Show {
+                title: clean_title(&dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                poster: found.poster.as_ref().map(|n| dir.join(n).to_string_lossy().into_owned()),
+                has_settings: self.show_settings.contains_key(key),
+                meta: None,
+                search: String::new(),
+                key: key.clone(),
+                episodes: Vec::with_capacity(found.files.len()),
+            };
+            for (name, added) in &found.files {
+                let f = dir.join(name);
                 let file = f.to_string_lossy().into_owned();
                 let stem = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let p = self.progress.get(&file).cloned().unwrap_or_default();
@@ -603,11 +612,11 @@ impl Store {
                     watched: p.watched,
                     meta_title: None,
                     thumb: None,
-                    added,
+                    added: *added,
                 });
             }
+            shows.push(show);
         }
-        let mut shows: Vec<Show> = shows.into_values().collect();
         for s in &mut shows {
             // Season first (a folder can hold S01 and S03 files), then episode.
             s.episodes.sort_by(|a, b| {
@@ -669,23 +678,94 @@ impl Store {
     }
 }
 
-/// The video files under `dir`, with when each came into its folder
-/// (`Episode::added`). On Windows the times come with the folder listing,
-/// so they cost no extra disk reads.
-fn walk(dir: &Path, depth: u32, out: &mut Vec<(PathBuf, u64)>) {
+/// What was in the library folders when they were last read. Reading them can
+/// take seconds, when a drive sleeps or is busy; showing what was in them
+/// doesn't need the drive at all (`Store::view_of`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Disk {
+    /// The library folders that were read.
+    pub folders: Vec<String>,
+    /// Every folder with videos right in it, by its path.
+    shows: BTreeMap<String, Found>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Found {
+    /// The name of its picture ("poster.jpg").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poster: Option<String>,
+    /// Each video's name, and when it came into the folder (`Episode::added`).
+    files: Vec<(String, u64)>,
+}
+
+impl Disk {
+    /// Reads the folders. Not for the thread that draws the window.
+    pub fn read(folders: &[String]) -> Disk {
+        // For tests: a drive that has to wake up first.
+        #[cfg(feature = "unseen")]
+        if let Some(ms) = std::env::var("VRV_TEST_SLOW_DRIVE").ok().and_then(|v| v.parse().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let mut shows = BTreeMap::new();
+        for root in folders {
+            walk(Path::new(root), 0, &mut shows);
+        }
+        Disk { folders: folders.to_vec(), shows }
+    }
+
+    /// How it was when VRV last looked, so that the library is there at once
+    /// when VRV starts. None: these folders were never read, or others were.
+    pub fn last(folders: &[String]) -> Option<Disk> {
+        let d: Disk = serde_json::from_slice(&std::fs::read(Disk::file()).ok()?).ok()?;
+        (d.folders == folders).then_some(d)
+    }
+
+    /// Kept for the next start.
+    pub fn keep(&self) {
+        if let Ok(b) = serde_json::to_vec(self) {
+            let _ = write_whole(&Disk::file(), &b);
+        }
+    }
+
+    fn file() -> PathBuf {
+        data_dir().join("files.json")
+    }
+
+    /// These files and folders were just deleted.
+    pub fn forget(&mut self, gone: &[PathBuf]) {
+        let gone: Vec<String> = gone.iter().map(|p| p.to_string_lossy().trim_end_matches('\\').to_lowercase()).collect();
+        let went = |p: &str| {
+            let p = p.to_lowercase();
+            gone.iter().any(|g| p.strip_prefix(g.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\')))
+        };
+        self.shows.retain(|dir, f| {
+            f.files.retain(|(name, _)| !went(&Path::new(dir).join(name).to_string_lossy()));
+            !f.files.is_empty()
+        });
+    }
+}
+
+/// The folders with videos in them from `dir` on. When each file came in
+/// (`Episode::added`) and which pictures there are comes with the listing, so
+/// it costs no extra look at the disk. A library folder inside another one is
+/// read twice, and there once.
+fn walk(dir: &Path, depth: u32, out: &mut BTreeMap<String, Found>) {
     if depth > 6 {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let (mut here, mut key, mut picture) = (Found::default(), None, POSTER_NAMES.len());
     for e in entries.flatten() {
-        let p = e.path();
         let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        let low = name.to_lowercase();
         if ft.is_dir() {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            if !name.starts_with('.') && name != "$recycle.bin" && name != "system volume information" {
-                walk(&p, depth + 1, out);
+            if !low.starts_with('.') && low != "$recycle.bin" && low != "system volume information" {
+                walk(&e.path(), depth + 1, out);
             }
-        } else if p.extension().is_some_and(|x| VIDEO_EXT.contains(&x.to_string_lossy().to_lowercase().as_str())) {
+        } else if let Some(n) = POSTER_NAMES.iter().position(|p| *p == low) {
+            picture = picture.min(n);
+        } else if Path::new(&low).extension().is_some_and(|x| VIDEO_EXT.iter().any(|v| x == *v)) {
             let m = e.metadata().ok();
             // A download's placeholder. (A link has no size of its own.)
             if ft.is_file() && m.as_ref().is_some_and(|m| m.len() == 0) {
@@ -695,8 +775,15 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<(PathBuf, u64)>) {
                 .and_then(|m| m.created().or_else(|_| m.modified()).ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
-            out.push((p, added));
+            // As the files' own paths say it: a library folder can be written
+            // with a backslash at its end.
+            key.get_or_insert_with(|| e.path().parent().unwrap_or(dir).to_string_lossy().into_owned());
+            here.files.push((name, added));
         }
+    }
+    if let Some(key) = key {
+        here.poster = POSTER_NAMES.get(picture).map(|n| n.to_string());
+        out.insert(key, here);
     }
 }
 
@@ -1094,10 +1181,56 @@ mod tests {
         let s = Store::load();
         for round in 1..=2 {
             let t = std::time::Instant::now();
-            let v = s.view();
+            let d = Disk::read(&s.folders);
+            let (read, t) = (t.elapsed(), std::time::Instant::now());
+            let v = s.view_of(&d);
             let eps: usize = v.shows.iter().map(|s| s.episodes.len()).sum();
-            println!("scan {round}: {} folders, {} shows, {eps} episodes in {:?}", s.folders.len(), v.shows.len(), t.elapsed());
+            println!("scan {round}: {} folders, {} shows, {eps} episodes read in {read:?}, put together in {:?}", s.folders.len(), v.shows.len(), t.elapsed());
         }
+    }
+
+    /// What the folders held is enough to show the library: nothing on the
+    /// drive is asked again, not even when it's gone.
+    #[test]
+    fn what_was_read_is_shown_without_the_drive() {
+        let dir = std::env::temp_dir().join(format!("vrv-disk-{}", std::process::id()));
+        let at = |p: &str| dir.join(p);
+        for d in ["Anime\\Show A", "Anime\\Show B\\Season 2", "Anime\\Kids\\Show C", "Anime\\.hidden"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        for f in ["Anime\\Show A\\Show A - 01.mkv", "Anime\\Show A\\Show A - 02.MKV", "Anime\\Show B\\Season 2\\Show B S02E01.mp4", "Anime\\Kids\\Show C\\Show C - 01.mkv", "Anime\\.hidden\\x - 01.mkv", "Anime\\Show A\\cover.jpg", "Anime\\Show A\\Folder.JPG", "Anime\\Show A\\notes.txt"] {
+            std::fs::write(at(f), b"x").unwrap();
+        }
+        std::fs::write(at("Anime\\Show A\\Show A - 03.mkv"), b"").unwrap(); // a download's placeholder
+        let anime = at("Anime").to_string_lossy().into_owned();
+        // A library folder inside another one, and one with a backslash at its end.
+        let folders = vec![anime.clone(), format!("{anime}\\Kids\\")];
+        let mut disk = Disk::read(&folders);
+        let copy: Disk = serde_json::from_slice(&serde_json::to_vec(&disk).unwrap()).unwrap();
+        assert_eq!(copy, disk);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut st = Store { folders, ..Default::default() };
+        st.progress.insert(format!("{anime}\\Show A\\Show A - 01.mkv"), Progress { pos: 300.0, dur: 1400.0, updated: 5, watched: false });
+        let v = st.view_of(&disk);
+        // Show C is there once, though two library folders hold it.
+        let mut there: Vec<(&str, usize)> = v.shows.iter().map(|s| (&s.key[anime.len()..], s.episodes.len())).collect();
+        there.sort_unstable();
+        assert_eq!(there, [("\\Kids\\Show C", 1), ("\\Show A", 2), ("\\Show B\\Season 2", 1)]);
+        let a = v.shows.iter().find(|s| s.title == "Show A").unwrap();
+        // Of its pictures the one that comes first among the names VRV knows.
+        assert_eq!(a.poster.as_deref(), Some(format!("{anime}\\Show A\\folder.jpg").as_str()));
+        assert_eq!((a.episodes[0].pos, a.episodes[1].pos, v.continue_watching.len()), (300.0, 0.0, 1));
+        // What was watched since shows without a new look at the drive.
+        st.progress.get_mut(&a.episodes[0].file).unwrap().watched = true;
+        assert!(st.view_of(&disk).shows.iter().find(|s| s.title == "Show A").unwrap().episodes[0].watched);
+        // Deleted: a file, and a whole folder. "Show A" isn't "Show A 2".
+        disk.forget(&[PathBuf::from(format!("{anime}\\show a\\Show A - 02.MKV")), PathBuf::from(format!("{anime}\\Show B")), PathBuf::from(format!("{anime}\\Show"))]);
+        let left = st.view_of(&disk);
+        assert_eq!(left.shows.iter().map(|s| (s.title.as_str(), s.episodes.len())).collect::<Vec<_>>(), [("Show A", 1), ("Show C", 1)]);
+        // A library folder that's taken off the list is gone at once.
+        st.folders.remove(0);
+        assert_eq!(st.view_of(&disk).shows.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Show C"]);
     }
 
     /// Loose files of many shows, some with a number and some without.

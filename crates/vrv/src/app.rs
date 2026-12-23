@@ -689,6 +689,32 @@ pub struct App {
     renamed_there: (Option<std::time::SystemTime>, rename::Told),
     /// Bumped by every folder change; a re-read waits until they stop.
     library_changes: u64,
+    /// What was in the library folders when they were last read.
+    disk: library::Disk,
+    reading: Reading,
+}
+
+/// Reading the library folders: it happens on a thread of its own, since a
+/// drive can sleep, or be busy.
+#[derive(Default)]
+struct Reading {
+    on: bool,
+    /// Asked for while it was on: once more after it.
+    again: bool,
+    /// Counts what VRV changed in the folders itself, and readings the window
+    /// waited for: one that began before that is out of date.
+    turn: u64,
+    /// You asked for it: say what was found, and that it's going on when it
+    /// takes a while.
+    told: Option<Told>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    /// Settings > Library > Rescan now.
+    Checked,
+    /// A folder was added.
+    Added,
 }
 
 /// What VRV keeps by a path moves to where that is `now`, after files were
@@ -1023,6 +1049,8 @@ pub fn run() {
             finder,
             watcher: None,
             library_changes: 0,
+            disk: Default::default(),
+            reading: Default::default(),
             discover: Default::default(),
             discover_wait: 0,
             tmdb: Default::default(),
@@ -1131,6 +1159,7 @@ fn wire(ui: &MainWindow) {
             with_app(move |a| {
                 a.store.add_folder(&folder);
                 a.store.save();
+                a.reading.told = Some(Told::Added);
                 a.refresh_library();
             });
         }
@@ -1139,6 +1168,7 @@ fn wire(ui: &MainWindow) {
         with_app(move |a| {
             a.store.remove_folder(&f);
             a.store.save();
+            a.show_library();
             a.refresh_library();
         })
     });
@@ -1147,7 +1177,7 @@ fn wire(ui: &MainWindow) {
         with_app(move |a| {
             a.store.library.set_films_tv(&f, k == 1);
             a.store.save();
-            a.refresh_library();
+            a.show_library();
         })
     });
     ui.on_open_file(|| {
@@ -1374,17 +1404,16 @@ fn wire(ui: &MainWindow) {
     });
     ui.on_rescan(|| {
         with_app(|a| {
+            a.reading.told = Some(Told::Checked);
             a.refresh_library();
             a.sync_watcher(true);
-            let (shows, eps) = (a.view.shows.len(), a.view.shows.iter().map(|s| s.episodes.len()).sum::<usize>());
-            a.toast(&format!("Library checked: {shows} shows, {eps} episodes"));
         })
     });
     ui.on_set_watched(|f, w| {
         with_app(move |a| {
             a.store.set_watched(&f, w);
             a.store.save();
-            a.refresh_library();
+            a.show_library();
         })
     });
     ui.on_fix_match(|k| with_app(move |a| a.open_match(k.to_string())));
@@ -1392,7 +1421,7 @@ fn wire(ui: &MainWindow) {
         with_app(move |a| {
             a.meta.enabled = on;
             a.meta.save();
-            a.refresh_library();
+            a.show_library();
             a.render_meta_status();
         })
     });
@@ -1724,18 +1753,29 @@ impl App {
             3 => {
                 ui.set_boot_progress(0.8);
                 ui.set_boot_status(ss("Opening your library…"));
-                self.refresh_library();
+                match library::Disk::last(&self.store.folders) {
+                    // As it was last time. What changed since shows as soon
+                    // as the drives have answered.
+                    Some(d) => {
+                        self.disk = d;
+                        self.show_library();
+                        self.refresh_library();
+                    }
+                    None => self.refresh_library_now(),
+                }
                 self.render_meta_status();
                 next(4);
             }
             _ => {
                 ui.set_boot_progress(1.0);
                 ui.set_boot_status(ss("Ready"));
-                // The intro animation takes about 2.4 s; startup is often
-                // faster, so the splash stays at least 2.9 s. Not when a
+                // The entrances take 1.2 s (splash.slint), and VRV is usually
+                // ready before that: the splash stays for 1.5 s. Not when a
                 // video waits to play (opened from Explorer).
-                let intro = if crate::shell::pending() { 0 } else { 2900u64 };
-                let wait = intro.saturating_sub(self.boot_start.elapsed().as_millis() as u64).max(450);
+                let intro = if crate::shell::pending() { 0 } else { 1500u64 };
+                let ready = self.boot_start.elapsed().as_millis() as u64;
+                tlog(&format!("ready after {ready} ms"));
+                let wait = intro.saturating_sub(ready).max(200);
                 Timer::single_shot(Duration::from_millis(wait), || {
                     with_app(|a| {
                         a.booted = true;
@@ -1756,6 +1796,7 @@ impl App {
                         // A video from Explorer or the command line, or one
                         // handed over or dropped while VRV was starting.
                         a.shell_requests();
+                        Timer::single_shot(Duration::from_millis(800), || with_app(|a| a.prepare_effects()));
                         // Settings > Updates: installers from earlier updates go;
                         // GitHub is asked once VRV has settled.
                         std::thread::spawn(crate::update::clean_downloads);
@@ -1764,7 +1805,7 @@ impl App {
                             Timer::single_shot(Duration::from_secs(8), || with_app(|a| a.update_check(true)));
                         }
                     });
-                    Timer::single_shot(Duration::from_millis(700), || with_app(|a| {
+                    Timer::single_shot(Duration::from_millis(420), || with_app(|a| {
                         if let Some(ui) = a.ui() {
                             ui.set_show_splash(false);
                         }
@@ -2209,17 +2250,84 @@ impl App {
         }
     }
 
-    /// Re-reads the library folders, queues AniList lookups for new shows
-    /// and redraws everything that lists shows or episodes.
+    /// Reads the library folders again, without making the window wait, and
+    /// then shows what's in them. For what doesn't change the folders (what
+    /// was watched, a show's info) `show_library` is enough.
     fn refresh_library(&mut self) {
+        if self.reading.on {
+            self.reading.again = true;
+            return;
+        }
+        (self.reading.on, self.reading.again) = (true, false);
+        let (turn, folders) = (self.reading.turn, self.store.folders.clone());
+        std::thread::spawn(move || {
+            let disk = library::Disk::read(&folders);
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.library_read(turn, disk)));
+        });
+        if self.reading.told.is_some() {
+            Timer::single_shot(Duration::from_millis(700), || {
+                with_app(|a| {
+                    if a.reading.on && a.reading.told.is_some() {
+                        a.toast("Reading your folders…");
+                    }
+                })
+            });
+        }
+    }
+
+    fn library_read(&mut self, turn: u64, disk: library::Disk) {
+        self.reading.on = false;
         // Names are changing on disk, and VRV's records haven't moved to the
-        // new ones yet: read the folders when that is done (rename_finish).
+        // new ones yet: they're read when that is done (rename_finish).
         if self.renamer.as_ref().is_some_and(|r| r.renaming) {
             return;
         }
-        let mut view = self.store.view();
-        if self.follow_moved(&view) {
-            view = self.store.view();
+        let stale = turn != self.reading.turn || disk.folders != self.store.folders;
+        if !stale {
+            self.take_disk(disk);
+        }
+        if stale || self.reading.again {
+            return self.refresh_library();
+        }
+        if let Some(told) = self.reading.told.take() {
+            let (shows, eps) = (self.view.shows.len(), self.view.shows.iter().map(|s| s.episodes.len()).sum::<usize>());
+            match told {
+                Told::Checked => self.toast(&format!("Library checked: {shows} shows, {eps} episodes")),
+                Told::Added if shows == 0 => self.toast("There are no videos in that folder that VRV knows"),
+                Told::Added => {}
+            }
+        }
+    }
+
+    /// Reads them here and now: for what VRV itself just changed in them, when
+    /// the next step goes by it.
+    fn refresh_library_now(&mut self) {
+        self.reading.turn += 1;
+        let disk = library::Disk::read(&self.store.folders);
+        self.take_disk(disk);
+    }
+
+    fn take_disk(&mut self, disk: library::Disk) {
+        if disk != self.disk {
+            self.disk = disk;
+            let kept = self.disk.clone();
+            std::thread::spawn(move || kept.keep());
+        }
+        self.show_disk(true);
+    }
+
+    /// Redraws everything that lists shows or episodes from what is known of
+    /// the folders. No drive is asked.
+    fn show_library(&mut self) {
+        self.show_disk(false);
+    }
+
+    /// `fresh`: the folders were just read.
+    fn show_disk(&mut self, fresh: bool) {
+        let began = Instant::now();
+        let mut view = self.store.view_of(&self.disk);
+        if fresh && self.follow_moved(&view) {
+            view = self.store.view_of(&self.disk);
         }
         // Files of a torrent you didn't choose exist on disk too, empty.
         for s in &mut view.shows {
@@ -2262,7 +2370,11 @@ impl App {
                 self.render_drawer();
             }
         }
-        self.sync_watcher(false);
+        // It opens each folder, so the drive has to be awake for it.
+        if fresh || self.watcher.as_ref().is_some_and(|w| w.folders != self.store.folders) {
+            self.sync_watcher(false);
+        }
+        tlog(&format!("library shown{} in {:.1} ms: {} shows", if fresh { ", just read," } else { "" }, began.elapsed().as_secs_f64() * 1e3, self.view.shows.len()));
     }
 
     /// Videos that were moved or renamed outside VRV keep their progress and
@@ -2288,7 +2400,7 @@ impl App {
         if n > 0 {
             // Not under the splash.
             let text = format!("{n} moved video{} found: your progress went along", if n == 1 { "" } else { "s" });
-            Timer::single_shot(Duration::from_millis(if self.booted { 0 } else { 3800 }), move || with_app(move |a| a.toast(&text)));
+            Timer::single_shot(Duration::from_millis(if self.booted { 0 } else { 2300 }), move || with_app(move |a| a.toast(&text)));
         }
         true
     }
@@ -2403,7 +2515,7 @@ impl App {
             Timer::single_shot(Duration::from_secs(5), move || with_app(move |a| a.server_picked(later)));
         }
         if changed {
-            self.refresh_library();
+            self.show_library();
         }
         self.render_meta_status();
     }
@@ -3307,7 +3419,7 @@ impl App {
                 self.tmdb_lib_failed.remove(&key);
                 self.meta.accept(&key, meta);
                 self.meta_error = None;
-                self.refresh_library();
+                self.show_library();
                 self.render_meta_status();
             }
             MetaEvent::Names { key, id, result } => {
@@ -3317,7 +3429,7 @@ impl App {
                         if self.meta.take_names(&key, id, names) {
                             let dir = self.meta.cache_dir.join(id.unwrap_or_default().to_string()).to_string_lossy().into_owned();
                             self.art.forget_prefix(&dir);
-                            self.refresh_library();
+                            self.show_library();
                         }
                     }
                     // Nothing to tell: it's more than the others have, and
@@ -3591,7 +3703,7 @@ impl App {
             self.store.save();
             // While a video plays here the lists wait until it's closed.
             if playing.is_none() {
-                self.refresh_library();
+                self.show_library();
             }
         }
     }
@@ -4035,7 +4147,7 @@ impl App {
             r.busy = "";
             r.undo = undo;
         }
-        self.refresh_library();
+        self.refresh_library_now();
         self.rename_plan();
     }
 
@@ -5403,7 +5515,16 @@ impl App {
 
     fn delete_done(&mut self, title: String, key: String, c: Doomed, r: Result<bool, recycle::Failed>) {
         self.torrent_poll();
-        self.refresh_library();
+        if r.is_ok() {
+            // Known without asking the drive; it's read after this.
+            let gone: Vec<PathBuf> = c.plan.paths.iter().map(|p| p.0.clone()).collect();
+            self.reading.turn += 1;
+            self.disk.forget(&gone);
+            self.show_library();
+            self.refresh_library();
+        } else {
+            self.refresh_library_now();
+        }
         let name = if c.whole { title } else { format!("{title}, {}", c.label) };
         match r {
             Ok(kept) => {
@@ -5564,7 +5685,7 @@ impl App {
         // "Not this show": keep it unmatched; no automatic re-match.
         self.meta.accept(&key, meta::ShowMeta { source: self.match_source, manual: true, not_found: true, fetched: library::now(), ..Default::default() });
         self.close_match();
-        self.refresh_library();
+        self.show_library();
         self.toast("This show stays unmatched");
     }
 
@@ -5755,7 +5876,7 @@ impl App {
         }
         if switching {
             // The previous episode's progress was just saved.
-            self.refresh_library();
+            self.show_library();
         }
         let Some(video_hwnd) = self.video.as_ref().map(|v| v.hwnd) else {
             self.toast("Video window is not ready");
@@ -5812,6 +5933,21 @@ impl App {
 
     /// Opens `source` in the engine for `file`: the file itself, or the local
     /// stream of a torrent file that is still downloading.
+    /// NVIDIA's part of the effects takes seconds to load. That happens while
+    /// you're still on Home, so that the first video has them almost at once:
+    /// those of the show you'd go on with, or the ones you used last.
+    fn prepare_effects(&mut self) {
+        if self.file.is_some() || self.stream.is_some() {
+            return;
+        }
+        let (Some(engine), Some(video_hwnd)) = (&self.engine, self.video.as_ref().map(|v| v.hwnd)) else { return };
+        let next = self.view.continue_watching.first().map(|c| c.file.clone()).unwrap_or_default();
+        if let Some(s) = self.store.settings_for(&next) {
+            let _ = engine.set_settings(&presets::offered(&s));
+        }
+        let _ = engine.prepare(video_hwnd.0);
+    }
+
     fn open_source(&mut self, file: &str, source: &str) {
         let (Some(engine), Some(video_hwnd)) = (&self.engine, self.video.as_ref().map(|v| v.hwnd)) else { return };
         if let Some(s) = self.store.settings_for(file) {
@@ -5880,7 +6016,13 @@ impl App {
             let _ = e.stop();
         }
         self.place_video();
+        // For tests: the card's memory is given back after so many seconds.
+        #[cfg(feature = "unseen")]
+        if let (Some(e), Some(s)) = (&self.engine, std::env::var("VRV_TEST_REST").ok().and_then(|v| v.parse().ok())) {
+            e.rest_after(Duration::from_secs(s));
+        }
         if notify {
+            self.show_library();
             self.refresh_library();
         }
     }
@@ -7372,12 +7514,23 @@ fn gsync_words(wanted: bool, runs: bool, waited: bool, allowed: bool, hz: &str, 
     }
 }
 
+/// What the screen really does counts more than what the driver says of it
+/// (`words`), except for a reason why it can't: that comes with what to do.
+fn gsync_heard(words: (String, &'static str, i32), follows: Option<bool>, hz: &str) -> (String, &'static str, i32) {
+    match follows {
+        Some(true) => (format!("G-SYNC active: the screen follows the video{hz}"), "active", 1),
+        Some(false) if words.2 != 3 => (format!("The screen keeps its own pace for VRV right now, so VRV fits the frames to it{hz}"), "screen doesn’t follow", 0),
+        _ => words,
+    }
+}
+
 impl App {
     fn gsync_line(&self, s: &player::Snapshot) -> (String, &'static str, i32) {
         let hz = if s.display_refresh_hz > 0.0 { format!(" · {} Hz", s.display_refresh_hz.round()) } else { String::new() };
         let waited = self.gsync_waits.is_some_and(|t| t.elapsed() >= Duration::from_secs(6));
         let allowed = !matches!(self.gsync_permit, Some(Ok(gsync::Permit::Missing | gsync::Permit::Shared)));
-        gsync_words(self.store.playback.variable_refresh, s.vrr.driver_enabled, waited, allowed, &hz, &self.gsync_screens)
+        let words = gsync_words(self.store.playback.variable_refresh, s.vrr.driver_enabled, waited, allowed, &hz, &self.gsync_screens);
+        gsync_heard(words, s.vrr.screen_follows, &hz)
     }
 
     /// While a video plays: what does the driver say about the screens? Asked
@@ -8468,9 +8621,11 @@ impl App {
                 self.torrents.status = None;
                 self.torrents.open.insert(id.0);
                 self.torrent_poll();
-                self.refresh_library();
                 if let (true, Some(p)) = (play, path) {
+                    self.refresh_library_now();
                     self.play(&p.to_string_lossy());
+                } else {
+                    self.refresh_library();
                 }
             }
             Err(e) => self.torrents.status = Some((format!("Couldn’t start the download: {e}"), true)),
@@ -8908,7 +9063,7 @@ impl App {
 
 #[cfg(test)]
 mod gsync_tests {
-    use super::gsync_words;
+    use super::{gsync_heard, gsync_words};
     use crate::gsync::{Says, Screen};
 
     fn screen(name: &str, here: bool, says: Says) -> Screen {
@@ -8916,6 +9071,20 @@ mod gsync_tests {
     }
 
     const FINE: Says = Says { active: false, possible: true, asked: false, mode: false, offers: Some((true, true)) };
+
+    /// The driver said "on" while the screen kept refreshing 160 times a second
+    /// (met in December 2026): what the screen does is what's told.
+    #[test]
+    fn what_the_screen_does_counts_more_than_the_driver() {
+        let says = |word: &'static str, tone: i32| (format!("driver: {word}"), word, tone);
+        assert_eq!(gsync_heard(says("on", 1), None, " · 160 Hz"), says("on", 1));
+        assert_eq!(gsync_heard(says("on", 1), Some(true), " · 160 Hz"), ("G-SYNC active: the screen follows the video · 160 Hz".into(), "active", 1));
+        let not = gsync_heard(says("on", 1), Some(false), " · 160 Hz");
+        assert_eq!((not.1, not.2), ("screen doesn’t follow", 0));
+        assert_eq!(gsync_heard(says("active", 1), Some(false), "").1, "screen doesn’t follow");
+        // Why it can't, and what to do about it, is worth more than that it doesn't.
+        assert_eq!(gsync_heard(says("off in NVIDIA driver", 3), Some(false), ""), says("off in NVIDIA driver", 3));
+    }
 
     #[test]
     fn when_all_is_well() {

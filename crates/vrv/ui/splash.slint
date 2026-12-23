@@ -46,9 +46,13 @@ export component Splash inherits Rectangle {
     in property <bool> fading;
     background: Theme.bg;
     opacity: fading ? 0 : 1;
-    animate opacity { duration: 600ms; easing: ease; }
+    animate opacity { duration: 350ms; easing: ease; }
     property <duration> t0;
-    property <duration> t: animation-tick() - t0;
+    // The entrances are written for 2.1 s and play in 1.2: VRV itself is ready
+    // before that. What goes on for as long as this screen stays (the glow, the
+    // bar's sweep) keeps the real time.
+    property <duration> real: animation-tick() - t0;
+    property <duration> t: real * 1.8;
     init => {
         t0 = animation-tick();
     }
@@ -66,7 +70,7 @@ export component Splash inherits Rectangle {
     TouchArea { }
     // ambient glow, breathing every 4.5 s
     Rectangle {
-        property <float> breathe: (1 - Math.cos(t / 4500ms * 360deg)) / 2;
+        property <float> breathe: (1 - Math.cos(real / 4500ms * 360deg)) / 2;
         property <length> r: Math.max(root.width, root.height) * 0.55 * (1 + 0.06 * breathe);
         x: root.width * 0.5 - r;
         y: root.height * 0.48 - r;
@@ -83,9 +87,9 @@ export component Splash inherits Rectangle {
         height: logo-h + 34px + 3px + 12px + 20px;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        // soft glow behind the hexagon, pulsing every 2.4 s after 1.2 s
+        // soft glow behind the hexagon, pulsing every 2.4 s after 0.7 s
         Rectangle {
-            property <float> pulse: t > 1200ms ? (1 - Math.cos((t - 1200ms) / 2400ms * 360deg)) / 2 : 0;
+            property <float> pulse: real > 670ms ? (1 - Math.cos((real - 670ms) / 2400ms * 360deg)) / 2 : 0;
             x: (70 - 110) * stage.k * 1px;
             y: (80 - 110) * stage.k * 1px;
             width: 220 * stage.k * 1px;
@@ -213,7 +217,7 @@ export component Splash inherits Rectangle {
             background: #4cb8ff24;
             clip: true;
             Rectangle {
-                property <float> sweep: Math.mod(t / 1ms, 1300) / 1300;
+                property <float> sweep: Math.mod(real / 1ms, 1300) / 1300;
                 x: root.progress < 0 ? parent.width * (-1.1 + 4.3 * sweep) * 0.35 : 0px;
                 width: root.progress < 0 ? parent.width * 0.35 : parent.width * Math.clamp(root.progress, 0, 1);
                 animate width { duration: 350ms; easing: ease; }
