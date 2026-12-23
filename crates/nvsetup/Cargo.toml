@@ -3,7 +3,7 @@ name = "nvsetup"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "NVIDIA runtime components for Veyra's engine: fetch from NVIDIA, verify (Authenticode + pinned SHA-256), install"
+description = "NVIDIA's own parts for VRV's effects: fetch from NVIDIA, verify (Authenticode + pinned SHA-256), install"
 publish = false
 
 [dependencies]

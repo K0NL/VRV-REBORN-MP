@@ -1,4 +1,5 @@
 // Home, Library, Show and Settings pages.
+import { AboutSlint } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, ServerView, Spotlight, TmdbInfo } from "structs.slint";
 import { T, Icon, Btn, Toggle, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu, Seg, Overline, Pill, Card, SettingRow, Divider } from "widgets.slint";
@@ -1045,8 +1046,8 @@ export component ShowPage inherits Rectangle {
                                     ? [{ value: "match", label: "Fix the " + show.source + " match…" }, { value: "delete", label: "Delete…" }]
                                     : [{ value: "delete", label: "Delete…" }])
                                     : show.matched
-                                    ? [{ value: "match", label: "Fix the AniList match…" }, { value: "rename", label: "Rename to AniList names…" }, { value: "delete", label: "Delete…" }]
-                                    : [{ value: "rename", label: "Rename to AniList names…" }, { value: "delete", label: "Delete…" }];
+                                    ? [{ value: "match", label: "Fix the AniList match…" }, { value: "rename", label: "Rename files…" }, { value: "delete", label: "Delete…" }]
+                                    : [{ value: "rename", label: "Rename files…" }, { value: "delete", label: "Delete…" }];
                                 chosen(v) => {
                                     if v == "match" {
                                         root.fix-match(show.key);
@@ -1329,8 +1330,6 @@ export component SettingsPage inherits Rectangle {
     callback nv-setup();
     callback nv-page();
     callback nv-zip();
-    callback nv-nr-copy();
-    callback nv-nr-file();
     callback nv-cancel();
     callback nv-restart();
     // A section to open at ("library": the Library page's Folders; "info":
@@ -1429,7 +1428,7 @@ export component SettingsPage inherits Rectangle {
                             text: "Video engine";
                         }
                         Lede {
-                            text: "What VRV found on this PC: the GPU features its video engine can use. Everything stays on your machine.";
+                            text: "VRV plays your videos with an engine of its own. Here’s what it can use on this PC. Everything stays on your machine.";
                         }
                         // Columns of at least 260 px.
                         grid := Rectangle {
@@ -1514,63 +1513,6 @@ export component SettingsPage inherits Rectangle {
                                         font-weight: 600;
                                         horizontal-alignment: right;
                                     }
-                                }
-                            }
-                            if nv.parts.length > 0: Divider { }
-                            HorizontalLayout {
-                                padding-top: 12px;
-                                padding-bottom: 12px;
-                                spacing: 20px;
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    spacing: 3px;
-                                    T {
-                                        text: "NVIDIA DLSS NR 310.8 (experimental)";
-                                        font-weight: 600;
-                                    }
-                                    T {
-                                        text: "AI noise reduction in the player (Enhance → Picture) · RTX 50 cards";
-                                        color: Theme.muted;
-                                        font-size: 12.5px;
-                                        wrap: word-wrap;
-                                    }
-                                    T {
-                                        text: "NVIDIA doesn’t offer it for download: VRV copies NVIDIA’s signed file from your Veyra install, or from a file you pick · 166 MB";
-                                        color: Theme.faint;
-                                        font-size: 12px;
-                                        wrap: word-wrap;
-                                    }
-                                    if !nv.nr-installed && nv.nr-gpu-ok: HorizontalLayout {
-                                        padding-top: 8px;
-                                        spacing: 8px;
-                                        alignment: start;
-                                        if nv.nr-can-copy: Btn {
-                                            text: "Copy from Veyra";
-                                            kind: "primary";
-                                            size: "small";
-                                            enabled: !nv.nr-busy;
-                                            clicked => {
-                                                root.nv-nr-copy();
-                                            }
-                                        }
-                                        Btn {
-                                            text: "Add file…";
-                                            size: "small";
-                                            enabled: !nv.nr-busy;
-                                            clicked => {
-                                                root.nv-nr-file();
-                                            }
-                                        }
-                                    }
-                                }
-                                T {
-                                    min-width: 120px;
-                                    text: nv.nr-state;
-                                    color: nv.nr-installed ? Theme.good : nv.nr-failed ? Theme.warn : nv.nr-busy ? Theme.blue : Theme.muted;
-                                    font-size: 12.5px;
-                                    font-weight: 600;
-                                    horizontal-alignment: right;
                                 }
                             }
                         }
@@ -1983,8 +1925,8 @@ export component SettingsPage inherits Rectangle {
                             }
                             Divider { }
                             SettingRow {
-                                label: "Rename to AniList names";
-                                help: "Gives your shows’ folders and episode files the names AniList has for them. You see every change first and choose the shows; nothing is moved to another folder, and it can be undone.";
+                                label: "Rename files";
+                                help: "Gives every episode a name like “Episode name - Show - S01E01”, and your shows’ folders their titles. You see every change first and choose the shows; nothing is moved to another folder, and it can be undone.";
                                 Btn {
                                     text: "Rename…";
                                     clicked => {
@@ -2351,10 +2293,32 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
                             Lede {
-                                text: "VRV (REBORN MP) · personal build. Video engine: Veyra (GPL-3.0, Likely7/Veyra-NRVideo). Interface: Slint (GPL-3.0). NVIDIA DLSS, RTX Video SDK and Video Effects SDK under NVIDIA’s licences. Logs: %APPDATA%\\VRV-REBORN\\logs";
+                                text: "VRV (REBORN MP) · personal build. Video engine: VRV’s own. Interface: Slint. NVIDIA DLSS, RTX Video SDK and Video Effects SDK under NVIDIA’s licences. Logs: %APPDATA%\\VRV-REBORN\\logs";
+                            }
+                            Lede {
+                                text: "With thanks to Veyra by Likely7 (github.com/Likely7/Veyra-NRVideo): VRV ran on it until December 2026, and it showed what NVIDIA’s tools can do for anime and films.";
                             }
                             Lede {
                                 text: "Anime information comes from AniList, MyAnimeList (through Jikan) and Kitsu.";
+                            }
+                        }
+                        // Slint's terms, for programs that aren't open source.
+                        Card {
+                            pad: 24px;
+                            HorizontalLayout {
+                                spacing: 16px;
+                                alignment: start;
+                                AboutSlint {
+                                    width: 150px;
+                                    height: 90px;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Lede {
+                                        text: "VRV’s interface is made with Slint (slint.dev). VRV’s licence and those of everything in it are in the folder “licenses” beside the program.";
+                                    }
+                                }
                             }
                         }
                         // TMDB's terms: its logo (smaller than VRV's own) and its notice.

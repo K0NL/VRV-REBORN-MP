@@ -18,9 +18,6 @@ pub enum NvEvent {
     Progress(Part, u64, u64),
     Done(Part),
     Failed(Part, String),
-    /// DLSS NR copied in (or not).
-    NrDone,
-    NrFailed(String),
 }
 
 #[derive(Default, Clone)]
@@ -43,7 +40,7 @@ fn idx(p: Part) -> usize {
 }
 
 pub struct NvidiaSetup {
-    /// Veyra's application root: runtime_local\ is here.
+    /// VRV's folder: runtime_local\ is here.
     pub root: PathBuf,
     /// Downloads in progress (the 416 MB wheel is deleted once installed).
     cache: PathBuf,
@@ -56,11 +53,6 @@ pub struct NvidiaSetup {
     newly: bool,
     message: Option<(String, bool)>,
     gpu: Option<(String, bool)>,
-    /// DLSS NR: installed, a copy found in a Veyra install, being copied, failed.
-    nr: bool,
-    nr_found: Option<PathBuf>,
-    nr_busy: bool,
-    nr_failed: bool,
 }
 
 impl NvidiaSetup {
@@ -76,10 +68,6 @@ impl NvidiaSetup {
             newly: false,
             message: None,
             gpu: crate::display::gpu_name(),
-            nr: false,
-            nr_found: None,
-            nr_busy: false,
-            nr_failed: false,
         };
         s.refresh();
         s
@@ -88,56 +76,6 @@ impl NvidiaSetup {
     pub fn refresh(&mut self) {
         for p in Part::ALL {
             self.installed[idx(p)] = nvsetup::installed(&self.root, p);
-        }
-        self.nr = nvsetup::nr_installed(&self.root);
-        self.nr_found = std::env::var_os("LOCALAPPDATA").and_then(|d| nvsetup::find_nr(Path::new(&d)));
-    }
-
-    /// An RTX 50 (Blackwell) card: NVIDIA's DLSS NR runs on those only.
-    pub fn rtx50(&self) -> bool {
-        self.gpu.as_ref().is_some_and(|(name, nvidia)| *nvidia && rtx_series(name) == Some(50))
-    }
-
-    /// The player can turn DLSS NR on.
-    pub fn nr_ok(&self) -> bool {
-        self.nr && self.rtx50()
-    }
-
-    /// Under the switch in the Enhance panel.
-    pub fn nr_note(&self) -> String {
-        if !self.rtx50() {
-            "NVIDIA’s neural noise reduction from DLSS 5 (experimental). It needs an RTX 50 card.".into()
-        } else if !self.nr {
-            "NVIDIA’s neural noise reduction from DLSS 5 (experimental). Its file isn’t installed yet: Settings → NVIDIA features → DLSS NR.".into()
-        } else {
-            "NVIDIA’s neural noise reduction from DLSS 5 (experimental), after upscaling. Removes noise and compression artefacts; costs more GPU time than Video denoise.".into()
-        }
-    }
-
-    /// Copies DLSS NR in from `src` (checked like every NVIDIA file).
-    pub fn install_nr(&mut self, src: PathBuf) {
-        if self.nr_busy {
-            return;
-        }
-        if !nvsetup::writable(&self.root) {
-            self.note(format!("VRV can’t write to {}.", self.root.display()), true);
-            return;
-        }
-        self.nr_busy = true;
-        self.nr_failed = false;
-        let root = self.root.clone();
-        let _ = std::thread::Builder::new().name("vrv-nvidia-nr".into()).spawn(move || {
-            post(match nvsetup::install_nr(&root, &src) {
-                Ok(()) => NvEvent::NrDone,
-                Err(e) => NvEvent::NrFailed(e),
-            });
-        });
-    }
-
-    /// Copies DLSS NR in from the Veyra install it was found in.
-    pub fn install_nr_found(&mut self) {
-        if let Some(src) = self.nr_found.clone() {
-            self.install_nr(src);
         }
     }
 
@@ -268,16 +206,6 @@ impl NvidiaSetup {
                     self.note(format!("{} didn’t install: {err}", p.name()), true);
                 }
             }
-            NvEvent::NrDone => {
-                self.nr_busy = false;
-                self.refresh();
-                self.note("DLSS NR is installed: turn it on in the player’s Enhance panel → Picture → AI noise reduction.", false);
-            }
-            NvEvent::NrFailed(err) => {
-                self.nr_busy = false;
-                self.nr_failed = true;
-                self.note(format!("DLSS NR didn’t install: {err}"), true);
-            }
         }
     }
 
@@ -312,24 +240,7 @@ impl NvidiaSetup {
             .collect();
         let (gpu, note) = gpu_text(self.gpu.as_ref());
         let (message, warn) = self.message.clone().unwrap_or_default();
-        let nr_state = if self.nr_busy {
-            "Copying…"
-        } else if self.nr {
-            "Installed"
-        } else if !self.rtx50() {
-            "Needs an RTX 50 card"
-        } else if self.nr_failed {
-            "Didn’t install"
-        } else {
-            "Not installed"
-        };
         NvView {
-            nr_state: nr_state.into(),
-            nr_installed: self.nr,
-            nr_busy: self.nr_busy,
-            nr_failed: self.nr_failed && !self.nr,
-            nr_can_copy: self.nr_found.is_some(),
-            nr_gpu_ok: self.rtx50(),
             gpu: gpu.into(),
             note: note.into(),
             parts: ModelRc::new(VecModel::from(parts)),
@@ -390,22 +301,15 @@ pub fn gpu_text(gpu: Option<&(String, bool)>) -> (String, String) {
     let Some((name, nvidia)) = gpu else {
         return (
             "Graphics card: not found".into(),
-            "VRV is built for NVIDIA GeForce RTX cards; without one, NVIDIA’s effects stay off.".into(),
+            "Without one the processor plays your videos, and the effects stay off.".into(),
         );
     };
     let note = match (nvidia, rtx_series(name)) {
         (true, Some(50)) => "RTX 50 series: everything in VRV works here, including DLSS Frame Generation up to 6X and NVIDIA VFG up to 8X.".to_string(),
-        (true, Some(40)) => "RTX 40 series: DLSS Frame Generation runs at 2X; 3X–6X (like the DLSS FG 4X preset) need an RTX 50 card. NVIDIA VFG, RTX Video upscaling and HDR, DLSS and DLAA work.".to_string(),
-        // Veyra runs VFG on SM86 (every RTX 30) through VfgAmpereCompat, which
-        // accepts only the nvVFXVideoFrameGeneration.dll nvsetup pins; RTX 20
-        // (SM75) is refused (VfgBackend: "requires SM86 (experimental), Ada or
-        // Blackwell"). Its hint for RTX 30 suggests 2X at High or Medium first.
-        (true, Some(30)) => "RTX 30 series: RTX Video upscaling and HDR, DLSS upscaling and DLAA work. NVIDIA VFG runs in Veyra’s experimental RTX 30 mode, 2X–8X (Veyra suggests 2X at High or Medium first). DLSS Frame Generation doesn’t run on RTX 30 cards.".to_string(),
-        (true, Some(s)) => format!(
-            "RTX {s} series: RTX Video upscaling and HDR, DLSS upscaling and DLAA work. NVIDIA’s frame generation (VFG and DLSS FG) doesn’t run on RTX {s} cards."
-        ),
-        (true, None) => "This NVIDIA card has no RTX features, so NVIDIA’s effects stay off. Playback and VRV’s own effects should still work (untested).".to_string(),
-        (false, _) => "Not an NVIDIA card: VRV is built and tested for NVIDIA GeForce RTX, so NVIDIA’s effects stay off here.".to_string(),
+        (true, Some(40)) => "RTX 40 series: DLSS Frame Generation runs at 2X; 3X–6X (like the DLSS FG 4X preset) need an RTX 50 card. NVIDIA VFG, RTX Video upscaling and HDR and DLSS upscaling work.".to_string(),
+        (true, Some(s)) => format!("RTX {s} series: RTX Video upscaling and HDR and DLSS upscaling work. NVIDIA’s frame generation (VFG and DLSS FG) needs an RTX 40 or 50 card."),
+        (true, None) => "This NVIDIA card has no RTX features, so NVIDIA’s effects stay off. Playing and VRV’s own upscaling, sharpening, denoising and debanding work.".to_string(),
+        (false, _) => "Not an NVIDIA card, so NVIDIA’s effects stay off. Playing and VRV’s own upscaling, sharpening, denoising and debanding work.".to_string(),
     };
     (format!("Graphics card: {name}"), note)
 }
@@ -415,14 +319,16 @@ mod tests {
     use super::{gpu_text, rtx_series};
 
     #[test]
-    fn rtx_30_and_20_notes() {
-        let note = |name: &str| gpu_text(Some(&(name.to_string(), true))).1;
-        let n30 = note("NVIDIA GeForce RTX 3080 Ti");
-        assert!(n30.contains("NVIDIA VFG runs in Veyra’s experimental RTX 30 mode"), "{n30}");
-        assert!(!n30.contains("RTX 40 or 50"), "{n30}");
-        assert_eq!(note("NVIDIA RTX A4000"), n30, "RTX A-series cards are Ampere too");
-        let n20 = note("NVIDIA GeForce RTX 2060 SUPER");
-        assert!(n20.contains("(VFG and DLSS FG) doesn’t run on RTX 20 cards"), "{n20}");
+    fn what_a_card_can_do() {
+        let note = |name: &str, nvidia: bool| gpu_text(Some(&(name.to_string(), nvidia))).1;
+        let n30 = note("NVIDIA GeForce RTX 3080 Ti", true);
+        assert!(n30.starts_with("RTX 30 series") && n30.contains("needs an RTX 40 or 50 card"), "{n30}");
+        assert_eq!(note("NVIDIA RTX A4000", true), n30, "RTX A-series cards are of that kind too");
+        assert!(note("NVIDIA GeForce RTX 5070", true).contains("up to 6X and NVIDIA VFG up to 8X"));
+        for (name, nvidia) in [("NVIDIA GeForce GTX 1660", true), ("AMD Radeon RX 7900 XTX", false)] {
+            assert!(note(name, nvidia).contains("VRV’s own upscaling"), "{name}");
+        }
+        assert!(gpu_text(None).1.contains("the processor plays"));
     }
 
     #[test]

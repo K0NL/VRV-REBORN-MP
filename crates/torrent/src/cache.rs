@@ -6,7 +6,7 @@ use std::ops::Range;
 
 /// The start and end of a file that stay while it plays: the player reads
 /// both when it opens a file and when it seeks (headers, fonts, the seek
-/// index). The same amounts as `Engine::prepare` waits for.
+/// index).
 pub const HEAD: u64 = 8 << 20;
 pub const TAIL: u64 = 4 << 20;
 

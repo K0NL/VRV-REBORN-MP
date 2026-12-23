@@ -67,7 +67,9 @@ component NavItem inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "VRV (REBORN MP)";
+    // The test version (src/trial.rs) says so.
+    in property <bool> test-version;
+    title: test-version ? "VRV (REBORN MP) · test version" : "VRV (REBORN MP)";
     icon: @image-url("../../../ui/brand/icon-256.png");
     preferred-width: 1440px;
     preferred-height: 900px;
@@ -146,7 +148,6 @@ export component MainWindow inherits Window {
     in property <string> fps-now: "–";
     in property <string> fps-low: "–";
     in property <string> fps-summary;
-    in property <bool> status-cjk;
     in property <string> graph-line;
     in property <string> graph-area;
     in property <string> graph-refs;
@@ -183,24 +184,13 @@ export component MainWindow inherits Window {
     in property <Enh> enh;
     in property <[ChainRow]> chain;
     in property <[Opt]> sr-families;
-    in property <[Opt]> dual-families;
     in property <[Opt]> tier-opts;
     in property <[Opt]> targets;
-    in property <[Opt]> prescales;
     in property <[Opt]> fg-methods;
     in property <[Opt]> mult-opts;
     in property <[Opt]> vfg-qualities;
-    in property <[Opt]> vfg-flow-opts;
-    in property <[Opt]> vfg-high-flow-opts;
-    in property <[Opt]> flow-opts;
-    in property <[Opt]> content-opts;
-    in property <[Opt]> hud-opts;
-    in property <[Opt]> sync-opts;
     in property <[Opt]> sub-langs;
-    in property <[Opt]> aa-methods;
-    in property <[Opt]> aa-quality-opts;
-    in property <[Opt]> aa-temporal-opts;
-    in property <[Opt]> deband-opts;
+    in property <[Opt]> level-opts;
     in property <[Opt]> leveling-opts;
     in property <VrrView> vrr;
     in property <AudioOut> audio-out;
@@ -240,7 +230,7 @@ export component MainWindow inherits Window {
     callback bg-reset();
     // The dimming slider: the value, and whether it was let go (saved then).
     callback bg-dim(float, bool);
-    // ---- Rename to AniList names (Settings > Library, Rename… on a show) ----
+    // ---- Rename files (Settings > Library, Rename… on a show) ----
     // Deleting a show or a season (its page's menu).
     in-out property <DeleteView> deleting;
     in-out property <bool> delete-sure;
@@ -319,8 +309,6 @@ export component MainWindow inherits Window {
     callback nv-setup();
     callback nv-page();
     callback nv-zip();
-    callback nv-nr-copy();
-    callback nv-nr-file();
     callback nv-cancel();
     callback nv-restart();
     callback autoplay-changed(bool);
@@ -931,12 +919,6 @@ export component MainWindow inherits Window {
                         nv-zip => {
                             root.nv-zip();
                         }
-                        nv-nr-copy => {
-                            root.nv-nr-copy();
-                        }
-                        nv-nr-file => {
-                            root.nv-nr-file();
-                        }
                         nv-cancel => {
                             root.nv-cancel();
                         }
@@ -1048,7 +1030,6 @@ export component MainWindow inherits Window {
             fps-now: fps-now;
             fps-low: fps-low;
             fps-summary: fps-summary;
-            status-cjk: status-cjk;
             graph-line: graph-line;
             graph-area: graph-area;
             graph-refs: graph-refs;
@@ -1131,24 +1112,13 @@ export component MainWindow inherits Window {
                 enh: enh;
                 chain: chain;
                 sr-families: sr-families;
-                dual-families: dual-families;
                 tier-opts: tier-opts;
                 targets: targets;
-                prescales: prescales;
                 fg-methods: fg-methods;
                 mult-opts: mult-opts;
                 vfg-qualities: vfg-qualities;
-                vfg-flow-opts: vfg-flow-opts;
-                vfg-high-flow-opts: vfg-high-flow-opts;
-                flow-opts: flow-opts;
-                content-opts: content-opts;
-                hud-opts: hud-opts;
-                sync-opts: sync-opts;
                 sub-langs: sub-langs;
-                aa-methods: aa-methods;
-                aa-quality-opts: aa-quality-opts;
-                aa-temporal-opts: aa-temporal-opts;
-                deband-opts: deband-opts;
+                level-opts: level-opts;
                 nv-hint: nv-hint;
                 leveling-opts: leveling-opts;
                 vrr: vrr;
@@ -1275,7 +1245,7 @@ export component MainWindow inherits Window {
                 root.find-close();
             }
         }
-        // ---------------- Rename to AniList names ----------------
+        // ---------------- Rename files ----------------
         if renamer.open: RenameModal {
             view: renamer;
             toggle(i, on) => {

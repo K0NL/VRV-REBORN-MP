@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -38,6 +38,27 @@ pub fn saved(dir: &Path, hash: &str) -> Option<HashMap<usize, bool>> {
     let info = librqbit::torrent_from_bytes(&bytes).ok()?.info.data.validate().ok()?;
     let size = u64::from(info.lengths().default_piece_length());
     Some(info.iter_file_details_ext().enumerate().map(|(i, f)| (i, whole(f.pieces.clone(), f.offset, f.details.len, size, &have))).collect())
+}
+
+/// The files that the torrents saved in rqbit's folder `dir` have chosen,
+/// whether it runs or not. It keeps their paths: none of them, and no folder
+/// they're in, can be called something else. Of one that can't be read it's
+/// the whole folder.
+pub fn held(dir: &Path) -> Vec<PathBuf> {
+    let list: Option<Value> = std::fs::read(dir.join("session.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let all = list.as_ref().and_then(|l| l.get("torrents")).and_then(Value::as_object);
+    let of = |t: &Value| -> Option<Vec<PathBuf>> {
+        let folder = Path::new(t.get("output_folder")?.as_str()?);
+        let files = || {
+            let only: Option<Vec<usize>> = t.get("only_files").filter(|v| !v.is_null()).map(|v| serde_json::from_value(v.clone())).transpose().ok()?;
+            let bytes = std::fs::read(dir.join(format!("{}.torrent", t.get("info_hash")?.as_str()?))).ok()?;
+            let info = librqbit::torrent_from_bytes(&bytes).ok()?.info.data.validate().ok()?;
+            let chosen = |i: &usize| only.as_ref().is_none_or(|o| o.contains(i));
+            Some(info.iter_file_details_ext().enumerate().filter(|(i, f)| chosen(i) && !f.details.attrs().padding).map(|(_, f)| folder.join(f.details.filename.to_pathbuf())).collect())
+        };
+        Some(files().unwrap_or_else(|| vec![folder.to_path_buf()]))
+    };
+    all.into_iter().flat_map(|a| a.values()).filter_map(of).flatten().collect()
 }
 
 enum Left {

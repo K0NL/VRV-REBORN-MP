@@ -60,13 +60,19 @@ impl StreamCache {
     }
 }
 
+/// VRV: of a film, this much comes before what can wait: a tenth of its window
+/// (about 12 seconds), at least 8 MiB.
+const NEAR: u64 = 8 << 20;
+/// VRV: a stream that can wait has no more than this fetched ahead of it.
+const LOW_WINDOW: u64 = 4 << 20;
+
 struct StreamState {
     file_id: usize,
     file_len: u64,
     file_abs_offset: u64,
     position: u64,
     waker: Option<Waker>,
-    /// VRV: fetched only after the other streams' windows
+    /// VRV: fetched once the other streams have what comes next
     /// (`FileStream::set_low_priority`).
     low: bool,
 }
@@ -132,21 +138,18 @@ impl TorrentStreams {
             }
         }
 
-        // VRV: low-priority streams (a reader that isn't the player) come after
-        // all the others.
-        let (mut low, mut all): (Vec<_>, Vec<_>) = self
-            .streams
-            .iter()
-            .map(|s| (s.low, s.queue(lengths, window)))
-            .partition(|(low, _)| *low);
-
-        // Shuffle to decrease determinism and make queueing fairer.
+        // VRV: first the seconds that come next, then the streams that can wait
+        // (fonts, the next episode's start), then the rest of the windows. A
+        // piece that comes up twice is taken once: it's in flight by then.
+        // Shuffled to decrease determinism and make queueing fairer.
         use rand::seq::SliceRandom;
-        all.shuffle(&mut rand::rng());
-        low.shuffle(&mut rand::rng());
-
-        let queues = |v: Vec<(bool, _)>| v.into_iter().map(|(_, q)| q).collect::<VecDeque<_>>();
-        Interleave { all: queues(all) }.chain(Interleave { all: queues(low) })
+        let queues = |low: bool, window: u64| {
+            let mut all: Vec<_> = self.streams.iter().filter(|s| s.low == low).map(|s| s.queue(lengths, window)).collect();
+            all.shuffle(&mut rand::rng());
+            Interleave { all: all.into() }
+        };
+        let near = (window / 10).max(NEAR).min(window);
+        queues(false, near).chain(queues(true, LOW_WINDOW.min(window))).chain(queues(false, window))
     }
 
     pub(crate) fn wake_streams_on_piece_completed(
@@ -601,9 +604,9 @@ impl FileStream {
         self.file_len
     }
 
-    /// VRV: the pieces this stream wants come after every other stream's. For a
-    /// reader that isn't the player (a subtitle scan), so it never slows what
-    /// plays.
+    /// VRV: this stream can wait: its pieces come once every other stream has
+    /// what it needs next. For a reader that isn't the player (fonts, the next
+    /// episode's start), so that it never holds up what plays.
     pub fn set_low_priority(&self, low: bool) {
         if let Some(mut s) = self.streams.streams.get_mut(&self.stream_id) {
             s.value_mut().low = low;
@@ -621,6 +624,24 @@ mod tests {
         StreamState { file_id: 0, file_len: 100 << 20, file_abs_offset: 0, position, waker: None, low }
     }
 
+    fn order(streams: &TorrentStreams, lengths: &Lengths, window: u64) -> Vec<u32> {
+        let mut seen = std::collections::HashSet::new();
+        streams.iter_next_pieces(lengths, window).map(|p| p.get()).filter(|p| seen.insert(*p)).collect()
+    }
+
+    #[test]
+    fn what_can_wait_comes_once_the_film_has_its_next_seconds() {
+        // 100 MiB in 1 MiB pieces; the film's window is 40 MiB, its first 8 come first.
+        let lengths = Lengths::new(100 << 20, 1 << 20).unwrap();
+        let streams = TorrentStreams::default();
+        streams.streams.insert(0, stream(0, true));
+        streams.streams.insert(1, stream(50 << 20, false));
+        let order = order(&streams, &lengths, 40 << 20);
+        assert_eq!(order[..8], (50..58).collect::<Vec<_>>());
+        assert_eq!(order[8..12], [0, 1, 2, 3]);
+        assert_eq!(order[12..], (58..90).collect::<Vec<_>>());
+    }
+
     #[test]
     fn low_priority_streams_come_after_the_others() {
         // 100 MiB in 1 MiB pieces; windows of 3 MiB.
@@ -629,7 +650,7 @@ mod tests {
         streams.streams.insert(0, stream(50 << 20, true));
         streams.streams.insert(1, stream(10 << 20, false));
         streams.streams.insert(2, stream(20 << 20, false));
-        let order: Vec<u32> = streams.iter_next_pieces(&lengths, 3 << 20).map(|p| p.get()).collect();
+        let order = order(&streams, &lengths, 3 << 20);
         assert_eq!(order.len(), 9);
         let (first, last) = order.split_at(6);
         let mut first = first.to_vec();

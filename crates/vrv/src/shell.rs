@@ -459,14 +459,24 @@ mod tests {
         assert_eq!(got[0].files, vec![PathBuf::from("a.mkv"), PathBuf::from("a.ass")]);
     }
 
-    /// The installer registers VRV for the types the library calls video.
+    /// The installer registers VRV for the types it plays, and takes back what
+    /// older versions registered beyond them.
     #[test]
     fn installer_lists_the_video_types() {
         let iss = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\packaging\vrv.iss")).unwrap();
-        let line = iss.lines().find(|l| l.starts_with("#dim VideoTypes")).expect("#dim VideoTypes in vrv.iss");
-        let listed: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-        assert_eq!(listed, crate::library::VIDEO_EXT);
-        let size: usize = line.split(['[', ']']).nth(1).unwrap().parse().unwrap();
-        assert_eq!(size, listed.len(), "the array's size matches its list");
+        let list = |name: &str| {
+            let line = iss.lines().find(|l| l.starts_with(&format!("#dim {name}["))).unwrap_or_else(|| panic!("#dim {name} in vrv.iss"));
+            let listed: Vec<String> = line.split('"').skip(1).step_by(2).map(String::from).collect();
+            let size: usize = line.split(['[', ']']).nth(1).unwrap().parse().unwrap();
+            assert_eq!(size, listed.len(), "the array's size matches its list");
+            listed
+        };
+        let (plays, gone) = (list("VideoTypes"), list("FormerTypes"));
+        assert_eq!(plays, crate::library::PLAYS);
+        let mut all: Vec<String> = plays.into_iter().chain(gone).collect();
+        let mut video: Vec<String> = crate::library::VIDEO_EXT.iter().map(|x| x.to_string()).collect();
+        all.sort();
+        video.sort();
+        assert_eq!(all, video);
     }
 }

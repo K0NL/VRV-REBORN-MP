@@ -27,7 +27,8 @@ pub fn exe() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-fn data() -> PathBuf {
+/// The server's own data.
+pub fn data() -> PathBuf {
     library::data_dir().join("server")
 }
 
@@ -52,6 +53,8 @@ pub struct State {
     pub devices: usize,
     /// (device, what, how)
     pub watching: Vec<(String, String, String)>,
+    /// The files that are being watched there.
+    pub open: Vec<String>,
     pub busy: usize,
     pub with_windows: bool,
 }
@@ -174,13 +177,21 @@ pub fn merge(mine: &mut BTreeMap<String, Progress>, theirs: BTreeMap<String, Pro
 /// Looks after the server in the background as long as VRV runs: `told` gets
 /// its state every few seconds while it's switched on (None: it doesn't
 /// run), `watched` what changed in its progress, `picked` what shows were
-/// taken for by hand. What happened there while VRV was closed comes with the
-/// first look, also when it's switched off now.
-pub fn follow(on: &'static AtomicBool, told: fn(Option<State>), watched: fn(BTreeMap<String, Progress>), picked: fn(Vec<(String, ShowMeta)>)) {
+/// taken for by hand, `renamed` is called when files were renamed there. What
+/// happened there while VRV was closed comes with the first look, also when
+/// it's switched off now.
+pub fn follow(on: &'static AtomicBool, told: fn(Option<State>), watched: fn(BTreeMap<String, Progress>), picked: fn(Vec<(String, ShowMeta)>), renamed: fn()) {
     std::thread::spawn(move || {
         let (mut had, mut matches) = (None, None);
+        // (The library was read just now, and that went after it.)
+        let mut names = crate::rename::Told::when(&data());
         let mut was_on = false;
         loop {
+            let now = crate::rename::Told::when(&data());
+            if now != names {
+                names = now;
+                renamed();
+            }
             if let Some(p) = progress(&mut had) {
                 watched(p);
             }

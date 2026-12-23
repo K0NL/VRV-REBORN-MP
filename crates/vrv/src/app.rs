@@ -23,6 +23,7 @@ use crate::find;
 use crate::library::{self, Store};
 use crate::meta::{self, MetaEvent, MetaStore};
 use crate::moved;
+use crate::gsync;
 use crate::presets::{self, PRESETS};
 use crate::recycle;
 use crate::rename;
@@ -135,36 +136,29 @@ fn gpu_pref_of(index: i32) -> library::GpuPref {
     usize::try_from(index).ok().and_then(|i| GPU_PREFS.get(i).copied()).unwrap_or_default()
 }
 
-/// The class to ask the engine for, and whether it is Veyra's automatic
-/// request: High in a window; in fullscreen Realtime, which the engine holds
-/// at High until it sees the video shown without desktop composition. While
-/// OBS runs, High at most (Veyra's OBS rule, src/obs.rs).
-fn gpu_request(p: library::GpuPref, fullscreen: bool, obs: bool) -> (player::GpuPriority, bool) {
+/// The class to ask for: with "Automatic" High in a window and Realtime in
+/// full screen. Beside a program that records or streams, High at most
+/// (src/card.rs).
+fn gpu_request(p: library::GpuPref, fullscreen: bool, records: bool) -> player::GpuPriority {
     use library::GpuPref;
     use player::GpuPriority as G;
-    let (class, automatic) = match p {
-        GpuPref::Auto => (if fullscreen { G::Realtime } else { G::High }, true),
-        GpuPref::Normal => (G::Normal, false),
-        GpuPref::High => (G::High, false),
-        GpuPref::Realtime => (G::Realtime, false),
-    };
-    (if obs && class == G::Realtime { G::High } else { class }, automatic)
-}
-
-/// The choices that can mean Realtime (the OBS check and the sampler matter).
-fn gpu_may_be_realtime(p: library::GpuPref) -> bool {
-    matches!(p, library::GpuPref::Auto | library::GpuPref::Realtime)
+    match p {
+        GpuPref::Normal => G::Normal,
+        GpuPref::Auto if fullscreen && !records => G::Realtime,
+        GpuPref::Realtime if !records => G::Realtime,
+        _ => G::High,
+    }
 }
 
 fn gpu_help(p: library::GpuPref) -> &'static str {
     match p {
         library::GpuPref::Auto => {
-            "High in a window. In fullscreen, Realtime once the video is shown directly. High while the GPU is fully loaded or OBS is running, so other programs keep running."
+            "High in a window, Realtime in full screen. High while the graphics card is fully loaded or another program records or streams, so that other programs keep running."
         }
         library::GpuPref::Normal => "The same as other programs.",
         library::GpuPref::High => "Ahead of other programs without starving them. VRV’s default.",
         library::GpuPref::Realtime => {
-            "Ahead of everything, in a window too. High while the GPU is fully loaded or OBS is running, so the desktop and other programs keep running."
+            "Ahead of everything, in a window too. High while the graphics card is fully loaded or another program records or streams, so that the desktop and other programs keep running."
         }
     }
 }
@@ -178,23 +172,17 @@ fn gpu_class_name(p: Option<player::GpuPriority>) -> &'static str {
     }
 }
 
-/// What is in effect, and whether it is a warning. `obs_held`: Realtime
-/// would be asked for, but OBS is running.
-fn gpu_note(s: &player::GpuPriorityStatus, obs_held: bool) -> (String, bool) {
+/// What is in effect, and whether it is a warning. `held`: Realtime would be
+/// asked for, but another program records or streams.
+fn gpu_note(s: &player::GpuPriorityStatus, held: bool) -> (String, bool) {
     use player::GpuPriorityState as St;
     let now = gpu_class_name(s.actual);
     match s.state {
         St::Pending => ("Takes effect when the next video starts.".into(), false),
         St::Unavailable => ("Windows on this PC doesn’t offer GPU priorities.".into(), true),
         St::Rejected => (format!("Windows refused it; running at {now}."), true),
-        St::Applied if obs_held => (format!("Now: {now}. OBS is running, and Realtime would slow its capture and encoding."), false),
-        St::Applied if s.overload_capped => {
-            (format!("Now: {now}. The GPU is fully loaded, so Realtime waits until it has been clear for 10 seconds."), false)
-        }
-        St::Applied if s.auto_held => {
-            (format!("Now: {now}. Realtime starts once fullscreen video has been shown directly (no desktop composition) for 2 seconds."), false)
-        }
-        St::Applied if s.capped => (format!("Now: {now}, the most a video filter in use allows."), false),
+        St::Applied if held => (format!("Now: {now}. Another program is recording or streaming, and Realtime would slow it down."), false),
+        St::Applied if s.overload_capped => (format!("Now: {now}. The graphics card is fully loaded, so Realtime waits until it has had room for 10 seconds."), false),
         St::Applied => (format!("Now: {now}."), false),
     }
 }
@@ -246,7 +234,6 @@ fn sub_lang(s: &player::Track) -> String {
 
 /// Release groups put a "Signs & Songs" track (on-screen text only, for dub
 /// viewers) next to the full one: the last choice when dialogue is wanted.
-/// Same rule as the bridge's default pick (veyra_capi.cpp signsOnly).
 fn signs_only(t: &player::Track) -> bool {
     let n = t.name.to_lowercase();
     (n.contains("sign") || n.contains("song") || n.contains("forced")) && !n.contains("full") && !n.contains("dialog")
@@ -288,9 +275,9 @@ fn lang_name(code: &str) -> String {
         .or_else(|| find(c.split('-').next().unwrap_or("")))
         .unwrap_or_else(|| if c.is_empty() || c == "und" { String::new() } else { c.to_uppercase() })
 }
-/// FFmpeg's codec name as people know it: "hevc" -> "HEVC", "h264" -> "H.264".
-fn codec_name(ffmpeg: &str) -> String {
-    match ffmpeg {
+/// A codec's short name as people know it: "hevc" -> "HEVC", "h264" -> "H.264".
+fn codec_name(short: &str) -> String {
+    match short {
         "h264" => "H.264".into(),
         "hevc" => "HEVC".into(),
         "mpeg2video" => "MPEG-2".into(),
@@ -476,7 +463,7 @@ impl StreamPlay {
     }
 }
 
-/// The "Rename to AniList names" window.
+/// The "Rename files" window.
 #[derive(Default)]
 struct Renamer {
     /// The show it was opened for (its folder); None: the whole library.
@@ -565,11 +552,14 @@ pub struct App {
     /// The fullscreen controls' window (made the first time they show).
     overlay: Option<crate::overlay::Overlay>,
     tick_timer: Timer,
-    sub_timer: Timer,
     push_timer: Timer,
     peek_timer: Timer,
     toasts: Vec<(u64, String)>,
     toast_seq: u64,
+    /// Since when something has been going on that says so (`say_while`).
+    since: [Option<Instant>; 2],
+    /// When effects were last asked for: with a film, or a change.
+    effects_asked: Option<Instant>,
     // Fix match
     match_key: Option<String>,
     /// The delete dialog, while it's open.
@@ -585,39 +575,31 @@ pub struct App {
     // The Library page: its cards (render_library) and its search text.
     lib_cards: Vec<LibCard>,
     lib_query: String,
-    // G-SYNC driver profile (read on a worker thread: NVAPI calls can stall)
-    vrr_profile: Option<player::VrrProfile>,
-    vrr_checking: bool,
-    vrr_busy: bool,
-    vrr_message: Option<(String, i32)>,
-    /// Since when VRV has presented for G-SYNC while the driver reports it off
-    /// for the screen (the warning waits a few seconds: see `vrr_off_in_driver`).
-    vrr_off_since: Option<Instant>,
-    /// With G-SYNC off in the driver for the video's screen: every screen's
-    /// G-SYNC state and name, for the monitor it was read for.
-    vrr_where: Option<(isize, Vec<crate::nvdisplays::NvScreen>)>,
-    vrr_where_busy: bool,
-    /// Since when the screen has said its current mode can't do VRR while
-    /// VRV presents for G-SYNC (`player::VrrFlags::no_vrr_in_mode`).
-    vrr_no_mode_since: Option<Instant>,
+    // G-SYNC (src/gsync.rs), asked on threads of its own: the driver can stall.
+    /// What it said about each screen, and when it was asked, for which one.
+    gsync_screens: Vec<gsync::Screen>,
+    gsync_asked: Option<(isize, Instant)>,
+    /// Since when it has been wanted without running.
+    gsync_waits: Option<Instant>,
+    /// Whether VRV may use it in a window. None: not read yet.
+    gsync_permit: Option<Result<gsync::Permit, gsync::No>>,
+    gsync_busy: bool,
+    /// What came of the last change, and its tone.
+    gsync_said: Option<(String, i32)>,
     // audio outputs, refreshed when the Audio & subs tab is drawn
     audio_devices: Vec<player::AudioDevice>,
     audio_seen: Option<String>,
-    /// Screen and system kept awake, power throttling off, while playing.
-    power: crate::power::PlaybackPower,
-    /// GPU utilisation for the engine's overload guard (only while Realtime
-    /// may be in effect), and whether the engine has a value from it.
-    gpu_load: crate::gpu_load::GpuLoad,
-    gpu_load_reported: bool,
+    /// The screen and the PC are kept awake while a video plays.
+    awake: crate::awake::Awake,
+    /// How busy the graphics card is and whether someone records, while
+    /// Realtime is wanted; and what the engine was told of it last.
+    card: crate::card::Watch,
+    card_told: bool,
+    card_records: bool,
     /// The processor and the graphics card, while the stats are shown.
     sensors: crate::sensors::Watch,
     /// Last GPU priority state shown in Settings (its revision).
     gpu_shown: Option<u64>,
-    /// Looks for OBS on a thread of its own while the GPU priority choice
-    /// can mean Realtime.
-    obs: crate::obs::Watch,
-    /// Whether OBS was running when the GPU priority was last asked for.
-    obs_running: bool,
     // chapters of the playing file (raw from the file, classified once its length is known)
     chapters_raw: Option<Vec<player::Chapter>>,
     chapters: Vec<crate::chapters::Chapter>,
@@ -698,28 +680,42 @@ pub struct App {
     /// couldn't be.
     bg_busy: bool,
     bg_error: Option<String>,
-    /// The "Rename to AniList names" window, while it is open.
+    /// The "Rename files" window, while it is open.
     renamer: Option<Renamer>,
     /// Counts its plans: one worked out for an earlier look is dropped.
     rename_seq: u64,
+    /// What was renamed here (someone may still say the old names), and on
+    /// the media server's pages with when it said so last.
+    renamed_here: rename::Told,
+    renamed_there: (Option<std::time::SystemTime>, rename::Told),
     /// Bumped by every folder change; a re-read waits until they stop.
     library_changes: u64,
 }
 
-/// The entries of files and folders that were renamed move to the new names.
-fn rekey<V>(map: &mut std::collections::BTreeMap<String, V>, done: &[rename::Item]) {
-    let moves: Vec<(String, String)> = map.keys().filter_map(|k| rename::moved(done, k).map(|to| (k.clone(), to))).collect();
-    let taken: Vec<(String, V)> = moves.into_iter().filter_map(|(from, to)| map.remove(&from).map(|v| (to, v))).collect();
-    map.extend(taken);
+/// What VRV keeps by a path moves to where that is `now`, after files were
+/// renamed here or on the media server's pages: how far they were watched, a
+/// show's own settings and tracks, its match. `titles`: the episodes' titles
+/// that only the old names had. True when something moved.
+fn go_along(store: &mut Store, meta: &mut MetaStore, now: &dyn Fn(&str) -> Option<String>, titles: Vec<(String, String)>) -> bool {
+    let better = |new: &meta::ShowMeta, had: &meta::ShowMeta| !had.manual && (new.manual || new.is_matched() && !had.is_matched());
+    let any = [rename::rekey(&mut store.progress, now, &|new, had| new.updated > had.updated), rename::rekey(&mut store.show_settings, now, &|_, _| true), rename::rekey(&mut store.show_tracks, now, &|_, _| true)].contains(&true);
+    let info = [rename::rekey(&mut meta.shows, now, &better), rename::keep_titles(&mut meta.titles, now, titles)].contains(&true);
+    if any {
+        store.save();
+    }
+    if info {
+        meta.save();
+    }
+    any || info
 }
 
 /// What VRV remembers of videos that were moved or renamed outside VRV goes
 /// along to where they are now (moved.rs). `files`: the library's videos.
-fn follow(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta::ShowMeta>, files: &[String]) -> moved::Moves {
+fn follow(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta::ShowMeta>, titles: &mut std::collections::BTreeMap<String, String>, files: &[String]) -> moved::Moves {
     let mut all = moved::Moves::default();
     // A show that came along can be what tells where another folder's is.
     for _ in 0..3 {
-        let m = follow_once(store, shows, files);
+        let m = follow_once(store, shows, titles, files);
         if m == moved::Moves::default() {
             break;
         }
@@ -729,7 +725,12 @@ fn follow(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta
     all
 }
 
-fn follow_once(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta::ShowMeta>, files: &[String]) -> moved::Moves {
+fn follow_once(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta::ShowMeta>, titles: &mut std::collections::BTreeMap<String, String>, files: &[String]) -> moved::Moves {
+    // A file whose title is all that's known of it goes along, too.
+    let mut known = store.progress.clone();
+    for f in titles.keys() {
+        known.entry(f.clone()).or_default();
+    }
     let mut noted: Vec<String> = store.show_settings.keys().chain(store.show_tracks.keys()).chain(shows.keys()).cloned().collect();
     noted.sort_unstable();
     noted.dedup();
@@ -747,7 +748,7 @@ fn follow_once(store: &mut Store, shows: &mut std::collections::BTreeMap<String,
         };
         moved::find(&moved::Library {
             files,
-            progress: &store.progress,
+            progress: &known,
             shows: &noted,
             same_title: &|a, b| title(a).is_some_and(|t| title(b) == Some(t)),
             useful: &|a, b| {
@@ -758,6 +759,7 @@ fn follow_once(store: &mut Store, shows: &mut std::collections::BTreeMap<String,
         })
     };
     moved::carry(&mut store.progress, &found.files);
+    moved::carry(titles, &found.files);
     moved::carry(&mut store.show_settings, &found.shows);
     moved::carry(&mut store.show_tracks, &found.shows);
     for m in &found.shows {
@@ -819,6 +821,9 @@ impl Doomed {
     }
 }
 
+/// How long all renames together wait for files that something has open.
+const RENAME_PATIENCE: Duration = Duration::from_secs(5);
+
 /// "2 folders and 62 files", "1 folder", "12 files".
 fn rename_count(folders: usize, files: usize) -> String {
     let part = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
@@ -829,22 +834,13 @@ fn rename_count(folders: usize, files: usize) -> String {
     }
 }
 
-/// At start: VRV was closed while it renamed or put names back (the log
-/// still says it is doing so). Its records move to the names that did
-/// change, and Undo gets what is renamed from here.
+/// At start: VRV was closed while it renamed or put names back. What it keeps
+/// of those files moves to the names that did change.
 fn rename_recover(store: &mut Store, meta: &mut MetaStore, data_dir: &Path) {
-    let mut log = rename::load_log(data_dir);
-    let Some(last) = log.last_mut().filter(|b| !b.doing.is_empty()) else { return };
-    let happened = rename::recover(last);
-    if !happened.is_empty() {
-        rekey(&mut store.progress, &happened);
-        rekey(&mut store.show_settings, &happened);
-        rekey(&mut store.show_tracks, &happened);
-        rekey(&mut meta.shows, &happened);
-        store.save();
-        meta.save();
+    if rename::sort_out(data_dir).is_some() {
+        let told = rename::Told::read(data_dir);
+        go_along(store, meta, &|p| told.now(p), told.titles());
     }
-    rename::save_log(data_dir, &log);
 }
 
 /// Starts the app and runs until the window closes.
@@ -855,13 +851,13 @@ pub fn run() {
     // takes them and this one ends here (shell.rs).
     let Some(_instance) = crate::shell::claim(&data_dir, crate::shell::files_from_args()) else { return };
     unsafe {
-        // Veyra's own UI thread is apartment-threaded COM; match it.
+        // File dialogs want a thread of this kind.
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
     let logs = data_dir.join("logs");
     let _ = std::fs::create_dir_all(&logs);
-    // Veyra opens its log write-locked, so a second (or still-closing) VRV
-    // can't use engine.log; fall back to a per-process file so every run logs.
+    // A second VRV (or one that is still closing) keeps the file for itself:
+    // then this one writes to one with its number.
     if player::open_log(&logs.join("engine.log").to_string_lossy()).is_err() {
         let _ = player::open_log(&logs.join(format!("engine-{}.log", std::process::id())).to_string_lossy());
     }
@@ -974,11 +970,13 @@ pub fn run() {
             controls_hovered: false,
             overlay: None,
             tick_timer: Timer::default(),
-            sub_timer: Timer::default(),
             push_timer: Timer::default(),
             peek_timer: Timer::default(),
             toasts: Vec::new(),
-            toast_seq: 0,
+            // The first few are for messages that stay (`say_while`).
+            toast_seq: 9,
+            since: [None; 2],
+            effects_asked: None,
             match_key: None,
             deleting: None,
             delete_seq: 0,
@@ -989,23 +987,20 @@ pub fn run() {
             shut_down: false,
             lib_cards: Vec::new(),
             lib_query: String::new(),
-            vrr_profile: None,
-            vrr_checking: false,
-            vrr_busy: false,
-            vrr_off_since: None,
-            vrr_where: None,
-            vrr_where_busy: false,
-            vrr_no_mode_since: None,
-            vrr_message: None,
+            gsync_screens: Vec::new(),
+            gsync_asked: None,
+            gsync_waits: None,
+            gsync_permit: None,
+            gsync_busy: false,
+            gsync_said: None,
             audio_devices: Vec::new(),
             audio_seen: None,
-            power: Default::default(),
-            gpu_load: Default::default(),
-            gpu_load_reported: false,
+            awake: Default::default(),
+            card: Default::default(),
+            card_told: false,
+            card_records: false,
             sensors: Default::default(),
             gpu_shown: None,
-            obs: Default::default(),
-            obs_running: false,
             chapters_raw: None,
             chapters: Vec::new(),
             chapter_now: None,
@@ -1053,6 +1048,8 @@ pub fn run() {
             bg_error: None,
             renamer: None,
             rename_seq: 0,
+            renamed_here: rename::Told::read(&library::data_dir()),
+            renamed_there: Default::default(),
         });
     });
     ui.show().expect("show window");
@@ -1064,14 +1061,9 @@ pub fn run() {
             a.shutdown();
         }
     });
-    // Everything is saved. Veyra's engine teardown can raise exception
-    // 0x87A in KERNELBASE after a video has played (seen since the first
-    // build, in the old app and the test player too; it does not happen
-    // under a debugger, so the cause inside the engine is still open).
-    // End the process here instead of tearing the engine down; Windows frees
-    // its GPU memory. Veyra does the same when its own shutdown hangs.
-    // The engine log writes Info lines out every 250 ms: write out the last
-    // ones first, or they are lost.
+    // Everything is saved. NVIDIA's parts take seconds to say goodbye, and
+    // Windows takes back what they hold anyway: so the program ends here. The
+    // log's last lines are written out first, or they are lost.
     let _ = player::flush_log();
     unsafe {
         let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
@@ -1088,24 +1080,13 @@ fn on_a_monitor(p: &library::WindowPlacement) -> bool {
 }
 
 fn set_static_options(ui: &MainWindow) {
-    let families = |n: usize| model(presets::FAMILIES[..n].iter().map(|f| Opt { value: ss(f.id), label: ss(f.label) }).collect());
-    ui.set_sr_families(families(presets::FAMILIES.len()));
-    ui.set_dual_families(families(presets::DEBLUR));
-    ui.set_tier_opts(opts(presets::TIER_NAMES.iter().enumerate().map(|(i, n)| (i, *n))));
+    ui.set_sr_families(model(presets::FAMILIES.iter().map(|f| Opt { value: ss(f.id), label: ss(f.label) }).collect()));
     ui.set_targets(model(presets::TARGETS.iter().map(|t| Opt { value: ss(t.1), label: ss(t.2) }).collect()));
-    ui.set_prescales(opts(presets::PRESCALES));
+    ui.set_tier_opts(opts(presets::TIER_NAMES.iter().enumerate().map(|(i, n)| (i, *n))));
+    ui.set_level_opts(opts(presets::LEVELS));
     ui.set_fg_methods(model(presets::FG_METHODS.iter().map(|m| Opt { value: ss(format!("{:?}", m.0)), label: ss(m.1) }).collect()));
     ui.set_vfg_qualities(opts(presets::VFG_QUALITIES));
-    ui.set_vfg_flow_opts(opts(presets::VFG_FLOW));
-    ui.set_vfg_high_flow_opts(opts(presets::VFG_HIGH_FLOW));
-    ui.set_flow_opts(opts(presets::FLOW));
-    ui.set_content_opts(opts(presets::CONTENT));
-    ui.set_hud_opts(opts(presets::HUD));
-    ui.set_sync_opts(opts(presets::SYNC));
     ui.set_sub_langs(opts(presets::SUB_LANGS));
-    ui.set_aa_methods(model(presets::AA_METHODS.iter().enumerate().map(|(i, m)| Opt { value: ss(i.to_string()), label: ss(m.1) }).collect()));
-    ui.set_aa_temporal_opts(opts(presets::AA_TEMPORAL));
-    ui.set_deband_opts(opts(presets::DEBAND));
     ui.set_leveling_opts(opts([(0, "Off"), (1, "Level"), (2, "Night")]));
 }
 
@@ -1172,7 +1153,7 @@ fn wire(ui: &MainWindow) {
         })
     });
     ui.on_open_file(|| {
-        if let Some(f) = rfd::FileDialog::new().add_filter("Video", library::VIDEO_EXT).pick_file() {
+        if let Some(f) = rfd::FileDialog::new().add_filter("Video", library::PLAYS).pick_file() {
             with_app(move |a| a.play(&f.to_string_lossy()));
         }
     });
@@ -1514,24 +1495,6 @@ fn wire(ui: &MainWindow) {
     ui.on_seek_hover(|t, x, y| with_app(move |a| a.seek_hover(t as f64, x, y)));
     ui.on_nv_setup(|| with_app(|a| a.nv_setup()));
     ui.on_nv_page(|| open_or_log(nvsetup::RTX_SDK_PAGE));
-    ui.on_nv_nr_copy(|| {
-        with_app(|a| {
-            a.nvidia.install_nr_found();
-            a.render_nvidia();
-        })
-    });
-    ui.on_nv_nr_file(|| {
-        let f = rfd::FileDialog::new()
-            .set_title("Pick NVIDIA’s nvngx_dlssnr.dll (DLSS NR 310.8.0.0)")
-            .add_filter("DLSS NR", &["dll"])
-            .pick_file();
-        if let Some(f) = f {
-            with_app(move |a| {
-                a.nvidia.install_nr(f);
-                a.render_nvidia();
-            });
-        }
-    });
     ui.on_nv_zip(|| {
         let f = rfd::FileDialog::new()
             .set_title("Pick the RTX Video SDK zip you downloaded from NVIDIA")
@@ -1601,8 +1564,8 @@ fn wire(ui: &MainWindow) {
             }
         })
     });
-    ui.on_vrr_allow(|| with_app(|a| a.vrr_change(true)));
-    ui.on_vrr_restore(|| with_app(|a| a.vrr_change(false)));
+    ui.on_vrr_allow(|| with_app(|a| a.gsync_change(true)));
+    ui.on_vrr_restore(|| with_app(|a| a.gsync_change(false)));
     // Fix match
     ui.on_match_search(|q| with_app(move |a| a.match_search(q.to_string())));
     ui.on_match_choose(|i, id| with_app(move |a| a.match_choose(i, id as i64)));
@@ -1731,6 +1694,8 @@ impl App {
         ui.set_volume(self.volume * 100.0);
         ui.set_muted(self.muted);
         ui.set_autoplay(self.store.playback.autoplay_next);
+        #[cfg(feature = "trial")]
+        ui.set_test_version(crate::trial::folder().is_some());
         ui.set_player_stats(self.store.ui.player_stats);
         ui.set_auto_subs(self.store.playback.auto_subs);
         ui.set_watch_folders(self.store.library.watch);
@@ -1748,27 +1713,7 @@ impl App {
             1 => {
                 ui.set_boot_progress(0.15);
                 ui.set_boot_status(ss("Loading video engine…"));
-                match player::Engine::new() {
-                    Ok(e) => {
-                        if let Some(s) = self.store.global_settings.clone() {
-                            let _ = e.set_settings(&s);
-                        }
-                        let _ = e.set_volume(self.volume, self.muted);
-                        let p = self.store.subtitles.clone();
-                        let _ = e.set_subtitle_view(p.scale, p.background, p.bottom_margin);
-                        let _ = e.set_subtitle_language(&p.language);
-                        // G-SYNC switch, audio device and GPU priority (shared by every file).
-                        let pb = self.store.playback.clone();
-                        let _ = player::set_audio_output(&pb.audio_device);
-                        let _ = player::set_stereo_downmix(pb.stereo_downmix);
-                        let _ = player::set_audio_leveling(pb.audio_leveling);
-                        self.engine = Some(e);
-                        self.push_presentation();
-                    }
-                    Err(e) => self.toast(&format!("Video engine failed to start: {e}")),
-                }
-                // Process-wide; Windows applies it once a GPU session exists.
-                self.apply_gpu_priority();
+                self.start_engine();
                 next(2);
             }
             2 => {
@@ -1831,6 +1776,36 @@ impl App {
         }
     }
 
+    /// The video engine, with everything that is set for all videos.
+    fn start_engine(&mut self) {
+        if self.video.is_none() {
+            self.video = self.hwnd.and_then(|h| VideoWindow::create(h).ok());
+        }
+        if self.engine.is_none() {
+            match player::Engine::new() {
+                Ok(e) => self.engine = Some(e),
+                Err(e) => self.toast(&format!("Video engine failed to start: {e}")),
+            }
+        }
+        if let Some(e) = &self.engine {
+            if let Some(s) = &self.store.global_settings {
+                let _ = e.set_settings(&presets::offered(s));
+            }
+            let _ = e.set_volume(self.volume, self.muted);
+            let p = self.store.subtitles.clone();
+            let _ = e.set_subtitle_view(p.scale, p.background, p.bottom_margin);
+            let _ = e.set_subtitle_language(&p.language);
+            // G-SYNC switch, audio device and GPU priority (shared by every file).
+            let pb = self.store.playback.clone();
+            let _ = player::set_audio_output(&pb.audio_device);
+            let _ = player::set_stereo_downmix(pb.stereo_downmix);
+            let _ = player::set_audio_leveling(pb.audio_leveling);
+        }
+        self.push_presentation();
+        // Process-wide; Windows applies it once a GPU session exists.
+        self.apply_gpu_priority();
+    }
+
     /// For screenshots of each screen: VRV_TEST_PAGE = library | settings |
     /// show (first show) | show-details | match | play:<file> | drawer:<tab>:<file>.
     fn test_hook(&mut self) {
@@ -1880,15 +1855,6 @@ impl App {
                     if how == "install" {
                         Timer::single_shot(Duration::from_secs(4), || with_app(|a| a.update_install()));
                     }
-                })
-            });
-        }
-        // VRV_TEST_NVIDIA=nr: Settings → NVIDIA features → DLSS NR → Copy from Veyra, 3 s in.
-        if std::env::var("VRV_TEST_NVIDIA").as_deref() == Ok("nr") {
-            Timer::single_shot(Duration::from_secs(3), || {
-                with_app(|a| {
-                    a.nvidia.install_nr_found();
-                    a.render_nvidia();
                 })
             });
         }
@@ -2146,6 +2112,7 @@ impl App {
     }
 
     fn toast(&mut self, text: &str) {
+        tlog(&format!("toast: {text}"));
         self.toast_seq += 1;
         let id = self.toast_seq;
         self.toasts.push((id, text.to_string()));
@@ -2160,6 +2127,37 @@ impl App {
                 a.render_toasts();
             })
         });
+    }
+
+    /// What takes a while says so for as long as it does, from a moment on:
+    /// shorter ones need no words.
+    fn say_while(&mut self, id: u64, on: bool, after: f64, words: &str) {
+        let k = id as usize;
+        self.since[k] = if on { Some(self.since[k].unwrap_or_else(Instant::now)) } else { None };
+        let (says, shown) = (self.since[k].is_some_and(|t| t.elapsed().as_secs_f64() > after), self.toasts.iter().any(|t| t.0 == id));
+        if says == shown {
+            return;
+        }
+        if says {
+            self.toasts.insert(0, (id, words.into()));
+            tlog(&format!("says: {words}"));
+            if self.fullscreen && self.player_visible {
+                self.peek_controls();
+            }
+        } else {
+            self.toasts.retain(|t| t.0 != id);
+            tlog("  no longer");
+        }
+        self.render_toasts();
+    }
+
+    /// The film waits for its file (a torrent that's slow, a disk that slept);
+    /// the effects are being made ready (the first time on a PC NVIDIA's take
+    /// half a minute).
+    fn say_waiting(&mut self, file: bool, effects: bool) {
+        let torrent = file && self.file.as_deref().is_some_and(|f| self.torrents.streaming(f).is_some());
+        self.say_while(0, file, 1.5, if torrent { "Waiting for the torrent…" } else { "Waiting for the file…" });
+        self.say_while(1, effects, 4.5, "Preparing the effects. The first time this takes up to a minute…");
     }
 
     fn render_toasts(&self) {
@@ -2273,9 +2271,10 @@ impl App {
     /// their show's picks. True when some did.
     fn follow_moved(&mut self, view: &library::View) -> bool {
         let files: Vec<String> = view.shows.iter().flat_map(|s| &s.episodes).map(|e| e.file.clone()).filter(|f| !self.torrents.hidden(f)).collect();
-        let found = follow(&mut self.store, &mut self.meta.shows, &files);
+        let renamed = self.server_renamed();
+        let found = follow(&mut self.store, &mut self.meta.shows, &mut self.meta.titles, &files);
         if found == moved::Moves::default() {
-            return false;
+            return renamed;
         }
         for m in found.shows.iter().chain(&found.files) {
             tlog(&format!("moved: {} -> {}{}", m.from, m.to, if m.keep { " (kept)" } else { "" }));
@@ -2364,6 +2363,7 @@ impl App {
     /// What was picked by hand on the media server's pages: VRV takes it over
     /// for the folders it has nothing newer picked for.
     fn server_picked(&mut self, picks: Vec<(String, meta::ShowMeta)>) {
+        let picks: Vec<(String, meta::ShowMeta)> = picks.into_iter().map(|(k, m)| (self.called(k), m)).collect();
         if !self.meta.enabled {
             return;
         }
@@ -2808,11 +2808,15 @@ impl App {
         if let Some(m) = m.filter(|m| film && !m.title.is_empty()) {
             return m.title.clone();
         }
-        // AniList has none: the title the file's name has after its number
-        // ("S01E05 - The Raid" -> "The Raid"), else the whole name.
+        // AniList has none: the one its file had before it was renamed, or
+        // has in its name after the number ("S01E05 - The Raid" -> "The
+        // Raid"), else the whole name.
+        if let Some(t) = self.meta.titles.get(&e.file) {
+            return t.clone();
+        }
         let folder = self.view.shows.iter().find(|s| s.key == show_key);
         let names = [m.map_or("", |m| m.title.as_str()), m.map_or("", |m| m.romaji.as_str()), folder.map_or("", |s| s.title.as_str()), folder.map_or("", |s| s.search.as_str())];
-        e.number.and_then(|n| rename::title_in_name(&e.file, n, &names)).unwrap_or_else(|| e.title.clone())
+        e.number.and_then(|n| crate::names::title_in_name(&e.file, n, &names)).unwrap_or_else(|| e.title.clone())
     }
 
     fn ep_row(&mut self, show_key: &str, e: &library::Episode, now: bool, today: &str) -> EpRow {
@@ -3132,13 +3136,13 @@ impl App {
         let r = self.runtime.clone();
         let f = |ok: Option<bool>, name: &str, sub: &str| Feature { ok: ok.unwrap_or(false), name: ss(name), sub: ss(sub) };
         ui.set_features(model(vec![
-            f(r.as_ref().map(|r| r.shaders_present), "Veyra shaders", r.as_ref().map(|r| r.shader_dir.as_str()).unwrap_or("")),
-            f(r.as_ref().map(|r| r.rtx_video_sr), "RTX Video Super Resolution", "RTX Video SDK 1.1 · Standard tiers, Smart SR"),
+            f(Some(true), "VRV’s own video engine", "written in Rust; plays without NVIDIA’s files, too"),
+            f(r.as_ref().map(|r| r.rtx_video_sr), "RTX Video Super Resolution", "RTX Video SDK 1.1 · Standard tiers"),
             f(r.as_ref().map(|r| r.vfx_video_sr), "RTX Video SR · High bitrate / Streaming", "NVIDIA Video Effects SDK 1.3"),
             f(r.as_ref().map(|r| r.rtx_video_sr_183), "RTX Video SR 1.8.3 · 1:1 Deblur, SR strength", "nvngx_vsr 1.8.3, with Video Effects"),
             f(r.as_ref().map(|r| r.rtx_video_hdr), "RTX Video HDR", "needs Windows HDR on for HDR output"),
             f(r.as_ref().map(|r| r.vfg), "NVIDIA VFG frame generation", "2X–8X, from nvidia-vfx 0.2.0.0"),
-            f(r.as_ref().map(|r| r.dlss_fg), "DLSS Frame Generation", "2X–6X on RTX 50, uses optical flow"),
+            f(r.as_ref().map(|r| r.dlss_fg), "DLSS Frame Generation", "2X–6X on RTX 50"),
             f(r.as_ref().map(|r| r.dlss_sr), "DLSS Super Resolution", "DLSS 310.9.16"),
         ]));
         self.render_nvidia();
@@ -3169,7 +3173,6 @@ impl App {
             );
             return self.render_nvidia();
         }
-        let _ = nvsetup::ensure_ngx_identity(&self.nvidia.root);
         let missing = self.nvidia.missing();
         tlog(&format!("nvidia setup root={} missing={missing:?}", self.nvidia.root.display()));
         self.nvidia.download(missing.clone());
@@ -3216,7 +3219,6 @@ impl App {
             self.nvidia.note(format!("VRV can’t write to {}.", self.nvidia.root.display()), true);
             return self.render_nvidia();
         }
-        let _ = nvsetup::ensure_ngx_identity(&self.nvidia.root);
         self.nv_timer.stop();
         tlog(&format!("nvidia sdk zip picked: {}", zip.display()));
         self.nvidia.install_zip(zip);
@@ -3228,16 +3230,9 @@ impl App {
             crate::nvidia::NvEvent::Done(p) => tlog(&format!("nvidia installed {p:?}")),
             crate::nvidia::NvEvent::Failed(p, err) => tlog(&format!("nvidia failed {p:?}: {err}")),
             crate::nvidia::NvEvent::Progress(..) => {}
-            crate::nvidia::NvEvent::NrDone => tlog("nvidia installed DLSS NR"),
-            crate::nvidia::NvEvent::NrFailed(err) => tlog(&format!("nvidia DLSS NR failed: {err}")),
         }
-        let nr = matches!(e, crate::nvidia::NvEvent::NrDone);
         self.nvidia.event(e);
         self.render_nvidia();
-        // The switch in the Enhance panel can turn on now.
-        if nr && self.drawer_open {
-            self.render_drawer();
-        }
     }
 
     /// Starts a fresh VRV and closes this one (the engine loads newly
@@ -3506,6 +3501,10 @@ impl App {
             |p| {
                 let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.server_picked(p)));
             },
+            // It renamed files: reading the folders goes after them.
+            || {
+                let _ = slint::invoke_from_event_loop(|| with_app(|a| a.refresh_library()));
+            },
         );
     }
 
@@ -3552,12 +3551,48 @@ impl App {
     /// What was watched on other devices.
     fn server_watched(&mut self, p: std::collections::BTreeMap<String, library::Progress>) {
         let playing = self.file.clone();
+        let p = p.into_iter().map(|(f, x)| (self.called(f), x)).collect();
         if crate::server::merge(&mut self.store.progress, p, playing.as_deref()) {
             self.store.save();
             // While a video plays here the lists wait until it's closed.
             if playing.is_none() {
                 self.refresh_library();
             }
+        }
+    }
+
+    /// What was renamed on its pages: VRV's records of those files go along.
+    /// True when some did.
+    fn server_renamed(&mut self) -> bool {
+        let dir = crate::server::data();
+        let when = rename::Told::when(&dir);
+        let news = when != self.renamed_there.0;
+        if news {
+            self.renamed_there = (when, rename::Told::read(&dir));
+        }
+        let told = &self.renamed_there.1;
+        if told.is_empty() {
+            return false;
+        }
+        let any = go_along(&mut self.store, &mut self.meta, &|p| told.now(p), if news { told.titles() } else { Vec::new() });
+        if any {
+            tlog("renamed on the server: VRV's records went along");
+            if let Page::Show(key) = &self.page
+                && let Some(to) = told.now(key)
+            {
+                self.page = Page::Show(to);
+            }
+        }
+        any
+    }
+
+    /// What a file or a folder is called now, where whoever says it doesn't
+    /// know yet that VRV renamed it.
+    fn called(&self, path: String) -> String {
+        let here = |p: &str| self.view.shows.iter().any(|s| s.key == p || s.episodes.iter().any(|e| e.file == p));
+        match self.renamed_here.leads(&path) {
+            Some(to) if !here(&path) && here(&to) => to,
+            _ => path,
         }
     }
 
@@ -3725,21 +3760,43 @@ impl App {
 
     // ---------------------------------------------------------------- rename
 
-    /// What the rename tool leaves alone (rename::in_use): every torrent's
-    /// files (rqbit keeps a torrent's paths, so neither they nor a folder
-    /// they are in can change name) and the episode playing. Until torrents
-    /// have run, the folders they save into stand in for their files.
-    fn rename_in_use(&self) -> Vec<String> {
-        let mut busy: Vec<String> = self.torrents.paths().iter().map(|p| rename::busy_key(p)).collect();
-        if busy.is_empty() && torrents::has_saved_torrents() {
-            let p = &self.store.torrents;
-            busy.push(rename::busy_key(&torrents::download_dir(p).to_string_lossy()));
-            busy.extend(p.saved_in.iter().map(|d| rename::busy_key(d)));
-        }
-        if let Some(f) = &self.file {
-            busy.push(rename::busy_key(f));
-        }
-        busy
+    /// What can't be renamed now: the files of torrents, VRV's own and the
+    /// media server's (rqbit keeps a torrent's paths, so neither they nor a
+    /// folder they are in can change name), and what's being watched, here or
+    /// there.
+    fn rename_in_use(&self) -> rename::InUse {
+        let lists = [torrents::state_dir(), crate::server::data().join("torrents")];
+        let held = lists.iter().flat_map(|d| torrent::held(&d.join("session"))).map(|p| p.to_string_lossy().into_owned());
+        let there = self.server.iter().flat_map(|s| s.open.iter().cloned());
+        rename::InUse::new(self.torrents.paths().into_iter().chain(held), self.file.iter().cloned().chain(there))
+    }
+
+    /// The library as rename.rs takes it.
+    fn to_rename(&self) -> Vec<rename::Show> {
+        let one = |s: &library::Show| {
+            let m = self.matched(&s.key);
+            let r = m.filter(|m| m.source == meta::Source::Tmdb).and_then(|m| m.tmdb.as_ref());
+            let video = |e: &library::Episode| rename::Video {
+                path: e.file.clone(),
+                number: e.number,
+                known: m.and_then(|m| Self::meta_ep_key(m, e).and_then(|k| m.episode_titles.get(&k))).cloned(),
+                place: r.filter(|_| library::season_of(&e.file).is_none()).and_then(|r| r.key_of(&e.file, e.number)).map(tmdb_meta::season_and_episode),
+            };
+            rename::Show {
+                key: s.key.clone(),
+                videos: s.episodes.iter().map(video).collect(),
+                is: m.map(|m| m.tmdb.as_ref().map_or_else(|| format!("anilist-{}", m.id.unwrap_or(0)), |r| r.dir_name())),
+                tmdb: r.is_some(),
+                film: r.is_some_and(|r| r.kind == tmdb::Kind::Movie),
+                title: m.map(|m| m.title.clone()).unwrap_or_default(),
+                original: m.map(|m| m.romaji.clone()).unwrap_or_default(),
+                format: m.map(|m| m.format.clone()).unwrap_or_default(),
+                year: m.and_then(|m| m.year),
+                episodes: m.and_then(|m| m.episodes),
+                seasons: r.map(|r| r.seasons.clone()).unwrap_or_default(),
+            }
+        };
+        self.view.shows.iter().map(one).collect()
     }
 
     /// Settings > Library > Rename…, or Rename… on a show (`scope`: its folder).
@@ -3758,28 +3815,12 @@ impl App {
         self.rename_seq += 1;
         let seq = self.rename_seq;
         let series = self.series();
-        let shows: Vec<rename::Show> = self
-            .view
-            .shows
-            .iter()
-            .map(|s| {
-                let m = self.matched(&s.key);
-                rename::Show {
-                    key: s.key.clone(),
-                    files: s.episodes.iter().map(|e| (e.file.clone(), e.number)).collect(),
-                    anilist: m.and_then(|m| m.id),
-                    title: m.map(|m| m.title.clone()).unwrap_or_default(),
-                    romaji: m.map(|m| m.romaji.clone()).unwrap_or_default(),
-                    format: m.map(|m| m.format.clone()).unwrap_or_default(),
-                    year: m.and_then(|m| m.year),
-                    episodes: m.and_then(|m| m.episodes),
-                    episode_titles: m.map(|m| m.episode_titles.clone()).unwrap_or_default(),
-                    tmdb: self.wanted_source(&s.key) == meta::Source::Tmdb,
-                }
-            })
-            .collect();
-        let roots = self.view.folders.clone();
-        let busy = self.rename_in_use();
+        let shows = self.to_rename();
+        // Folders that stay what they're called: the library's, and where
+        // downloads go.
+        let mut keep = self.view.folders.clone();
+        keep.push(torrents::download_dir(&self.store.torrents).to_string_lossy().into_owned());
+        let used = self.rename_in_use();
         let Some(r) = self.renamer.as_mut() else { return };
         let scope = r.scope.clone();
         r.busy = "Looking at your library…";
@@ -3791,15 +3832,13 @@ impl App {
                 Some(k) => series.into_iter().filter(|s| s.members.iter().any(|&i| shows[i].key == *k)).collect(),
                 None => series,
             };
-            let mut plans = rename::plan(&series, &shows, &roots, &|p| rename::in_use(&busy, p));
+            let mut plans = rename::plan(&series, &shows, &keep, &used);
             // The whole library: the shows there is something to say about,
-            // those with names to change first.
-            let idle = |p: &rename::Plan| p.folders.is_empty() && p.files.is_empty();
+            // those with names to change first; no films.
             if scope.is_none() {
-                // Films and TV folders' shows aren't AniList's to name.
-                plans.retain(|p| !p.tmdb && !(idle(p) && p.warnings.is_empty() && p.notes.is_empty()));
+                plans.retain(|p| !p.film && !(p.idle() && p.warnings.is_empty() && p.notes.is_empty()));
             }
-            plans.sort_by(|a, b| idle(a).cmp(&idle(b)).then_with(|| library::natural_cmp(&a.title.to_lowercase(), &b.title.to_lowercase())));
+            plans.sort_by(|a, b| a.idle().cmp(&b.idle()).then_with(|| library::natural_cmp(&a.title.to_lowercase(), &b.title.to_lowercase())));
             let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.rename_planned(seq, plans)));
         });
     }
@@ -3826,7 +3865,7 @@ impl App {
     fn rename_toggle(&mut self, index: i32, on: bool) {
         let Some(r) = self.renamer.as_mut().filter(|r| r.busy.is_empty()) else { return };
         if let Some(p) = usize::try_from(index).ok().and_then(|i| r.plans.get_mut(i)) {
-            p.on = on && !(p.folders.is_empty() && p.files.is_empty());
+            p.on = on && !p.idle();
         }
         self.render_rename();
     }
@@ -3845,15 +3884,15 @@ impl App {
     fn rename_all(&mut self, on: bool) {
         let Some(r) = self.renamer.as_mut().filter(|r| r.busy.is_empty()) else { return };
         for p in &mut r.plans {
-            p.on = on && p.warnings.is_empty() && !(p.folders.is_empty() && p.files.is_empty());
+            p.on = on && p.warnings.is_empty() && !p.idle();
         }
         self.render_rename();
     }
 
-    /// Rename: the ticked shows, on a worker thread. The log gets the renames
-    /// before they start, so VRV closed halfway still knows what it did.
+    /// Rename: the ticked shows, on a worker thread (rename.rs writes down what
+    /// it is about to do, so VRV closed halfway still knows what it did).
     fn rename_apply(&mut self) {
-        let busy = self.rename_in_use();
+        let used = self.rename_in_use();
         let Some(r) = self.renamer.as_mut().filter(|r| r.busy.is_empty()) else { return };
         let chosen: Vec<&rename::Plan> = r.plans.iter().filter(|p| p.on).collect();
         if chosen.is_empty() {
@@ -3861,102 +3900,81 @@ impl App {
         }
         // The renames in the order to do them. What came into use since the
         // window opened keeps its name (`late` says so).
-        let (items, late) = rename::order(&chosen, &|p| rename::in_use(&busy, p));
+        let (items, late) = rename::order(&chosen, &used);
         let what = match chosen.as_slice() {
             [one] => one.title.clone(),
             many => format!("{} shows", many.len()),
         };
-        if !items.is_empty() {
-            let dir = library::data_dir();
-            let mut log = rename::load_log(&dir);
-            log.push(rename::Batch { what, items: items.clone(), doing: "rename".into() });
-            rename::save_log(&dir, &log);
-        }
         r.busy = "Renaming…";
         r.renaming = true;
         r.result = None;
         tlog(&format!("rename apply: {} rename(s)", items.len()));
         self.render_rename();
-        std::thread::spawn(move || {
-            let (done, errors) = rename::apply(&items);
-            let errors: Vec<String> = late.into_iter().chain(errors).collect();
-            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.rename_done(done, errors)));
-        });
-    }
-
-    fn rename_done(&mut self, done: Vec<rename::Item>, errors: Vec<String>) {
-        self.rename_moved(&done);
         let dir = library::data_dir();
-        let mut log = rename::load_log(&dir);
-        if let Some(last) = log.last_mut().filter(|b| b.doing == "rename") {
-            last.items = done.clone();
-            last.doing.clear();
-        }
-        rename::save_log(&dir, &log);
-        let (folders, files) = (done.iter().filter(|d| d.folder).count(), done.iter().filter(|d| !d.folder).count());
-        let text = if done.is_empty() { "Nothing was renamed.".to_string() } else { format!("Renamed {}.", rename_count(folders, files)) };
-        self.rename_finish(text, errors);
+        std::thread::spawn(move || {
+            let out = if items.is_empty() { Ok(rename::Outcome::default()) } else { rename::go(&dir, what, items, RENAME_PATIENCE) };
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    let (text, errors) = match out {
+                        Err(e) => ("Nothing was renamed.".to_string(), vec![format!("The way back couldn't be written down: {e}")]),
+                        Ok(o) => {
+                            a.rename_moved(&o.done);
+                            let folders = o.done.iter().filter(|d| d.folder).count();
+                            let text = if o.done.is_empty() { "Nothing was renamed.".to_string() } else { format!("Renamed {}.", rename_count(folders, o.done.len() - folders)) };
+                            (text, late.into_iter().chain(o.errors).collect())
+                        }
+                    };
+                    a.rename_finish(text, errors);
+                })
+            });
+        });
     }
 
     /// Undo the last rename: its names go back, on a worker thread.
     fn rename_undo(&mut self) {
-        let busy = self.rename_in_use();
+        let used = self.rename_in_use();
         let Some(r) = self.renamer.as_mut().filter(|r| r.busy.is_empty()) else { return };
-        let dir = library::data_dir();
-        let mut log = rename::load_log(&dir);
-        let Some(last) = log.last_mut() else {
-            r.undo = None;
-            return self.render_rename();
-        };
-        let items = last.items.clone();
-        last.doing = "undo".into();
-        rename::save_log(&dir, &log);
         r.busy = "Putting the names back…";
         r.renaming = true;
         r.result = None;
-        tlog(&format!("rename undo: {} rename(s)", items.len()));
+        tlog("rename undo");
         self.render_rename();
+        let dir = library::data_dir();
         std::thread::spawn(move || {
-            let (back, errors, left) = rename::undo(&items, &|p| rename::in_use(&busy, p));
-            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.rename_undone(back, errors, left)));
+            let out = rename::go_back(&dir, &used, RENAME_PATIENCE);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    let (text, errors) = match out {
+                        Err(e) => ("No name was put back.".to_string(), vec![format!("That couldn't be written down: {e}")]),
+                        Ok(o) => {
+                            let o = o.unwrap_or_default();
+                            a.rename_moved(&o.done);
+                            let n = o.done.len();
+                            (if n == 0 { "No name was put back.".to_string() } else { format!("Put {n} name{} back.", if n == 1 { "" } else { "s" }) }, o.errors)
+                        }
+                    };
+                    a.rename_finish(text, errors);
+                })
+            });
         });
     }
 
-    fn rename_undone(&mut self, back: Vec<rename::Item>, errors: Vec<String>, left: Vec<rename::Item>) {
-        self.rename_moved(&back);
-        let dir = library::data_dir();
-        let mut log = rename::load_log(&dir);
-        if let Some(last) = log.last_mut().filter(|b| b.doing == "undo") {
-            // What couldn't go back yet stays for the next Undo.
-            last.items = left;
-            last.doing.clear();
-        }
-        rename::save_log(&dir, &log);
-        let n = back.len();
-        let text = if n == 0 { "No name was put back.".to_string() } else { format!("Put {n} name{} back.", if n == 1 { "" } else { "s" }) };
-        self.rename_finish(text, errors);
-    }
-
-    /// VRV's own records of renamed files and folders move to the new names:
-    /// watch progress, a show's own settings, AniList matches, the show page
-    /// that is open.
+    /// VRV's own records of renamed files and folders move to the new names,
+    /// and so does the show page that is open.
     fn rename_moved(&mut self, done: &[rename::Item]) {
         if done.is_empty() {
             return;
         }
-        rekey(&mut self.store.progress, done);
-        rekey(&mut self.store.show_settings, done);
-        rekey(&mut self.store.show_tracks, done);
-        rekey(&mut self.meta.shows, done);
-        self.store.save();
-        self.meta.save();
+        self.renamed_here = rename::Told::read(&library::data_dir());
+        let steps = rename::Steps::of(done);
+        go_along(&mut self.store, &mut self.meta, &|p| steps.now(p), rename::titles_of(done));
         if let Page::Show(key) = &self.page {
-            if let Some(to) = rename::moved(done, key) {
+            if let Some(to) = steps.now(key) {
                 self.page = Page::Show(to);
             }
         }
         if let Some(scope) = self.renamer.as_mut().and_then(|r| r.scope.as_mut()) {
-            if let Some(to) = rename::moved(done, scope) {
+            if let Some(to) = steps.now(scope) {
                 *scope = to;
             }
         }
@@ -4005,7 +4023,7 @@ impl App {
         // A show's first few files, or all of them once opened.
         const FEW: usize = 3;
         let line = |i: &rename::Item, from: String| RenameLine { from: ss(from), to: ss(rename::name(&i.to)) };
-        let able = |p: &rename::Plan| !(p.folders.is_empty() && p.files.is_empty());
+        let able = |p: &rename::Plan| !p.idle();
         let shows: Vec<RenameShow> = r
             .plans
             .iter()
@@ -4047,9 +4065,9 @@ impl App {
         };
         let looking = self.meta.busy();
         let note = if !self.meta.enabled {
-            "Show info from AniList is turned off (Settings): VRV has no names to give while it is.".to_string()
+            "Show info is turned off (Settings): VRV has no names to give while it is.".to_string()
         } else if looking > 0 {
-            format!("VRV is still looking up {looking} show{} on AniList: open this window again when it’s done to see {} here.", if looking == 1 { "" } else { "s" }, if looking == 1 { "it" } else { "them" })
+            format!("VRV is still looking up {looking} show{}: open this window again when it’s done to see {} here.", if looking == 1 { "" } else { "s" }, if looking == 1 { "it" } else { "them" })
         } else {
             String::new()
         };
@@ -5707,7 +5725,7 @@ impl App {
             self.toast("Video window is not ready");
             return;
         };
-        // Place the video before opening: Veyra sizes its swap chain from it.
+        // Place the video before opening: the engine takes its size from it.
         self.file = Some(file.to_string());
         self.place_video();
         if self.engine.is_none() {
@@ -5761,10 +5779,11 @@ impl App {
     fn open_source(&mut self, file: &str, source: &str) {
         let (Some(engine), Some(video_hwnd)) = (&self.engine, self.video.as_ref().map(|v| v.hwnd)) else { return };
         if let Some(s) = self.store.settings_for(file) {
-            let _ = engine.set_settings(&s);
+            let _ = engine.set_settings(&presets::offered(&s));
         }
         match engine.open(video_hwnd.0, source) {
             Ok(()) => {
+                self.effects_asked = Some(Instant::now());
                 self.last_tracks.clear();
                 self.resume = self.store.resume_at(file);
                 self.resumed = false;
@@ -5800,14 +5819,6 @@ impl App {
                 if let Some(ui) = self.ui() {
                     ui.set_video_hint(ss(""));
                 }
-                self.sub_timer.start(TimerMode::Repeated, Duration::from_millis(33), || {
-                    // Subtitles are drawn ~30x/s on the window's thread.
-                    with_app(|a| {
-                        if let (Some(e), Some(_)) = (&a.engine, &a.file) {
-                            let _ = e.subtitle_tick();
-                        }
-                    });
-                });
             }
             Err(e) => {
                 self.file = None;
@@ -5823,7 +5834,7 @@ impl App {
             c.store(true, Ordering::Relaxed);
         }
         self.torrent_play_pending = None;
-        self.sub_timer.stop();
+        self.say_waiting(false, false);
         self.preview.reset();
         if let (Some(e), Some(f)) = (&self.engine, self.file.take()) {
             if let Ok(s) = e.snapshot() {
@@ -5853,7 +5864,7 @@ impl App {
         self.render_library();
     }
 
-    /// Puts Veyra's window over the player's video area (physical pixels).
+    /// Puts the engine's window over the player's video area (physical pixels).
     fn place_video(&self) {
         let (Some(v), Some(ui)) = (&self.video, self.ui()) else { return };
         tlog(&format!("place_video visible={} file={} failed={} upnext={}", self.player_visible, self.file.is_some(), self.failed, self.upnext_shown));
@@ -5889,20 +5900,16 @@ impl App {
             self.render_downloads();
             self.render_find();
         }
-        // One snapshot a tick. "Playing" is Veyra's rule: running, not
-        // failed, transport Playing (paused or ended lets the screen sleep).
+        // One snapshot a tick. Paused or at its end the screen may sleep.
         let snap = match (&self.engine, &self.file) {
             (Some(e), Some(_)) => e.snapshot().ok(),
             _ => None,
         };
         let playing = snap.as_ref().is_some_and(|s| s.running && !s.failed && s.transport == player::Transport::Playing);
-        self.power.set_playing(playing);
-        self.feed_gpu_load(playing);
-        if self.torrent_ticks % 4 == 0 {
-            self.watch_obs();
-            if self.page == Page::Settings {
-                self.render_gpu_priority(false);
-            }
+        self.awake.keep(playing);
+        self.watch_card(playing);
+        if self.torrent_ticks % 4 == 0 && self.page == Page::Settings {
+            self.render_gpu_priority(false);
         }
         let (Some(e), Some(file), Some(s)) = (&self.engine, self.file.clone(), snap) else { return };
         // Resume once the file is open and its duration known.
@@ -6007,7 +6014,7 @@ impl App {
         }
     }
 
-    /// G-SYNC switch and fullscreen state to the engine (Veyra PresentationSettings).
+    /// The G-SYNC switch, for the engine.
     fn push_presentation(&self) {
         if let Some(e) = &self.engine {
             let _ = e.set_presentation(&player::Presentation {
@@ -6028,38 +6035,26 @@ impl App {
     /// Asks the engine for the chosen GPU priority (Automatic follows fullscreen).
     fn apply_gpu_priority(&mut self) {
         let pref = self.store.playback.gpu_priority;
-        // OBS only matters while the choice can mean Realtime.
-        self.obs.want(gpu_may_be_realtime(pref));
-        self.obs_running = self.obs.running();
-        let (class, automatic) = gpu_request(pref, self.fullscreen, self.obs_running);
-        match player::request_gpu_priority(class, automatic) {
-            Ok(()) => tlog(&format!("gpu priority: asked for {class:?} automatic={automatic} (choice {pref:?}, obs={})", self.obs_running)),
-            Err(e) => tlog(&format!("gpu priority {class:?} automatic={automatic}: {e}")),
-        }
+        let class = gpu_request(pref, self.fullscreen, self.card_records);
+        let said = player::request_gpu_priority(class, pref == library::GpuPref::Auto);
+        tlog(&format!("gpu priority: asked for {class:?} (choice {pref:?}, another program records: {}): {said:?}", self.card_records));
         self.render_gpu_priority(true);
     }
 
-    /// Every 2 s: OBS started or quit (the watch thread looks while the
-    /// choice can mean Realtime).
-    fn watch_obs(&mut self) {
-        if self.obs.running() != self.obs_running {
-            self.apply_gpu_priority();
+    /// While a video plays and Realtime is wanted: the engine is told how busy
+    /// the graphics card is (it waits at High while the card is full), and
+    /// beside a program that records or streams, High is the most.
+    fn watch_card(&mut self, playing: bool) {
+        let want = playing && gpu_request(self.store.playback.gpu_priority, self.fullscreen, false) == player::GpuPriority::Realtime;
+        self.card.want(want);
+        let load = self.card.now();
+        if let Some(e) = self.engine.as_ref().filter(|_| want || self.card_told) {
+            let _ = e.report_gpu_utilization(load.percent);
+            self.card_told = want;
         }
-    }
-
-    /// Realtime may be in effect while playing: feed the engine's overload
-    /// guard the GPU's utilisation (it holds Realtime at High while the GPU
-    /// is full, so other programs and the desktop keep running).
-    fn feed_gpu_load(&mut self, playing: bool) {
-        let want = playing && gpu_request(self.store.playback.gpu_priority, self.fullscreen, self.obs_running).0 == player::GpuPriority::Realtime;
-        self.gpu_load.want(want);
-        let Some(e) = &self.engine else { return };
-        if want {
-            let _ = e.report_gpu_utilization(self.gpu_load.percent());
-            self.gpu_load_reported = true;
-        } else if self.gpu_load_reported {
-            let _ = e.report_gpu_utilization(None);
-            self.gpu_load_reported = false;
+        if load.records != self.card_records {
+            self.card_records = load.records;
+            self.apply_gpu_priority();
         }
     }
 
@@ -6072,8 +6067,8 @@ impl App {
         }
         self.gpu_shown = Some(s.revision);
         let pref = self.store.playback.gpu_priority;
-        let obs_held = self.obs_running && gpu_request(pref, self.fullscreen, false).0 == player::GpuPriority::Realtime;
-        let (note, warn) = gpu_note(&s, obs_held);
+        let held = self.card_records && gpu_request(pref, self.fullscreen, false) == player::GpuPriority::Realtime;
+        let (note, warn) = gpu_note(&s, held);
         ui.set_gpu_priority(gpu_index_of(pref));
         ui.set_gpu_help(ss(gpu_help(pref)));
         ui.set_gpu_note(ss(&note));
@@ -6245,8 +6240,7 @@ impl App {
     }
 
     /// The subtitle style to the engine. While the fullscreen controls show,
-    /// the lines sit above them (as in Veyra's own player: the controls'
-    /// height and 24 px, logical).
+    /// the lines sit above them: the controls' height and 24 px, logical.
     fn push_subtitle_view(&self) {
         let Some(e) = &self.engine else { return };
         let p = &self.store.subtitles;
@@ -6317,10 +6311,9 @@ impl App {
             _ => {}
         }
         ui.set_paused(self.paused);
-        let status = crate::status::english(&s.status);
-        let warning = crate::status::english(&s.backend_warning);
         if s.failed || s.transport == Transport::Failed {
-            ui.set_video_hint(ss(if status.is_empty() { "Playback failed".to_string() } else { status.clone() }));
+            let hint = if s.status.contains("neither an MKV") { "VRV doesn’t play this kind of file yet: it plays MKV, WebM, MP4, M4V and MOV." } else { s.status.as_str() };
+            ui.set_video_hint(ss(if hint.is_empty() { "Playback failed" } else { hint }));
             // Nothing will be drawn into the video window: show the message instead.
             if !self.failed {
                 self.failed = true;
@@ -6330,7 +6323,7 @@ impl App {
         ui.set_position(s.position_s as f32);
         ui.set_duration(s.duration_s as f32);
         let st = self.settings.clone();
-        let backend = st.as_ref().map(|x| x.fg_backend).unwrap_or(player::FgBackend::Vfg);
+        let method = presets::FG_METHODS[st.as_ref().map_or(0, |x| presets::fg_method(x.fg_backend))];
         let mult = if s.preview_fg_multiplier > 0 { s.preview_fg_multiplier } else { st.as_ref().map(|x| x.multiplier).unwrap_or(1) };
         let kv = |k: &str, v: String, tone: i32| KV { k: ss(k), v: ss(v), tone, extra: ss(""), extra_tone: 0 };
         let onoff = |b: bool| (if b { "on" } else { "off" }.to_string(), if b { 1 } else { 2 });
@@ -6361,29 +6354,21 @@ impl App {
             screen.extra = ss(if sc.hdr { " · HDR" } else { " · SDR" });
             screen.extra_tone = if sc.hdr { 1 } else { 0 };
         }
-        let on = self.store.playback.variable_refresh;
-        let gsync = match s.display_vrr {
-            4 if on || s.vrr_sync => kv("G-SYNC", "active".into(), 1),
-            4 => kv("G-SYNC", "on in driver".into(), 0),
-            3 if self.vrr_off_in_driver() => kv("G-SYNC", "off in NVIDIA driver".into(), 3),
-            3 if self.vrr_no_mode() == Some(NoVrr::Unsupported) => kv("G-SYNC", "screen offers no VRR".into(), 3),
-            3 if self.vrr_no_mode() == Some(NoVrr::NotInThisMode) => kv("G-SYNC", "not in this screen mode".into(), 3),
-            3 if on => kv("G-SYNC", "waiting for driver".into(), 0),
-            3 => kv("G-SYNC", "available".into(), 0),
-            2 => kv("G-SYNC", "off for this screen".into(), 3),
-            1 => kv("G-SYNC", "not supported".into(), 2),
-            _ => kv("G-SYNC", "unknown".into(), 2),
-        };
+        self.ask_gsync(&s);
+        let (_, word, tone) = self.gsync_line(&s);
+        let gsync = kv("G-SYNC", word.into(), tone);
         let mut video = kv(
             "Video file",
-            format!("{}×{} · {} fps", s.source_size.0, s.source_size.1, if s.nominal_source_fps > 0.0 { format!("{:.2}", s.nominal_source_fps) } else { "–".into() }),
+            format!("{}×{} · {} FPS", s.source_size.0, s.source_size.1, if s.nominal_source_fps > 0.0 { format!("{:.2}", s.nominal_source_fps) } else { "–".into() }),
             0,
         );
         if !s.source_video_codec.is_empty() {
             video.extra = ss(format!(" · {}", codec_name(&s.source_video_codec)));
         }
+        // What the whole file has a second, where the engine doesn't measure.
+        let whole = || self.file.as_deref().and_then(|f| std::fs::metadata(f).ok()).filter(|_| s.duration_s > 1.0).map(|m| (m.len() as f64 * 8.0 / s.duration_s) as u64);
         let rate = match (s.input_video_bps, s.input_audio_bps) {
-            (0, 0) => kv("Bitrate", "measuring".into(), 2),
+            (0, 0) => whole().map_or_else(|| kv("Bitrate", "–".into(), 2), |b| kv("Bitrate", format!("{} on average", bitrate(b)), 0)),
             (v, 0) => kv("Bitrate", bitrate(v), 0),
             (0, a) => kv("Bitrate", format!("audio {}", bitrate(a)), 0),
             (v, a) => kv("Bitrate", format!("{} + audio {}", bitrate(v), bitrate(a)), 0),
@@ -6391,14 +6376,14 @@ impl App {
         ui.set_sig(model(vec![
             video,
             rate,
-            kv("Content rate", if s.content_fps > 0 { format!("{} fps", s.content_fps) } else { "not measured".into() }, 0),
+            kv("Content rate", if s.content_fps > 0 { format!("{} FPS", s.content_fps) } else { "not measured".into() }, 0),
             kv("Colour", colour, 0),
             screen,
             gsync,
             audio,
         ]));
         if self.drawer_open && self.drawer_tab == "motion" {
-            self.render_vrr(&ui);
+            self.render_gsync(&ui);
         }
         // "Playing on …" under the device picker: redraw only when the device in
         // use changes (redrawing replaces the list, which would close it).
@@ -6410,11 +6395,8 @@ impl App {
             }
         }
         let (sr_v, sr_t) = onoff(s.sr_active);
-        let mut sr = kv("Super resolution", sr_v, sr_t);
-        if s.smart_sr_active {
-            sr.extra = ss(" · Smart");
-        }
-        let fg = if s.fg_active { kv("Frame generation", format!("{} {mult}X", presets::fg_short(backend)), 1) } else { kv("Frame generation", "off".into(), 2) };
+        let sr = kv("Super resolution", sr_v, sr_t);
+        let fg = if s.fg_active { kv("Frame generation", format!("{} {mult}X", method.2), 1) } else { kv("Frame generation", "off".into(), 2) };
         let (hdr_v, hdr_t) = onoff(s.video_hdr_active);
         let mut late = kv("Late (p95)", if s.late_p95_ms > 0.0 { format!("{:.1} ms", s.late_p95_ms) } else { "–".into() }, 0);
         if s.preview_skipped > 0 {
@@ -6448,27 +6430,31 @@ impl App {
         self.draw_graph(&ui);
         let mut parts: Vec<String> = Vec::new();
         if s.fg_active {
-            parts.push(format!("Frame generation {mult}X · {}", presets::fg_name(backend)));
+            parts.push(format!("Frame generation {mult}X · {}", method.1));
         }
         if s.nominal_source_fps > 0.0 {
-            parts.push(format!("Source {:.2} fps", s.nominal_source_fps));
+            parts.push(format!("Source {:.2} FPS", s.nominal_source_fps));
         }
         if s.content_fps > 0 {
-            parts.push(format!("content {} fps", s.content_fps));
+            parts.push(format!("content {} FPS", s.content_fps));
         }
         if s.display_refresh_hz > 0.0 {
             parts.push(format!("display {} Hz", s.display_refresh_hz.round()));
         }
-        if !status.is_empty() {
-            parts.push(status);
+        // What went wrong, and what the engine changed by itself.
+        if !s.status.is_empty() {
+            parts.push(s.status.clone());
         }
-        if !warning.is_empty() {
-            parts.push(format!("⚠ {warning}"));
+        if !s.backend_warning.is_empty() {
+            parts.push(format!("⚠ {}", s.backend_warning));
         }
         let summary = parts.join(" · ");
-        ui.set_status_cjk(crate::status::has_cjk(&summary));
         ui.set_fps_summary(ss(summary));
         self.update_chapters(&ui, &s);
+        // Only what was asked for a moment ago: on a card that's too slow for a
+        // step the engine tries it again by itself, minutes later.
+        let asked = self.since[1].is_some() || self.effects_asked.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        self.say_waiting(s.waiting, asked && s.applying && s.transport == Transport::Playing);
         if let Some(name) = self.shot_waiting.clone() {
             if !s.saved_frame_path.is_empty() {
                 self.shot_waiting = None;
@@ -6479,45 +6465,8 @@ impl App {
         if s.transport == Transport::Ended && !self.upnext_shown && !self.upnext_dismissed {
             self.show_upnext();
         }
-        let off = s.running && s.vrr_sync && s.display_vrr == 3 && s.vrr.off_in_driver();
-        self.vrr_off_since = if off { self.vrr_off_since.or(Some(Instant::now())) } else { None };
-        let no_mode = s.running && s.vrr_sync && s.display_vrr == 3 && s.vrr.no_vrr_in_mode();
-        self.vrr_no_mode_since = if no_mode { self.vrr_no_mode_since.or(Some(Instant::now())) } else { None };
-        // Which screens do have G-SYNC on, to name them (read once per screen).
-        match (off || no_mode, self.screen.as_ref().map(|sc| sc.monitor)) {
-            (true, Some(mon)) if self.vrr_where.as_ref().is_none_or(|(m, _)| *m != mon) && !self.vrr_where_busy => {
-                self.vrr_where_busy = true;
-                std::thread::spawn(move || {
-                    let found = crate::nvdisplays::screens(mon).unwrap_or_default();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        with_app(move |a| {
-                            a.vrr_where_busy = false;
-                            a.vrr_where = Some((mon, found));
-                        })
-                    });
-                });
-            }
-            (false, _) => self.vrr_where = None,
-            _ => {}
-        }
         self.stats = Some(s);
         self.paint_chain();
-    }
-
-    /// VRV presents for G-SYNC, the screen can do it, but for several seconds
-    /// the NVIDIA driver has reported it neither possible nor requested nor
-    /// active. Right after the switch goes on the driver may not have
-    /// answered yet, hence the wait.
-    fn vrr_off_in_driver(&self) -> bool {
-        self.vrr_off_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(6))
-    }
-
-    /// The screen has said for several seconds that its current mode can't
-    /// do VRR (no VRR range at all, or not in this mode).
-    fn vrr_no_mode(&self) -> Option<NoVrr> {
-        let s = self.stats.as_ref()?;
-        self.vrr_no_mode_since.filter(|t| t.elapsed() >= Duration::from_secs(6))?;
-        Some(if s.vrr.monitor_supports { NoVrr::NotInThisMode } else { NoVrr::Unsupported })
     }
 
     /// The fps line, its fill and reference lines at 60/120/144 fps.
@@ -6553,22 +6502,17 @@ impl App {
     /// The processing order shown at the top of the drawer, wrapped to its width.
     fn paint_chain(&self) {
         let (Some(ui), Some(s)) = (self.ui(), &self.settings) else { return };
-        let st = self.stats.as_ref();
-        let running = st.is_some_and(|x| x.running);
-        let sr_live = st.is_some_and(|x| x.sr_active);
-        // 1:1 Deblur runs alone (Veyra drops a second SR beside it).
-        let second = s.sr && s.dual_sr.is_some() && !presets::is_deblur(s.video_sr_quality);
+        let running = self.stats.as_ref().is_some_and(|x| x.running);
+        let live = |f: fn(&player::Snapshot) -> bool| self.stats.as_ref().is_some_and(f);
+        let sharp = s.sr && s.nis_sharpness > 0 && !presets::is_deblur(s.video_sr_quality) && (s.dual_sr.is_some() || s.video_sr_quality == presets::OWN);
         let nodes = [
             ("Input".to_string(), true, true),
-            ("Video denoise".into(), s.denoise.is_some(), s.denoise.is_some() && running),
-            ("Debanding".into(), s.deband > 0, s.deband > 0 && running),
-            ("Anti-aliasing".into(), s.anti_alias.enabled, s.anti_alias.enabled && running),
-            ("Super resolution".into(), s.sr, sr_live),
-            ("Second SR".into(), second, second && sr_live),
-            // Veyra's order: SR -> NR -> frame generation.
-            ("AI noise reduction".into(), s.nr, st.is_some_and(|x| x.nr_active)),
-            ("RTX Video HDR".into(), s.video_hdr, st.is_some_and(|x| x.video_hdr_active)),
-            (if s.multiplier > 1 { format!("Frame gen {}X", s.multiplier) } else { "Frame gen".into() }, s.multiplier > 1, st.is_some_and(|x| x.fg_active)),
+            ("Video denoise".into(), s.denoise.is_some(), running),
+            ("Debanding".into(), s.deband > 0, running),
+            ("Super resolution".into(), s.sr, live(|x| x.sr_active)),
+            ("Sharpening".into(), sharp, live(|x| x.sr_active)),
+            ("RTX Video HDR".into(), s.video_hdr, live(|x| x.video_hdr_active)),
+            (if s.multiplier > 1 { format!("Frame gen {}X", s.multiplier) } else { "Frame gen".into() }, s.multiplier > 1, live(|x| x.fg_active)),
             ("Output".into(), true, true),
         ];
         // Drawer content is 356 px wide; 12 px Segoe UI averages ~6.4 px a character.
@@ -6592,7 +6536,7 @@ impl App {
 
     /// Reads the engine's current settings (after open or a change).
     fn refresh_settings(&mut self) {
-        let current = self.engine.as_ref().and_then(|e| e.settings().ok());
+        let current = self.engine.as_ref().and_then(|e| e.settings().ok()).map(|s| presets::offered(&s));
         let show = self.file.as_deref().map(Store::show_key_of);
         self.show_has_own = show.as_ref().is_some_and(|k| self.store.show_settings.contains_key(k));
         // A show with its own saved settings keeps receiving your changes, so
@@ -6639,6 +6583,7 @@ impl App {
 
     fn save_settings(&mut self, scope: &str) {
         let Some(s) = self.settings.clone() else { return };
+        self.effects_asked = Some(Instant::now());
         let result = match &self.engine {
             None => Err("video engine is not running".to_string()),
             Some(e) => e.set_settings(&s).map_err(|e| e.to_string()),
@@ -6720,85 +6665,44 @@ impl App {
             ui.set_enh(Enh { loaded: false, ..Default::default() });
             return;
         };
-        let (fam, tier) = presets::family_of(s.video_sr_quality);
-        let (dfam, _) = s.dual_sr.map(|d| presets::family_of(d.1)).unwrap_or((4, 0));
-        // 1:1 Deblur runs alone: Veyra ignores a double SR set up beside it.
-        let deblur = presets::is_deblur(s.video_sr_quality);
-        let second = s.dual_sr.filter(|_| !deblur).map(|d| d.1);
+        let (family, tier) = presets::family_of(s.video_sr_quality);
+        // NVIDIA's 1.8.3 model: 1:1 Deblur and the strength are its own.
         let vsr_183 = self.runtime.as_ref().is_some_and(|r| r.rtx_video_sr_183);
-        let fg_on = s.multiplier > 1;
         let method = presets::fg_method(s.fg_backend);
-        let max = presets::FG_METHODS[method].2;
-        ui.set_mult_opts(model((2..=max).map(|m| Opt { value: ss(m.to_string()), label: ss(format!("{m}X")) }).collect()));
+        ui.set_mult_opts(model((2..=presets::FG_METHODS[method].3).map(|m| Opt { value: ss(m.to_string()), label: ss(format!("{m}X")) }).collect()));
         let hz = self.stats.as_ref().map(|x| x.display_refresh_hz).filter(|h| *h > 0.0);
         ui.set_enh(Enh {
             loaded: true,
             sr: s.sr,
-            sr_fam: fam as i32,
+            sr_fam: family as i32,
             sr_tier: ss(tier.to_string()),
-            tiers_enabled: presets::has_tiers(fam),
+            tiers_enabled: presets::has_tiers(family),
             sr_target: ss(presets::target_id(s.sr_target)),
-            smart: s.smart_sr,
-            dual: s.dual_sr.is_some(),
-            prescale: ss(s.sr_prescale.to_string()),
-            dual_fam: dfam as i32,
-            dual_target: ss(s.dual_sr.map(|d| presets::target_id(d.0)).unwrap_or("Uhd4K")),
+            deblur: presets::is_deblur(s.video_sr_quality),
+            deblur_ok: vsr_183,
+            vsr_shown: vsr_183 && presets::has_strength(s.video_sr_quality),
+            vsr_strength: s.vsr_strength as f32,
+            own_up: s.video_sr_quality == presets::OWN,
+            sharp: s.dual_sr.is_some(),
+            sharpness: s.nis_sharpness as f32,
             den: s.denoise.is_some(),
-            luma: s.denoise.map(|d| (d.0 * 100.0).round()).unwrap_or(20.0),
-            chroma: s.denoise.map(|d| (d.1 * 100.0).round()).unwrap_or(60.0),
+            den_level: ss(s.denoise.map_or(1, presets::denoise_level).to_string()),
             hdr: s.video_hdr,
-            nr: s.nr,
-            nr_ok: self.nvidia.nr_ok(),
-            nr_note: ss(self.nvidia.nr_note()),
-            fg: fg_on,
+            deband: s.deband > 0,
+            deband_level: ss(if s.deband > 0 { s.deband } else { 2 }.to_string()),
+            fg: s.multiplier > 1,
             fg_method: method as i32,
-            mult: ss(if fg_on { s.multiplier.to_string() } else { "0".into() }),
+            mult: ss(if s.multiplier > 1 { s.multiplier } else { 0 }.to_string()),
             mult_help: ss(format!(
-                "24 fps anime: 5X = 120 fps, 6X = 144 fps, 8X = 192 fps.{}",
+                "24 FPS anime: 5X = 120 FPS, 6X = 144 FPS, 8X = 192 FPS.{}",
                 hz.map(|h| format!(" Your display: {} Hz.", h.round())).unwrap_or_default()
             )),
             is_vfg: s.fg_backend == player::FgBackend::Vfg,
             vfg_q: presets::VFG_QUALITIES.iter().position(|q| q.0 == s.vfg_quality).unwrap_or(1) as i32,
-            vfg_warn: !matches!(s.vfg_quality, 0 | 1 | 5) && s.multiplier >= 4,
-            adaptive: s.fg_adaptive,
-            pacing: s.pacing_repair,
-            content: presets::CONTENT.iter().position(|c| c.0 == s.content_rate).unwrap_or(0) as i32,
-            flow: ss(s.flow_quality.to_string()),
-            refine: s.fg_motion_refine,
-            subhold: s.subtitle_hold,
-            hud: ss(s.hud_protect.to_string()),
-            sync: ss(s.audio_sync.to_string()),
-            offset: s.audio_offset_ms as f32,
-            aa: s.anti_alias.enabled,
-            aa_method: presets::aa_method_index(s.anti_alias.method) as i32,
-            aa_quality: ss(s.anti_alias.quality.to_string()),
-            aa_has_quality: !presets::aa_qualities(s.anti_alias.method).is_empty(),
-            aa_is_mlaa: s.anti_alias.method == player::AaMethod::Mlaa,
-            aa_threshold: (s.anti_alias.mlaa_threshold * 100.0).round(),
-            aa_strength: (s.anti_alias.mlaa_strength * 100.0).round(),
-            aa_is_smaa: s.anti_alias.method == player::AaMethod::Smaa,
-            aa_temporal: ss(s.anti_alias.temporal.to_string()),
-            deband: s.deband > 0,
-            deband_level: ss(if s.deband > 0 { s.deband.to_string() } else { "2".into() }),
-            deblur,
-            deblur_ok: vsr_183,
-            // Veyra's rules (SrStageEditor.qml): strength for RTX Video SR at a
-            // target size, first or second SR; NIS sharpness wherever NIS runs.
-            // Strength is NVIDIA's 1.8.3 model parameter, so only with that file.
-            vsr_shown: vsr_183 && !deblur && (presets::scales_with_rtx_vsr(s.video_sr_quality) || second.is_some_and(presets::scales_with_rtx_vsr)),
-            vsr_strength: s.vsr_strength as f32,
-            nis_shown: s.video_sr_quality == presets::NIS || second == Some(presets::NIS),
-            nis_sharpness: s.nis_sharpness as f32,
-            vfg_flow_shown: presets::vfg_medium_flow_applies(s.vfg_quality),
-            vfg_flow: ss(s.vfg_flow_resolution.to_string()),
-            vfg_high_flow_shown: presets::vfg_high_flow_applies(s.vfg_quality),
-            vfg_high_flow: ss(s.vfg_high_flow_resolution.to_string()),
-            fg_extras_ok: s.fg_backend != player::FgBackend::XeSS,
-            edge_repair: s.fg_border_guard,
-            anti_flicker: s.fg_anti_flicker,
+            vfg_warn: s.vfg_quality == 2 && s.multiplier >= 4,
+            offset: if s.audio_sync == 1 { s.audio_offset_ms as f32 } else { 0.0 },
         });
-        ui.set_aa_quality_opts(opts(presets::aa_qualities(s.anti_alias.method).iter().enumerate().map(|(i, l)| (i, *l))));
-        self.render_vrr(&ui);
+        self.render_gsync(&ui);
         self.render_audio_out(&ui);
         ui.set_scope_show(self.scope_show);
         ui.set_scope_note(ss(format!(
@@ -6916,7 +6820,7 @@ impl App {
                 self.store.save();
                 self.push_presentation();
                 if let Some(ui) = self.ui() {
-                    self.render_vrr(&ui);
+                    self.render_gsync(&ui);
                 }
             }
             "fSub2" => {
@@ -7368,205 +7272,179 @@ impl App {
 
 // ---------------------------------------------------------------- G-SYNC + audio output
 
-/// Where the driver profile's original state is kept before VRV changes it.
-fn vrr_backup_path() -> PathBuf {
+/// Where it's noted how the driver's G-SYNC setting was before VRV changed it.
+fn gsync_note() -> PathBuf {
     library::data_dir().join("driver-profiles").join("vrr.json")
 }
 
-/// Why the screen's current mode can't do VRR (`App::vrr_no_mode`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NoVrr {
-    /// The monitor reports no VRR support at all right now.
-    Unsupported,
-    /// It supports VRR, but not in the mode it is running.
-    NotInThisMode,
-}
-
-/// The Motion tab's line about G-SYNC on the video's screen; tone 0 plain,
-/// 1 good, 2 faint, 3 warning. `level` is Veyra's (0 unknown .. 4 active);
-/// `off_in_driver`: see `App::vrr_off_in_driver`; `no_mode`: see
-/// `App::vrr_no_mode`; `screens`: every screen's G-SYNC state from the driver
-/// (crate::nvdisplays), once read.
-fn vrr_screen_line(
-    level: u32,
-    off_in_driver: bool,
-    no_mode: Option<NoVrr>,
-    on: bool,
-    vrr_sync: bool,
-    hz: &str,
-    screens: &[crate::nvdisplays::NvScreen],
-) -> (String, i32) {
-    let this = screens.iter().find(|s| s.here).map(|s| s.name.clone());
-    match level {
-        4 if on || vrr_sync => (format!("G-SYNC active{hz}"), 1),
-        4 => (format!("G-SYNC is on in the driver; switch it on above to pace frames with it{hz}"), 0),
-        // Seen on 2026-11-29 after the monitors were reconnected: the screen
-        // still reports VRR in its mode, but the driver had G-SYNC on for
-        // another screen (its per-screen setting).
-        3 if off_in_driver => {
-            let elsewhere: Vec<&str> = screens.iter().filter(|s| s.possible && !s.here).map(|s| s.name.as_str()).collect();
-            let name = this.as_deref().unwrap_or("this screen");
-            let instead = match elsewhere.as_slice() {
-                [] => String::new(),
-                [one] => format!(" It’s on for {one} instead."),
-                many => format!(" It’s on for {} instead.", many.join(" and ")),
-            };
-            let subject = this.as_deref().unwrap_or("This screen");
+/// G-SYNC on the video's screen: a sentence for the panel, a word or two for
+/// the playback info, and how good that is (0 plain, 1 good, 2 faint, 3 a
+/// warning). `runs`: the engine has the driver's word that it runs; `waited`:
+/// it was wanted for some seconds without that; `allowed`: VRV may use it in a
+/// window.
+fn gsync_words(wanted: bool, runs: bool, waited: bool, allowed: bool, hz: &str, screens: &[gsync::Screen]) -> (String, &'static str, i32) {
+    use gsync::Hitch;
+    let here = screens.iter().find(|s| s.here);
+    let says = here.and_then(|s| s.says);
+    if runs || says.is_some_and(|s| s.active) {
+        return if wanted {
+            (format!("G-SYNC active{hz}"), "active", 1)
+        } else {
+            (format!("G-SYNC is on in the driver; switch it on above to pace frames with it{hz}"), "on in driver", 0)
+        };
+    }
+    // Another maker's card, or the driver hasn't been asked yet.
+    let Some(says) = says else {
+        return match (wanted, waited) {
+            (false, _) => (format!("Not used{hz}"), "off", 2),
+            (true, false) => (format!("G-SYNC requested{hz}"), "requested", 0),
+            (true, true) => (format!("Requested. Whether it runs, only NVIDIA’s driver tells{hz}"), "requested", 0),
+        };
+    };
+    let hitch = says.hitch();
+    match (wanted, hitch) {
+        (_, Some(Hitch::Neither)) => return (format!("No G-SYNC / VRR on this screen{hz}"), "not supported", 2),
+        (false, None) => return (format!("G-SYNC available{hz}"), "available", 0),
+        (false, Some(_)) => return (format!("G-SYNC isn’t available on this screen right now{hz}"), "not available", 2),
+        (true, _) if !waited => return (format!("G-SYNC requested, waiting for the driver to confirm{hz}"), "waiting for driver", 0),
+        _ => {}
+    }
+    let name = here.map_or("This screen", |s| s.name.as_str());
+    match hitch {
+        // Met when screens were unplugged and back: the driver keeps G-SYNC
+        // for each of them, and had it on for another one.
+        Some(Hitch::Off) => {
+            let others: Vec<&str> = screens.iter().filter(|s| !s.here && s.says.is_some_and(|s| s.possible)).map(|s| s.name.as_str()).collect();
+            let instead = if others.is_empty() { String::new() } else { format!(" It’s on for {} instead.", others.join(" and ")) };
             let steps = format!("In the NVIDIA Control Panel: Display → Set up G-SYNC, select {name}, tick “Enable settings for the selected display model”, Apply, then reopen the video");
-            (format!("{subject} supports G-SYNC, but the NVIDIA driver has it switched off for this screen.{instead} {steps}{hz}"), 3)
+            (format!("{name} supports G-SYNC, but the NVIDIA driver has it switched off for this screen.{instead} {steps}{hz}"), "off in NVIDIA driver", 3)
         }
-        // Seen on 2026-11-29: a monitor on a custom EDID with no VRR range.
-        // The driver allows G-SYNC, but it can't start on that screen.
-        3 if no_mode == Some(NoVrr::Unsupported) => {
-            let subject = this.as_deref().unwrap_or("This screen");
-            (format!("{subject} isn’t offering variable refresh right now, so G-SYNC can’t start: the monitor reports no VRR range. Turn on Adaptive-Sync / FreeSync in the monitor’s own menu, and check for a custom resolution or EDID (CRU) that leaves it out{hz}"), 3)
-        }
-        3 if no_mode == Some(NoVrr::NotInThisMode) => {
-            let subject = this.as_deref().unwrap_or("This screen");
-            (format!("{subject} supports variable refresh, but not in its current mode, so G-SYNC can’t start. Use its native resolution and refresh rate over DisplayPort (NVIDIA can’t use FreeSync over HDMI){hz}"), 3)
-        }
-        3 if on => (format!("G-SYNC requested, waiting for the driver to confirm{hz}"), 0),
-        3 => (format!("G-SYNC available{hz}"), 0),
-        2 => (format!("Supports G-SYNC, but it isn’t available in its current mode: turn G-SYNC on for this screen in the NVIDIA Control Panel{hz}"), 3),
-        1 => (format!("No G-SYNC / VRR on this screen{hz}"), 2),
-        _ => (format!("Unknown: the NVIDIA driver didn’t answer{hz}"), 2),
-    }
-}
-
-fn vrr_error_text(p: &player::VrrProfile) -> String {
-    use player::VrrProfileError as E;
-    if p.driver_status == -175 {
-        return "Needs administrator rights: start VRV as administrator once (right-click → Run as administrator), click again, then start it normally.".into();
-    }
-    match p.error {
-        E::Unavailable => "No NVIDIA driver settings found (needs an NVIDIA GPU and driver).".into(),
-        E::Busy => "The NVIDIA driver settings are busy; try again in a moment.".into(),
-        E::UnsafeProfile => "VRV shares a driver profile with other programs, so VRV won’t change it. Use NVIDIA Profile Inspector instead.".into(),
-        E::Changed => "The driver settings changed while VRV was working; nothing was changed. Try again.".into(),
-        E::Verification => "The driver didn’t confirm the change; check it in the NVIDIA Control Panel.".into(),
-        _ => format!("Couldn’t read the NVIDIA driver settings (status {}).", p.driver_status),
+        // Met with a changed EDID that left the range out.
+        Some(Hitch::NoRange) => (
+            format!("{name} isn’t offering variable refresh right now, so G-SYNC can’t start: the monitor reports no VRR range. Turn on Adaptive-Sync / FreeSync in the monitor’s own menu, and check for a custom resolution or EDID (CRU) that leaves it out{hz}"),
+            "screen offers no VRR",
+            3,
+        ),
+        Some(Hitch::NotInThisMode) => (
+            format!("{name} supports variable refresh, but not in its current mode, so G-SYNC can’t start. Use its native resolution and refresh rate over DisplayPort (NVIDIA can’t use FreeSync over HDMI){hz}"),
+            "not in this screen mode",
+            3,
+        ),
+        _ if !allowed => (format!("The NVIDIA driver lets programs use G-SYNC in full screen only, so it can’t start in VRV yet: allow it below{hz}"), "not allowed in a window", 3),
+        _ if says.mode => (format!("G-SYNC is on for this screen{hz}"), "on", 1),
+        _ => (format!("G-SYNC requested, waiting for the driver to confirm{hz}"), "waiting for driver", 0),
     }
 }
 
 impl App {
-    /// The live G-SYNC state of the screen the video is on (the engine
-    /// re-checks it whenever the window moves to another monitor).
-    fn vrr_screen_text(&self) -> (String, i32) {
-        let Some(s) = self.stats.as_ref().filter(|s| s.running) else {
-            return ("Checked while a video plays".into(), 2);
-        };
+    fn gsync_line(&self, s: &player::Snapshot) -> (String, &'static str, i32) {
         let hz = if s.display_refresh_hz > 0.0 { format!(" · {} Hz", s.display_refresh_hz.round()) } else { String::new() };
-        let screens = self.vrr_where.as_ref().map(|(_, v)| v.as_slice()).unwrap_or(&[]);
-        vrr_screen_line(s.display_vrr, self.vrr_off_in_driver(), self.vrr_no_mode(), self.store.playback.variable_refresh, s.vrr_sync, &hz, screens)
+        let waited = self.gsync_waits.is_some_and(|t| t.elapsed() >= Duration::from_secs(6));
+        let allowed = !matches!(self.gsync_permit, Some(Ok(gsync::Permit::Missing | gsync::Permit::Shared)));
+        gsync_words(self.store.playback.variable_refresh, s.vrr.driver_enabled, waited, allowed, &hz, &self.gsync_screens)
     }
 
-    fn render_vrr(&mut self, ui: &MainWindow) {
-        if self.vrr_profile.is_none() && !self.vrr_checking {
-            self.vrr_check();
+    /// While a video plays: what does the driver say about the screens? Asked
+    /// when the video comes to another one, and every ten seconds as long as
+    /// it's to be seen somewhere.
+    fn ask_gsync(&mut self, s: &player::Snapshot) {
+        let waits = s.running && self.store.playback.variable_refresh && !s.vrr.driver_enabled;
+        self.gsync_waits = waits.then(|| self.gsync_waits.unwrap_or_else(Instant::now));
+        let seen = self.store.ui.player_stats || self.drawer_open && self.drawer_tab == "motion";
+        let Some(monitor) = self.screen.map(|sc| sc.monitor).filter(|_| s.running && seen) else { return };
+        if waits {
+            self.gsync_read();
         }
-        let backup = vrr_backup_path().is_file();
-        let (mut profile, mut tone, can_allow) = match &self.vrr_profile {
-            _ if self.vrr_checking && self.vrr_profile.is_none() => ("Checking…".to_string(), 2, false),
-            None => ("Couldn’t read the NVIDIA driver settings.".to_string(), 3, false),
-            Some(p) if !p.ok() => (vrr_error_text(p), 3, p.driver_status == -175),
-            Some(p) if p.configured => ("Allowed: G-SYNC can run in a window and in VRV’s full screen.".to_string(), 1, false),
-            Some(p) if !p.isolated => (vrr_error_text(&player::VrrProfile { error: player::VrrProfileError::UnsafeProfile, ..p.clone() }), 3, false),
-            Some(_) => (
-                "Not set for VRV. With the NVIDIA Control Panel on “full screen only”, G-SYNC can’t run in VRV (its full screen is a borderless window).".to_string(),
-                2,
-                true,
-            ),
-        };
-        if let Some((m, t)) = &self.vrr_message {
-            profile = format!("{m} {profile}");
-            tone = *t;
+        if self.gsync_asked.is_some_and(|(m, at)| m == monitor && at.elapsed() < Duration::from_secs(10)) {
+            return;
         }
-        let (screen, screen_tone) = self.vrr_screen_text();
-        ui.set_vrr(VrrView {
-            on: self.store.playback.variable_refresh,
-            screen: ss(screen),
-            screen_tone,
-            profile: ss(profile),
-            profile_tone: tone,
-            can_allow,
-            can_restore: backup,
-            busy: self.vrr_busy,
+        self.gsync_asked = Some((monitor, Instant::now()));
+        std::thread::spawn(move || {
+            let found = gsync::screens(monitor);
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.gsync_screens = found));
         });
     }
 
-    /// Reads this exe's driver profile on a worker thread.
-    fn vrr_check(&mut self) {
-        self.vrr_checking = true;
+    /// Asks the driver, once, whether VRV may use G-SYNC in a window.
+    fn gsync_read(&mut self) {
+        if self.gsync_permit.is_some() || std::mem::replace(&mut self.gsync_busy, true) {
+            return;
+        }
         std::thread::spawn(|| {
-            let r = player::vrr_profile_inspect().ok();
+            let permit = gsync::permit();
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(move |a| {
-                    a.vrr_checking = false;
-                    a.vrr_profile = r;
+                    (a.gsync_busy, a.gsync_permit) = (false, Some(permit));
                     if let Some(ui) = a.ui() {
-                        a.render_vrr(&ui);
+                        a.render_gsync(&ui);
                     }
                 })
             });
         });
     }
 
-    /// Allow (true) or restore (false) windowed G-SYNC for this exe. Allow saves
-    /// the original state first; restore puts that back and deletes the backup.
-    fn vrr_change(&mut self, allow: bool) {
-        if self.vrr_busy {
+    fn render_gsync(&mut self, ui: &MainWindow) {
+        use gsync::{No, Permit};
+        self.gsync_read();
+        let (mut driver, mut tone, can_allow) = match &self.gsync_permit {
+            None => ("Checking…".to_string(), 2, false),
+            Some(Ok(Permit::Given)) => ("Allowed: G-SYNC can run in a window and in VRV’s full screen.".into(), 1, false),
+            Some(Ok(Permit::Missing)) => ("Not allowed for VRV yet: the NVIDIA driver lets programs use G-SYNC in full screen only, and VRV’s full screen is a window without a frame.".into(), 2, true),
+            Some(Ok(Permit::Shared)) => (No::Shared.say(), 3, false),
+            // Without an NVIDIA driver there's nothing to set.
+            Some(Err(No::Driver)) => (String::new(), 2, false),
+            Some(Err(no)) => (no.say(), 3, *no == No::Admin),
+        };
+        if let Some((said, t)) = &self.gsync_said {
+            driver = format!("{said} {driver}").trim_end().to_string();
+            tone = *t;
+        }
+        let (screen, _, screen_tone) = match self.stats.as_ref().filter(|s| s.running) {
+            Some(s) => self.gsync_line(s),
+            None => ("Checked while a video plays".into(), "", 2),
+        };
+        ui.set_vrr(VrrView {
+            on: self.store.playback.variable_refresh,
+            screen: ss(screen),
+            screen_tone,
+            profile: ss(driver),
+            profile_tone: tone,
+            can_allow,
+            can_restore: gsync_note().is_file(),
+            busy: self.gsync_busy,
+        });
+    }
+
+    /// Lets VRV use G-SYNC in a window, or puts the driver's setting back to
+    /// how it was before that.
+    fn gsync_change(&mut self, allow: bool) {
+        if std::mem::replace(&mut self.gsync_busy, true) {
             return;
         }
-        self.vrr_busy = true;
-        self.vrr_message = None;
+        self.gsync_said = None;
         if let Some(ui) = self.ui() {
-            self.render_vrr(&ui);
+            self.render_gsync(&ui);
         }
-        let path = vrr_backup_path();
         std::thread::spawn(move || {
-            let outcome: Result<player::VrrProfile, String> = (|| {
-                let current = player::vrr_profile_inspect().map_err(|e| e.to_string())?;
-                if !current.ok() {
-                    return Ok(current);
-                }
-                if allow {
-                    if !path.is_file() {
-                        let json = serde_json::to_vec_pretty(&current).map_err(|e| e.to_string())?;
-                        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| format!("Couldn’t save a backup ({e}); nothing was changed."))?;
-                        std::fs::write(&path, json).map_err(|e| format!("Couldn’t save a backup ({e}); nothing was changed."))?;
-                    }
-                    player::vrr_profile_repair(&current).map_err(|e| e.to_string())
-                } else {
-                    let original: player::VrrProfile = std::fs::read(&path)
-                        .ok()
-                        .and_then(|b| serde_json::from_slice(&b).ok())
-                        .ok_or_else(|| "The saved original setting couldn’t be read.".to_string())?;
-                    let r = player::vrr_profile_restore(&original, &current).map_err(|e| e.to_string())?;
-                    if r.ok() {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                    Ok(r)
-                }
-            })();
+            let note = gsync_note();
+            let done = if allow { gsync::allow(&note) } else { gsync::restore(&note) };
+            let permit = gsync::permit();
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(move |a| {
-                    a.vrr_busy = false;
-                    match outcome {
-                        Ok(p) => {
-                            a.vrr_message = if p.ok() {
-                                let done = if allow { "Saved." } else { "Restored." };
-                                let tail = if p.changed { " Restart VRV for the driver to use it." } else { "" };
-                                a.toast(&format!("G-SYNC driver setting {}{tail}", if allow { "saved" } else { "restored" }));
-                                Some((format!("{done}{tail}"), 1))
-                            } else {
-                                None
-                            };
-                            a.vrr_profile = Some(p);
+                    a.gsync_said = match done {
+                        Ok(changed) => {
+                            let (said, toast) = if allow { ("Saved.", "G-SYNC driver setting saved.") } else { ("Restored.", "G-SYNC driver setting restored.") };
+                            let tail = if changed { " Restart VRV for the driver to use it." } else { "" };
+                            a.toast(&format!("{toast}{tail}"));
+                            Some((format!("{said}{tail}"), 1))
                         }
-                        Err(e) => a.vrr_message = Some((e, 3)),
-                    }
+                        // The page says that already.
+                        Err(no) if permit.as_ref() == Err(&no) => None,
+                        Err(no) => Some((no.say(), 3)),
+                    };
+                    (a.gsync_busy, a.gsync_permit) = (false, Some(permit));
                     if let Some(ui) = a.ui() {
-                        a.render_vrr(&ui);
+                        a.render_gsync(&ui);
                     }
                 })
             });
@@ -7967,25 +7845,25 @@ mod follow_tests {
         let m = |id, manual| meta::ShowMeta { id: Some(id), manual, ..Default::default() };
         // VRV had matched the new folder by itself: your pick is worth more.
         let mut shows = BTreeMap::from([(old.clone(), m(7, true)), (new.clone(), m(8, false))]);
-        let f = follow(&mut s, &mut shows, &files);
+        let f = follow(&mut s, &mut shows, &mut BTreeMap::new(), &files);
         assert_eq!((f.files.len(), f.shows.len()), (1, 1));
         assert!(s.progress[&files[0]].watched && s.progress.len() == 1);
         assert_eq!((s.show_tracks.keys().collect::<Vec<_>>(), shows.len(), shows[&new].id), (vec![&new], 1, Some(7)));
-        assert_eq!(follow(&mut s, &mut shows, &files), moved::Moves::default());
+        assert_eq!(follow(&mut s, &mut shows, &mut BTreeMap::new(), &files), moved::Moves::default());
         // A pick made in the new place stays, and so does the old one.
         let mut shows = BTreeMap::from([(old.clone(), m(7, true)), (new.clone(), m(8, true))]);
-        assert_eq!(follow(&mut s, &mut shows, &files), moved::Moves::default());
+        assert_eq!(follow(&mut s, &mut shows, &mut BTreeMap::new(), &files), moved::Moves::default());
         assert_eq!((shows[&old].id, shows[&new].id), (Some(7), Some(8)));
         // Into a folder for films and TV: what AniList said of it stays, also
         // when TMDB was asked already and knew nothing.
         s.folders = vec![at("new")];
         s.library.set_films_tv(&at("new"), true);
         let mut shows = BTreeMap::from([(old.clone(), m(7, false)), (new.clone(), meta::ShowMeta { not_found: true, source: meta::Source::Tmdb, ..Default::default() })]);
-        assert_eq!(follow(&mut s, &mut shows, &files).shows.len(), 1);
+        assert_eq!(follow(&mut s, &mut shows, &mut BTreeMap::new(), &files).shows.len(), 1);
         assert_eq!((shows[&new].id, shows[&new].manual, shows.len()), (Some(7), true, 1));
         // A search that found nothing isn't carried: the new name may do better.
         let mut shows = BTreeMap::from([(old, meta::ShowMeta { not_found: true, ..Default::default() })]);
-        assert_eq!(follow(&mut s, &mut shows, &files), moved::Moves::default());
+        assert_eq!(follow(&mut s, &mut shows, &mut BTreeMap::new(), &files), moved::Moves::default());
     }
 
     /// What would go along in a copy of your data (VRV_DATA_DIR); saves
@@ -8004,7 +7882,7 @@ mod follow_tests {
         let had = (s.progress.len(), s.show_settings.len(), s.show_tracks.len(), m.shows.len());
         println!("{} videos, watched {watched}, to go on with {next}", files.len());
         let t = Instant::now();
-        let f = follow(&mut s, &mut m.shows, &files);
+        let f = follow(&mut s, &mut m.shows, &mut m.titles, &files);
         println!("{} files and {} shows go along, in {:?}", f.files.len(), f.shows.len(), t.elapsed());
         for x in f.shows.iter().chain(&f.files) {
             println!("  {}{}\n    -> {}", x.from, if x.keep { " (kept)" } else { "" }, x.to);
@@ -8015,7 +7893,7 @@ mod follow_tests {
         assert_eq!((had.0 + kept, had.1, had.2), (s.progress.len(), s.show_settings.len(), s.show_tracks.len()));
         println!("matches: {} before, {} after", had.3, m.shows.len());
         let t = Instant::now();
-        assert_eq!(follow(&mut s, &mut m.shows, &files), moved::Moves::default());
+        assert_eq!(follow(&mut s, &mut m.shows, &mut m.titles, &files), moved::Moves::default());
         println!("a second look, with nothing to do: {:?}", t.elapsed());
     }
 }
@@ -8729,6 +8607,34 @@ impl App {
             "next" => self.play_next(),
             "close" => self.close_player(),
             "log" => self.test_player_log(),
+            // play:<file>, preset:<id>, shot, panel:<tab>, page:settings.
+            s if s.starts_with("play:") => self.play(&s["play:".len()..]),
+            s if s.starts_with("preset:") => self.apply_preset(&s["preset:".len()..]),
+            s if s.starts_with("on:") => self.field_bool(&s["on:".len()..], true),
+            s if s.starts_with("off:") => self.field_bool(&s["off:".len()..], false),
+            "shot" => self.screenshot(),
+            "full" => self.toggle_fullscreen(None),
+            s if s.starts_with("rate:") => self.set_rate(s["rate:".len()..].parse().unwrap_or(1.0)),
+            s if s.starts_with("key:") => {
+                self.key(&s["key:".len()..], false);
+            }
+            s if s.starts_with("upscaler:") => self.field_index("fSrFam", s["upscaler:".len()..].parse().unwrap_or(0)),
+            s if s.starts_with("fg:") => self.field_index("fFgMethod", s["fg:".len()..].parse().unwrap_or(0)),
+            s if s.starts_with("times:") => self.field_str("fMult", &s["times:".len()..]),
+            // settings:<section>
+            s if s.starts_with("settings:") => {
+                self.close_player();
+                if let Some(ui) = self.ui() {
+                    ui.set_settings_jump(ss(&s["settings:".len()..]));
+                }
+                self.navigate(Page::Settings);
+            }
+            "pause" => self.toggle_pause(),
+            s if s.starts_with("panel:") => {
+                self.drawer_tab = match &s["panel:".len()..] { "motion" => "motion", "audio" => "audio", "episodes" => "episodes", _ => "picture" };
+                self.render_drawer();
+                self.set_drawer(true);
+            }
             s => {
                 if let Some(t) = s.strip_prefix("seek:").and_then(|v| v.parse::<f64>().ok())
                     && let (Some(e), Some(st)) = (&self.engine, &self.stats)
@@ -8744,6 +8650,13 @@ impl App {
         let file = self.file.clone().unwrap_or_default();
         let at = self.stats.as_ref().map(|s| format!("{:.0} of {:.0} s", s.position_s, s.duration_s)).unwrap_or_default();
         let mut line = format!("test player log: {:?} at {at}", Path::new(&file).file_name().unwrap_or_default());
+        if let Some(s) = &self.stats {
+            line += &format!(
+                "; {:?}, {} {}x{} {}, {:.1} FPS shown (source {:.2}), {} frames, {} made, late {:.1} ms, {} skipped, sr {} fg {} hdr {} {}X, sound {} track {}, subtitles {:?}, screen {} Hz vrr {} sync {}, status {:?}, warning {:?}",
+                s.transport, s.source_video_codec, s.source_size.0, s.source_size.1, s.source_hdr_label, s.submission_fps.unwrap_or(s.fps), s.nominal_source_fps, s.frames, s.generated, s.late_p95_ms, s.preview_skipped,
+                s.sr_active, s.fg_active, s.video_hdr_active, s.preview_fg_multiplier, s.audio_available, s.selected_audio_track, self.tracks.sub_sel.map(|i| (i, self.tracks.subs.len())), s.display_refresh_hz.round(), s.display_vrr, s.vrr_sync, s.status, s.backend_warning
+            );
+        }
         if let (Some(r), Some(te)) = (self.torrents.streaming(&file), &self.torrents.engine) {
             if let Some(t) = te.status(r.id) {
                 line += &format!("; torrent has {} of {} bytes, {} peer(s), stream cache {}", t.done, t.total, t.peers, t.stream);
@@ -8752,9 +8665,6 @@ impl App {
             line += &format!("; on this PC: {}", parts.join(" "));
             let readers: Vec<String> = te.readers(r.id).unwrap_or_default().iter().map(|(f, at)| format!("file {f} at {}", torrents::size(*at))).collect();
             line += &format!("; reading: {}", readers.join(", "));
-            if let Some((clusters, blocks)) = te.subtitle_view_counts(r.id, r.index) {
-                line += &format!("; subtitle view: {clusters} clusters read, {blocks} subtitle blocks");
-            }
             if let Some((next, _)) = self.stream.as_ref().filter(|s| s.id == r.id).and_then(|s| s.after(&file)) {
                 let parts: Vec<String> = te.fetched(r.id, *next).unwrap_or_default().iter().map(|(a, b)| format!("{a:.3}-{b:.3}")).collect();
                 line += &format!("; next (file {next}) on this PC: {}", parts.join(" "));
@@ -8931,10 +8841,7 @@ impl App {
                 for &sub in &subs {
                     let _ = te.prepare(f.id, sub, Duration::from_secs(30), &cancel);
                 }
-                // Stream mode, Matroska: the subtitle scan reads only the
-                // subtitle blocks already here, so it fetches nothing.
-                let view = te.subtitle_url(f.id, f.index).unwrap_or_default();
-                Ok::<_, anyhow::Error>((te.stream_url(f.id, f.index)?, view))
+                te.stream_url(f.id, f.index)
             })()
             .map_err(|e| format!("{e:#}"));
             let _ = slint::invoke_from_event_loop(move || {
@@ -8944,15 +8851,9 @@ impl App {
                     }
                     a.torrent_prepare = None;
                     match r {
-                        Ok((url, view)) => {
+                        Ok(url) => {
                             a.load_chapters(&path, &url);
                             a.open_source(&path, &url);
-                            if let (Some(view), Some(e)) = (view, &a.engine)
-                                && a.file.as_deref() == Some(path.as_str())
-                                && let Err(err) = e.scan_subtitles(&view)
-                            {
-                                tlog(&format!("subtitle view not used: {err}"));
-                            }
                         }
                         Err(e) => {
                             a.file = None;
@@ -8970,48 +8871,61 @@ impl App {
 }
 
 #[cfg(test)]
-mod vrr_tests {
-    use super::{NoVrr, vrr_screen_line};
+mod gsync_tests {
+    use super::gsync_words;
+    use crate::gsync::{Says, Screen};
+
+    fn screen(name: &str, here: bool, says: Says) -> Screen {
+        Screen { name: name.into(), here, says: Some(says) }
+    }
+
+    const FINE: Says = Says { active: false, possible: true, asked: false, mode: false, offers: Some((true, true)) };
 
     #[test]
-    fn says_off_in_driver_instead_of_waiting() {
-        let (text, tone) = vrr_screen_line(3, true, None, true, true, " · 160 Hz", &[]);
-        assert!(text.starts_with("This screen supports G-SYNC, but the NVIDIA driver has it switched off for this screen. In the NVIDIA"), "{text}");
-        assert!(text.contains("Set up G-SYNC, select this screen") && text.ends_with(" · 160 Hz"), "{text}");
-        assert_eq!(tone, 3);
-        // The driver allows it but hasn't confirmed yet: still "waiting".
-        assert_eq!(vrr_screen_line(3, false, None, true, true, "", &[]).0, "G-SYNC requested, waiting for the driver to confirm");
-        assert_eq!(vrr_screen_line(3, false, None, false, false, "", &[]).0, "G-SYNC available");
-        assert_eq!(vrr_screen_line(4, false, None, true, true, "", &[]).1, 1);
-        assert_eq!(vrr_screen_line(4, true, None, false, false, "", &[]).0, "G-SYNC is on in the driver; switch it on above to pace frames with it");
-        assert_eq!(vrr_screen_line(4, false, Some(NoVrr::Unsupported), true, true, "", &[]).0, "G-SYNC active", "active wins");
+    fn when_all_is_well() {
+        let s = [screen("Main Monitor", true, FINE)];
+        assert_eq!(gsync_words(true, true, true, true, " · 238 Hz", &s), ("G-SYNC active · 238 Hz".into(), "active", 1));
+        assert_eq!(gsync_words(true, false, false, false, "", &s).1, "waiting for driver");
+        assert_eq!(gsync_words(true, false, true, true, "", &s).1, "waiting for driver");
+        assert_eq!(gsync_words(true, false, true, true, "", &[screen("A", true, Says { mode: true, ..FINE })]), ("G-SYNC is on for this screen".into(), "on", 1));
+        assert_eq!((gsync_words(false, false, false, true, "", &s).1, gsync_words(false, true, false, true, "", &s).1), ("available", "on in driver"));
+        // The driver may say it runs before the engine does.
+        assert_eq!(gsync_words(true, false, false, true, "", &[screen("A", true, Says { active: true, ..FINE })]).1, "active");
     }
 
     #[test]
-    fn says_when_the_screen_offers_no_vrr() {
-        use crate::nvdisplays::NvScreen;
-        // 2026-11-29: the Samsung on a custom EDID without a VRR range, 238 Hz.
-        let screens = [NvScreen { name: "Main Monitor".into(), possible: true, here: true }];
-        let (text, tone) = vrr_screen_line(3, false, Some(NoVrr::Unsupported), true, true, " · 238 Hz", &screens);
-        assert!(text.starts_with("Main Monitor isn’t offering variable refresh right now, so G-SYNC can’t start: the monitor reports no VRR range."), "{text}");
-        assert!(text.contains("Adaptive-Sync / FreeSync") && text.ends_with(" · 238 Hz"), "{text}");
-        assert_eq!(tone, 3);
-        let (text, _) = vrr_screen_line(3, false, Some(NoVrr::NotInThisMode), true, true, "", &[]);
-        assert!(text.starts_with("This screen supports variable refresh, but not in its current mode"), "{text}");
+    fn when_it_is_not_allowed_in_a_window() {
+        let (text, word, tone) = gsync_words(true, false, true, false, " · 240 Hz", &[screen("Main Monitor", true, FINE)]);
+        assert!(text.contains("in full screen only") && text.contains("allow it below") && text.ends_with(" · 240 Hz"), "{text}");
+        assert_eq!((word, tone), ("not allowed in a window", 3));
     }
 
+    /// As met in November 2026: G-SYNC was on in the driver for another screen.
     #[test]
-    fn names_the_screen_that_has_it() {
-        use crate::nvdisplays::NvScreen;
-        // The case seen on 2026-11-29: G-SYNC on in the driver for another screen.
-        let screens = [
-            NvScreen { name: "Main Monitor".into(), possible: false, here: true },
-            NvScreen { name: "Side Monitor".into(), possible: true, here: false },
-            NvScreen { name: "Third Monitor".into(), possible: false, here: false },
-        ];
-        let (text, _) = vrr_screen_line(3, true, None, true, true, "", &screens);
+    fn when_another_screen_has_it() {
+        let off = Says { possible: false, ..FINE };
+        let s = [screen("Main Monitor", true, off), screen("Side Monitor", false, FINE), screen("Third Monitor", false, off)];
+        let (text, word, tone) = gsync_words(true, false, true, true, "", &s);
         assert!(text.starts_with("Main Monitor supports G-SYNC, but the NVIDIA driver has it switched off for this screen. It’s on for Side Monitor instead."), "{text}");
         assert!(text.contains("select Main Monitor, tick"), "{text}");
+        assert_eq!((word, tone), ("off in NVIDIA driver", 3));
+        assert_eq!(gsync_words(false, false, false, true, "", &s).1, "not available");
+    }
+
+    #[test]
+    fn when_the_screen_does_not_offer_it() {
+        let says = |offers, possible| [screen("Main Monitor", true, Says { offers: Some(offers), possible, ..FINE })];
+        let (text, word, _) = gsync_words(true, false, true, true, " · 238 Hz", &says((false, false), true));
+        assert!(text.starts_with("Main Monitor isn’t offering variable refresh right now") && text.contains("Adaptive-Sync / FreeSync") && text.ends_with(" · 238 Hz"), "{text}");
+        assert_eq!(word, "screen offers no VRR");
+        assert_eq!(gsync_words(true, false, true, true, "", &says((true, false), true)).1, "not in this screen mode");
+        assert_eq!(gsync_words(true, false, false, true, "", &says((false, false), false)), ("No G-SYNC / VRR on this screen".into(), "not supported", 2));
+    }
+
+    #[test]
+    fn without_nvidias_driver() {
+        let s = [Screen { name: "A".into(), here: true, says: None }];
+        assert_eq!([gsync_words(true, false, true, true, "", &s).1, gsync_words(true, false, false, true, "", &[]).1, gsync_words(false, false, false, true, "", &s).1], ["requested", "requested", "off"]);
     }
 }
 

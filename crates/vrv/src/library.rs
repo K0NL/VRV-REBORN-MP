@@ -7,10 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// What VRV calls a video: the library, Open file, files from Explorer or
-/// dropped on VRV, and the types the installer registers VRV for
-/// (packaging/vrv.iss VideoTypes, kept the same by a test in shell.rs).
+/// What VRV calls a video: the library, files from Explorer or dropped on VRV.
+/// Some of these it only shows and doesn't play yet: see `PLAYS`.
 pub const VIDEO_EXT: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv"];
+/// What VRV plays: Open file, and the types the installer registers VRV for
+/// (packaging/vrv.iss VideoTypes, kept the same by a test in shell.rs).
+pub const PLAYS: &[&str] = &["mkv", "mp4", "m4v", "mov", "webm"];
 const POSTER_NAMES: &[&str] = &["poster.jpg", "poster.png", "folder.jpg", "folder.png", "cover.jpg", "cover.png"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -107,15 +109,14 @@ impl Default for PlaybackPrefs {
 }
 
 /// Settings > Playback > GPU priority: this process's Windows GPU
-/// scheduling class (Veyra 2.2.3 gfx::GpuPriority).
+/// scheduling class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GpuPref {
-    /// Veyra 2.2.3's "Auto": High in a window, Realtime in fullscreen once the
-    /// engine sees the video shown without desktop composition.
+    /// High in a window, Realtime in full screen.
     Auto,
     Normal,
-    /// What VRV has always run at (Veyra's engine default).
+    /// What VRV has always run at.
     #[default]
     High,
     Realtime,
@@ -307,7 +308,7 @@ pub struct DiscoverPrefs {
 pub struct SubtitlePrefs {
     /// Picked by default when a file has it ("en", "ja", ...).
     pub language: String,
-    /// Size multiplier, 1.0 = Veyra's default size.
+    /// Size multiplier, 1.0 = the engine's usual size.
     pub scale: f64,
     pub background: bool,
     /// Extra space below subtitles, logical px.
@@ -443,6 +444,30 @@ pub struct View {
     pub continue_watching: Vec<ContinueItem>,
 }
 
+/// Writes a file whole, or not at all: nobody ever finds half of it. Someone
+/// reading the old one (VRV, a backup, a virus scanner) can hold it for a
+/// moment: then it tries again.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    // On the disk before it takes the old one's place: otherwise a power cut
+    // can leave the new name with nothing in it.
+    let mut f = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()?;
+    drop(f);
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 15 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -452,6 +477,10 @@ pub fn now() -> u64 {
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("VRV_DATA_DIR") {
         return PathBuf::from(d);
+    }
+    #[cfg(feature = "trial")]
+    if let Some(d) = crate::trial::folder() {
+        return d.to_path_buf();
     }
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("VRV-REBORN")
 }
@@ -754,9 +783,65 @@ pub(crate) fn clean_title(s: &str) -> String {
     if t.is_empty() { s.to_string() } else { t }
 }
 
+/// A name that ends in its episode, as the renaming writes it: "Title - Show
+/// - S01E05", "Title - Show - E252", "... - S01E05-E06". Where the " - " in
+/// front of that is, the season (None: it says none) and the number.
+pub(crate) fn at_the_end(stem: &str) -> Option<(usize, Option<u32>, u32)> {
+    let i = stem.rfind(" - ").filter(|&i| i > 0)?;
+    let last = stem[i + 3..].trim_end().to_ascii_lowercase();
+    let number = |s: &str, most: usize| if !s.is_empty() && s.len() <= most && s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u32>().ok() } else { None };
+    let (season, rest) = match last.strip_prefix('s').and_then(|r| r.split_once('e')) {
+        Some((s, e)) => (Some(number(s, 2)?), e.to_string()),
+        None => (None, last.strip_prefix('e')?.to_string()),
+    };
+    let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let episode = number(&rest[..n], 4)?;
+    let more = &rest[n..];
+    let on = more.strip_prefix('-').unwrap_or(more);
+    let on = on.strip_prefix('e').unwrap_or(on);
+    (more.is_empty() || on.len() < more.len() && number(on, 4).is_some()).then_some((i, season, episode))
+}
+
+/// The show's name in files that are called "Title - Show - S01E05": what
+/// stands before the episode on all of them. None when most aren't called so,
+/// or when they don't differ (then the name is simply what's before it).
+pub(crate) fn shared_show<'a>(stems: impl Iterator<Item = &'a str>) -> Option<String> {
+    let (mut all, mut mine) = (0, 0);
+    let mut same: Option<Vec<&str>> = None;
+    let mut differ = false;
+    for s in stems {
+        all += 1;
+        let Some((at, ..)) = at_the_end(s) else { continue };
+        mine += 1;
+        let parts: Vec<&str> = s[..at].split(" - ").collect();
+        same = Some(match same {
+            None => parts,
+            Some(had) => {
+                let n = had.iter().rev().zip(parts.iter().rev()).take_while(|(a, b)| a.trim().eq_ignore_ascii_case(b.trim())).count();
+                differ |= n < had.len() || n < parts.len();
+                had[had.len() - n..].to_vec()
+            }
+        });
+    }
+    same.filter(|s| differ && !s.is_empty() && mine * 2 >= all).map(|s| s.join(" - "))
+}
+
+/// "Title - Show - S01E05" without the title, when the show is called so.
+pub(crate) fn untitled<'a>(stem: &'a str, show: Option<&str>) -> &'a str {
+    let from = || {
+        let (at, ..) = at_the_end(stem)?;
+        let start = at.checked_sub(show?.len())?;
+        (start > 3 && stem.is_char_boundary(start) && stem[..start].ends_with(" - ") && stem[start..at].eq_ignore_ascii_case(show?)).then_some(start)
+    };
+    from().map_or(stem, |i| &stem[i..])
+}
+
 /// "S03E01" -> 3 (only together with an episode, so "S01" in a title alone
 /// doesn't count).
 fn season_number(stem: &str) -> Option<u32> {
+    if let Some((_, season, _)) = at_the_end(stem) {
+        return season;
+    }
     let b = stem.to_ascii_lowercase().into_bytes();
     for i in 0..b.len() {
         if b[i] != b's' || (i > 0 && b[i - 1].is_ascii_alphabetic()) {
@@ -804,6 +889,9 @@ pub(crate) fn episode_number(stem: &str) -> Option<u32> {
 
 /// An episode number the name marks as one: S01E03, E03, EP03, " - 03".
 pub(crate) fn explicit_episode(stem: &str) -> Option<u32> {
+    if let Some((.., n)) = at_the_end(stem) {
+        return Some(n);
+    }
     let lower = stem.to_lowercase();
     let b = lower.as_bytes();
     let digits_at = |i: usize| -> Option<(u32, usize)> {
@@ -813,6 +901,20 @@ pub(crate) fn explicit_episode(stem: &str) -> Option<u32> {
         }
         (j > i && j - i <= 4).then(|| (lower[i..j].parse().ok().unwrap_or(0), j))
     };
+    // "S01E05" says it best, wherever it stands: a show can be called "E7
+    // Squad", or "24 - 7".
+    for i in (0..b.len()).filter(|&i| b[i] == b's' && (i == 0 || !b[i - 1].is_ascii_alphabetic())) {
+        let mut j = i + 1;
+        while j < b.len() && b[j].is_ascii_digit() && j - i <= 2 {
+            j += 1;
+        }
+        if j > i + 1
+            && b.get(j) == Some(&b'e')
+            && let Some((n, _)) = digits_at(j + 1)
+        {
+            return Some(n);
+        }
+    }
     // "EP07", "Ep 07", "ep.07" (not inside a word)
     for (i, w) in b.windows(2).enumerate() {
         if w == b"ep" && (i == 0 || !b[i - 1].is_ascii_alphabetic()) {
@@ -874,6 +976,13 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// A Windows path in a test, as the system it runs on writes one:
+/// "E:\\Tv\\Show" is "/E/Tv/Show" on Linux.
+#[cfg(test)]
+pub fn here(p: &str) -> String {
+    if cfg!(windows) { p.into() } else { p.replacen(":\\", "\\", 1).split('\\').fold(String::new(), |all, x| all + "/" + x) }
+}
+
 #[cfg(test)]
 mod tests {
     /// Its own folder for one test, gone when it ends.
@@ -882,6 +991,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Names as the renaming writes them: the title comes first, and says
+    /// nothing about season, number or show.
+    #[test]
+    fn names_that_end_in_their_episode() {
+        for (name, at) in [
+            ("The Day I Became a Shinigami - Bleach - S01E01", Some((Some(1), 1))),
+            ("S2E9 - Bleach - E252", Some((None, 252))),
+            ("Both - Show - S01E05-E06", Some((Some(1), 5))),
+            ("Bleach - S01E100", Some((Some(1), 100))),
+            ("Bleach - 252", None),
+            ("Bleach - S01E05 - The Raid", None),
+            ("S01E05", None),
+            ("Show - Extra", None),
+            ("Show - S01E05v2", None),
+        ] {
+            assert_eq!(at_the_end(name).map(|x| (x.1, x.2)), at, "{name}");
+        }
+        assert_eq!((season_of("/tv/S2E9 - Bleach - E252.mkv"), season_of("/tv/S9E9 - Show - S02E05.mkv")), (None, Some(2)));
+        let show = |names: &[&str]| shared_show(names.iter().copied());
+        assert_eq!(show(&["Night Flight - Call of the Night - S01E01", "Call of the Night - S01E02", "Can You Do It? - Call of the Night - S01E03"]).as_deref(), Some("Call of the Night"));
+        assert_eq!(show(&["One - Kaguya-sama - Love is War - S01E01", "Two - Kaguya-sama - Love is War - S01E02", "NCED01"]).as_deref(), Some("Kaguya-sama - Love is War"));
+        // One show's files without titles, loose files of several shows, one
+        // file alone, other names: nothing that all share.
+        for names in [&["Show - S01E01", "Show - S01E02"][..], &["One - Show - S01E01", "Two - Other - S01E02"], &["One - Show - S01E01"], &["Show - 01", "Show - 02"], &[]] {
+            assert_eq!(show(names), None, "{names:?}");
+        }
+        assert_eq!(untitled("Part 2 - Show - S01E05", Some("Show")), "Show - S01E05");
+        assert_eq!((untitled("Show - S01E05", Some("Show")), untitled("Part 2 - Show - S01E05", None)), ("Show - S01E05", "Part 2 - Show - S01E05"));
     }
 
     #[test]
@@ -929,6 +1068,9 @@ mod tests {
         assert_eq!(season_number("The Apothecary Diaries - S01E02 - Chilly Apothecary"), Some(1));
         assert_eq!(season_number("Show S2 Special"), None);
         assert_eq!(season_number("[SubsPlease] Frieren - 03 (1080p)"), None);
+        for (name, n) in [("Bleach - 252", Some(252)), ("E7 and S2E3 at 9 - Bleach - S01E05", Some(5)), ("Episode 9 - Bleach - E252", Some(252)), ("Two in One - Show - S01E05-E06", Some(5)), ("Ep 3 - The Raid", Some(3)), ("The Raid - E", None)] {
+            assert_eq!(episode_number(name), n, "{name}");
+        }
     }
     #[test]
     fn names_in_brackets() {

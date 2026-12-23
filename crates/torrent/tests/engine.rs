@@ -253,7 +253,7 @@ fn streams_a_file_while_it_downloads() {
     assert!(head.contains(&format!("Content-Length: {len}")), "{head}");
     assert_eq!(body, s.data);
 
-    // Two requests on one connection (FFmpeg keeps them open).
+    // Two requests on one connection, as the player asks.
     let rest = url.strip_prefix("http://").unwrap();
     let (addr, path) = rest.split_at(rest.find('/').unwrap());
     let (code, _, body) = http(addr, &format!(
@@ -366,14 +366,20 @@ fn stream_mode_fetches_only_the_window_and_stays_under_the_cap() {
     let fetched = engine.fetched(id, 0).unwrap();
     let opened = engine.status(id).unwrap().done;
     println!("after opening, {opened} bytes: {fetched:?}");
-    assert!(has(&fetched, 0, len) && has(&fetched, 7 * MIB, len) && has(&fetched, len - 1, len));
-    // The middle stays out: the start and its window end near 12 MiB, the end
-    // starts at 44.
-    assert!(!has(&fetched, 24 * MIB, len) && !has(&fetched, 34 * MIB, len), "{fetched:?}");
-    assert!(opened < 24 * MIB as u64, "{opened}");
+    assert!(has(&fetched, 0, len) && has(&fetched, len - 1, len));
+    // The middle stays out: the start and its window end near 5 MiB, the end
+    // starts at 47.
+    assert!(!has(&fetched, 12 * MIB, len) && !has(&fetched, 40 * MIB, len), "{fetched:?}");
+    assert!(opened < 12 * MIB as u64, "{opened}");
+
+    // The player reads its start and its index.
+    let url = engine.stream_url(id, 0).unwrap();
+    for (from, to) in [(0, 8 * MIB), (len - 4 * MIB, len)] {
+        let (code, _, body) = get(&url, Some(&format!("bytes={from}-{}", to - 1)));
+        assert!(code == 206 && body == s.data[from..to], "{from}");
+    }
 
     // The player jumps to 30 MiB: that part comes, the bytes are right.
-    let url = engine.stream_url(id, 0).unwrap();
     let (code, _, body) = get(&url, Some(&format!("bytes={}-{}", 30 * MIB, 31 * MIB - 1)));
     assert_eq!(code, 206);
     assert!(body == s.data[30 * MIB..31 * MIB]);
@@ -413,23 +419,20 @@ fn stream_mode_fetches_only_the_window_and_stays_under_the_cap() {
     let _ = std::fs::remove_dir_all(seed_dir);
 }
 
-/// One request on its own connection, read a bit at a time, as the player
-/// (keep-alive) or the subtitle scan (close) reads it.
+/// One request on its own connection, read a bit at a time.
 struct Reader {
     s: std::net::TcpStream,
     got: Vec<u8>,
 }
 
 impl Reader {
-    fn open(url: &str, range: &str, keep_alive: bool) -> Reader {
+    fn open(url: &str, range: &str) -> Reader {
         use std::io::{Read, Write};
         let rest = url.strip_prefix("http://").unwrap();
         let (addr, path) = rest.split_at(rest.find('/').unwrap());
         let mut s = std::net::TcpStream::connect(addr).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-        let conn = if keep_alive { "keep-alive" } else { "close" };
-        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nRange: {range}\r\nConnection: {conn}\r\n\r\n").as_bytes())
-            .unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nRange: {range}\r\n\r\n").as_bytes()).unwrap();
         let mut head = Vec::new();
         let mut b = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
@@ -464,53 +467,168 @@ impl Reader {
     }
 }
 
+/// As VRV's engine reads: small parts, one after the other on one connection,
+/// and none while it has enough.
+struct Parts {
+    s: std::net::TcpStream,
+    addr: String,
+    path: String,
+    /// More for each request's head.
+    more: &'static str,
+}
+
+impl Parts {
+    fn open(url: &str) -> Parts {
+        let rest = url.strip_prefix("http://").unwrap();
+        let (addr, path) = rest.split_at(rest.find('/').unwrap());
+        let s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        Parts { s, addr: addr.into(), path: path.into(), more: "" }
+    }
+
+    fn part(&mut self, from: usize, len: usize) -> Vec<u8> {
+        use std::io::{Read, Write};
+        self.s.write_all(format!("GET {} HTTP/1.1\r\nHost: {}\r\nRange: bytes={from}-{}\r\n{}\r\n", self.path, self.addr, from + len - 1, self.more).as_bytes()).unwrap();
+        let (mut head, mut b) = (Vec::new(), [0u8; 1]);
+        while !head.ends_with(b"\r\n\r\n") {
+            self.s.read_exact(&mut b).unwrap();
+            head.push(b[0]);
+        }
+        let head = String::from_utf8_lossy(&head).into_owned();
+        assert!(head.starts_with("HTTP/1.1 206") && head.contains(&format!("Content-Length: {len}\r\n")), "{head}");
+        let mut body = vec![0; len];
+        self.s.read_exact(&mut body).unwrap();
+        body
+    }
+}
+
 #[test]
-fn stream_mode_holds_other_readers_behind_the_player() {
+fn stream_mode_goes_on_fetching_between_small_requests() {
     let seed_dir = temp_dir("seed7");
     let s = seeder(&seed_dir, "Episode 01.mkv", 64 * MIB);
-    let (engine, root) = engine("streamhold");
+    let (engine, root) = engine("streamparts");
     let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
     listing.peers.push(s.session.listen_addr().unwrap());
-    let id = match engine.stream(&listing, 0).unwrap() {
-        Streamed::Cache(id) => id,
-        other => panic!("{other:?}"),
-    };
-    engine.set_stream_window(id, 2 * MIB as u64).unwrap();
+    let Streamed::Cache(id) = engine.stream(&listing, 0).unwrap() else { panic!() };
+    engine.set_stream_window(id, 12 * MIB as u64).unwrap();
     let url = engine.stream_url(id, 0).unwrap();
 
-    // The player (its requests keep the connection open) reads 1 MiB and
-    // stops, as when paused.
-    let mut player = Reader::open(&url, "bytes=0-", true);
-    assert_eq!(player.read(MIB, 30), MIB);
-
-    // The subtitle scan (its request closes it) reads its first 16 MiB, then
-    // no further than 8 MiB past the player (and what the sockets buffer).
-    let mut scan = Reader::open(&url, "bytes=0-", false);
-    let held = scan.read(64 * MIB, 6);
+    // One small part, and then nothing more is asked for: what follows comes
+    // all the same, as far as the window goes, and no further.
+    let half = MIB / 2;
+    let mut player = Parts::open(&url);
+    assert!(player.part(0, half) == s.data[..half]);
+    wait_for("the window after the first part", 30, || has(&engine.fetched(id, 0).unwrap(), 11 * MIB, 64 * MIB));
+    std::thread::sleep(Duration::from_secs(1));
     let fetched = engine.fetched(id, 0).unwrap();
-    println!("the scan is held at {held} bytes; readers {:?}; fetched {fetched:?}", engine.readers(id).unwrap());
-    assert!(held >= 16 * MIB, "a reader's first 16 MiB are held: {held}");
-    assert!(held < 40 * MIB, "the scan ran ahead of the player: {held}");
-    assert!(!has(&fetched, 48 * MIB, 64 * MIB), "fetched far ahead of the player: {fetched:?}");
+    println!("with one part read: {fetched:?}, readers {:?}", engine.readers(id).unwrap());
+    assert!(!has(&fetched, 20 * MIB, 64 * MIB), "{fetched:?}");
+    assert_eq!(engine.readers(id).unwrap(), [(0, half as u64)]);
 
-    // The player reads on, and the scan follows it to the end.
-    assert_eq!(player.read(64 * MIB, 60), 64 * MIB);
-    assert_eq!(scan.read(64 * MIB, 60), 64 * MIB);
-    assert!(player.got == s.data && scan.got == s.data, "wrong bytes");
-    wait_for("both replies to end", 10, || engine.readers(id).unwrap().is_empty());
+    // The next parts go on from there, on the same stream.
+    for i in 1..8 {
+        assert!(player.part(i * half, half) == s.data[i * half..(i + 1) * half], "part {i}");
+    }
+    assert_eq!(engine.readers(id).unwrap(), [(0, 8 * half as u64)]);
 
-    // A held reader that hangs up lets go of its stream at once (its window
-    // is no longer fetched or kept).
-    let mut player = Reader::open(&url, "bytes=0-", true);
-    assert_eq!(player.read(MIB, 30), MIB);
-    let mut scan = Reader::open(&url, "bytes=0-", false);
-    let held = scan.read(64 * MIB, 6);
-    assert!(held < 40 * MIB, "{held}");
-    assert_eq!(engine.readers(id).unwrap().len(), 2, "{:?}", engine.readers(id).unwrap());
-    drop(scan);
-    wait_for("the scan's stream to go", 5, || engine.readers(id).unwrap().len() == 1);
+    // A jump takes it along: that part comes, and what follows it.
+    assert!(player.part(40 * MIB, half) == s.data[40 * MIB..40 * MIB + half]);
+    wait_for("the window after the jump", 30, || has(&engine.fetched(id, 0).unwrap(), 50 * MIB, 64 * MIB));
+    let fetched = engine.fetched(id, 0).unwrap();
+    assert!(!has(&fetched, 30 * MIB, 64 * MIB), "{fetched:?}");
+    assert_eq!(engine.readers(id).unwrap().len(), 1);
 
+    // Closed: nothing is fetched for it any more.
     drop(player);
+    wait_for("the reader to go", 5, || engine.readers(id).unwrap().is_empty());
+
+    // What can wait has a connection of its own; only a little is fetched
+    // ahead of it.
+    let mut fonts = Parts { more: "Priority: u=7\r\n", ..Parts::open(&url) };
+    assert!(fonts.part(24 * MIB, half) == s.data[24 * MIB..24 * MIB + half]);
+    wait_for("a little more", 30, || has(&engine.fetched(id, 0).unwrap(), 28 * MIB, 64 * MIB));
+    std::thread::sleep(Duration::from_secs(1));
+    let fetched = engine.fetched(id, 0).unwrap();
+    assert!(!has(&fetched, 32 * MIB, 64 * MIB), "{fetched:?}");
+    drop(fonts);
+    engine.remove(id, true).unwrap();
+    engine.shutdown();
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(seed_dir);
+}
+
+#[test]
+fn what_can_wait_comes_after_the_films_next_seconds() {
+    let seed_dir = temp_dir("seed8");
+    let s = seeder(&seed_dir, "Episode 02.mkv", 64 * MIB);
+    let (engine, root) = engine("streamorder");
+    let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
+    listing.peers.push(s.session.listen_addr().unwrap());
+    // Slow enough to see what comes first.
+    engine.set_limits(None, Some(5 * 1024));
+    let Streamed::Cache(id) = engine.stream(&listing, 0).unwrap() else { panic!() };
+    engine.set_stream_window(id, 24 * MIB as u64).unwrap();
+    let url = engine.stream_url(id, 0).unwrap();
+    let len = s.data.len();
+    let part = MIB / 4;
+
+    // The film plays at 36 MiB; its fonts, at the start, are asked for at the
+    // same time.
+    let mut film = Parts::open(&url);
+    assert!(film.part(36 * MIB, part) == s.data[36 * MIB..36 * MIB + part]);
+    let mut fonts = Parts { more: "Priority: u=7\r\n", ..Parts::open(&url) };
+    assert!(fonts.part(0, part) == s.data[..part]);
+    let fetched = engine.fetched(id, 0).unwrap();
+    println!("when the fonts came: {fetched:?}");
+    assert!(has(&fetched, 42 * MIB, len), "the film's next seconds come first: {fetched:?}");
+    assert!(!has(&fetched, 56 * MIB, len), "the rest of its window comes later: {fetched:?}");
+
+    // The same without saying that it can wait: at once, beside the film's.
+    let mut other = Parts::open(&url);
+    assert!(other.part(20 * MIB, part) == s.data[20 * MIB..20 * MIB + part]);
+    assert!(!has(&engine.fetched(id, 0).unwrap(), 59 * MIB, len));
+    engine.remove(id, true).unwrap();
+    engine.shutdown();
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(seed_dir);
+}
+
+#[test]
+fn a_part_nobody_waits_for_any_more_isnt_fetched() {
+    let seed_dir = temp_dir("seed9");
+    let s = seeder(&seed_dir, "Episode 03.mkv", 32 * MIB);
+    let (engine, root) = engine("streamleft");
+    let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
+    listing.peers.push(s.session.listen_addr().unwrap());
+    let Streamed::Cache(id) = engine.stream(&listing, 0).unwrap() else { panic!() };
+    engine.set_stream_window(id, 8 * MIB as u64).unwrap();
+    let url = engine.stream_url(id, 0).unwrap();
+
+    // The player has read a part, and asks for another one that doesn't come:
+    // hardly anything comes in any more.
+    let part = MIB / 4;
+    let mut film = Parts::open(&url);
+    assert!(film.part(0, part) == s.data[..part]);
+    engine.set_limits(None, Some(1));
+    let ask = |p: &mut Parts, from: usize| {
+        use std::io::Write;
+        p.s.write_all(format!("GET {} HTTP/1.1\r\nHost: {}\r\nRange: bytes={from}-{}\r\n\r\n", p.path, p.addr, from + part - 1).as_bytes()).unwrap();
+    };
+    ask(&mut film, 20 * MIB);
+    let at = |engine: &Engine| engine.readers(id).unwrap().iter().map(|r| r.1).collect::<Vec<_>>();
+    wait_for("the part being asked for", 5, || at(&engine) == [20 * MIB as u64]);
+
+    // It jumps: that connection is closed, a new one asks for another place.
+    // Nothing is fetched for the old one from then on.
+    drop(film);
+    let mut film = Parts::open(&url);
+    ask(&mut film, 28 * MIB);
+    wait_for("the old place to be left", 5, || at(&engine) == [28 * MIB as u64]);
+    drop(film);
+    wait_for("nobody reading", 5, || at(&engine).is_empty());
+    engine.set_limits(None, None);
     engine.remove(id, true).unwrap();
     engine.shutdown();
     drop(s);
@@ -603,7 +721,7 @@ fn stream_mode_moves_on_to_the_next_episode_of_a_batch() {
 
     // Episode 1's player is still reading (it closes as episode 2 opens).
     let url0 = engine.stream_url(id, 0).unwrap();
-    let mut old = Reader::open(&url0, &format!("bytes={}-", 10 * MIB), true);
+    let mut old = Reader::open(&url0, &format!("bytes={}-", 10 * MIB));
     assert_eq!(old.read(MIB / 2, 30), MIB / 2);
     // Where its stream is once the sockets' buffers are full, and its window.
     let reader_at = || engine.readers(id).unwrap().first().map(|r| r.1 as usize).expect("the reader's stream");
@@ -642,167 +760,6 @@ fn stream_mode_moves_on_to_the_next_episode_of_a_batch() {
     let (code, _, body) = get(&url, Some("bytes=0-99999"));
     assert_eq!(code, 206);
     assert!(body == s.data[len0..len0 + 100_000]);
-    engine.shutdown();
-    drop(s);
-    let _ = std::fs::remove_dir_all(root);
-    let _ = std::fs::remove_dir_all(seed_dir);
-}
-
-/// An EBML element, its size written in 8 bytes.
-fn el(id: u32, data: &[u8]) -> Vec<u8> {
-    let mut o = id.to_be_bytes()[(id.leading_zeros() / 8) as usize..].to_vec();
-    o.push(0x01);
-    o.extend(&(data.len() as u64).to_be_bytes()[1..]);
-    o.extend(data);
-    o
-}
-
-fn uint_el(id: u32, v: u64) -> Vec<u8> {
-    el(id, &v.to_be_bytes())
-}
-
-/// A Matroska episode: video (track 1, 1 MiB a cluster) and English ASS
-/// (track 2), a font, a cluster every 5 s holding the line "line N", Cues at
-/// the end. Returns the file and where each cluster starts.
-fn episode_mkv(clusters: usize) -> (Vec<u8>, Vec<usize>) {
-    let ebml = el(0x1A45_DFA3, &el(0x4282, b"matroska"));
-    let info = el(0x1549_A966, &[uint_el(0x2A_D7B1, 1_000_000), el(0x4489, &((clusters * 5000) as f64).to_be_bytes())].concat());
-    let tracks = el(
-        0x1654_AE6B,
-        &[
-            el(0xAE, &[uint_el(0xD7, 1), uint_el(0x83, 1), el(0x86, b"V_MPEG4/ISO/AVC")].concat()),
-            el(0xAE, &[uint_el(0xD7, 2), uint_el(0x83, 0x11), el(0x86, b"S_TEXT/ASS"), el(0x22_B59C, b"eng")].concat()),
-        ]
-        .concat(),
-    );
-    let fonts = el(0x1941_A469, &el(0x61A7, &[el(0x466E, b"font.ttf"), el(0x4660, b"font/ttf"), el(0x465C, b"FONT"), uint_el(0x46AE, 1)].concat()));
-    let seek_head = |cues: u64| el(0x114D_9B74, &el(0x4DBB, &[el(0x53AB, &0x1C53_BB6Bu32.to_be_bytes()), uint_el(0x53AC, cues)].concat()));
-    let mut body = seek_head(0);
-    body.extend(info);
-    body.extend(tracks);
-    body.extend(fonts);
-    let video = test_bytes(MIB);
-    let mut starts = Vec::new();
-    for i in 0..clusters {
-        starts.push(body.len());
-        let mut c = uint_el(0xE7, (i * 5000) as u64);
-        let mut v = vec![0x81, 0, 0, 0x80]; // track 1, at +0, a keyframe
-        v.extend(&video);
-        c.extend(el(0xA3, &v));
-        let mut line = vec![0x82, 0x01, 0xF4, 0x00]; // track 2, at +500 ms
-        line.extend(format!("{i},0,Default,,0,0,0,,line {i}.").as_bytes());
-        c.extend(el(0xA0, &[el(0xA1, &line), uint_el(0x9B, 2000)].concat()));
-        body.extend(el(0x1F43_B675, &c));
-    }
-    let cues_at = body.len();
-    let points: Vec<u8> = starts
-        .iter()
-        .enumerate()
-        .flat_map(|(i, &p)| el(0xBB, &[uint_el(0xB3, (i * 5000) as u64), el(0xB7, &[uint_el(0xF7, 1), uint_el(0xF1, p as u64)].concat())].concat()))
-        .collect();
-    body.extend(el(0x1C53_BB6B, &points));
-    let sh = seek_head(cues_at as u64);
-    body[..sh.len()].copy_from_slice(&sh);
-    let mut file = ebml;
-    let data = file.len() + 12;
-    file.extend(el(0x1853_8067, &body));
-    (file, starts.iter().map(|p| p + data).collect())
-}
-
-/// The subtitle view as Veyra's scan reads it: one request that closes,
-/// a reply without a length that grows.
-struct ViewReader {
-    s: std::net::TcpStream,
-    got: Vec<u8>,
-}
-
-impl ViewReader {
-    fn open(url: &str) -> ViewReader {
-        use std::io::{Read, Write};
-        let rest = url.strip_prefix("http://").unwrap();
-        let (addr, path) = rest.split_at(rest.find('/').unwrap());
-        let mut s = std::net::TcpStream::connect(addr).unwrap();
-        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nRange: bytes=0-\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-        let mut head = Vec::new();
-        let mut b = [0u8; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            s.read_exact(&mut b).unwrap();
-            head.push(b[0]);
-        }
-        let head = String::from_utf8_lossy(&head).into_owned();
-        assert!(head.starts_with("HTTP/1.1 200") && !head.contains("Content-Length"), "{head}");
-        ViewReader { s, got: Vec::new() }
-    }
-
-    /// Reads what comes within `secs`, or until `done` holds.
-    fn read_for(&mut self, secs: u64, mut done: impl FnMut(&[u8]) -> bool) {
-        use std::io::Read;
-        let end = Instant::now() + Duration::from_secs(secs);
-        let mut buf = vec![0u8; 64 * 1024];
-        while Instant::now() < end && !done(&self.got) {
-            self.s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-            match self.s.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => self.got.extend_from_slice(&buf[..n]),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-                Err(e) => panic!("{e}"),
-            }
-        }
-    }
-
-    fn has_line(&self, i: usize) -> bool {
-        let want = format!("line {i}.");
-        self.got.windows(want.len()).any(|w| w == want.as_bytes())
-    }
-}
-
-#[test]
-fn stream_mode_subtitles_come_from_what_is_fetched() {
-    let seed_dir = temp_dir("seed8");
-    let (mkv, clusters) = episode_mkv(40);
-    let s = seeder_of(&seed_dir, "Episode 05.mkv", mkv);
-    let (engine, root) = engine("streamsubs");
-    let mut listing = engine.resolve(&s.torrent_file.to_string_lossy(), Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
-    listing.peers.push(s.session.listen_addr().unwrap());
-    let Streamed::Cache(id) = engine.stream(&listing, 0).unwrap() else { panic!() };
-    engine.set_stream_window(id, 2 * MIB as u64).unwrap();
-    engine.prepare(id, 0, Duration::from_secs(30), &AtomicBool::new(false)).unwrap();
-    let url = engine.subtitle_url(id, 0).unwrap().expect("a Matroska file with subtitles");
-    assert!(url.contains("/subs/"), "{url}");
-    wait_for("prepare's reads to end", 10, || engine.readers(id).unwrap().is_empty());
-    std::thread::sleep(Duration::from_secs(1));
-    let before = engine.status(id).unwrap().done;
-
-    // The scan's view: the lines of the start and the end, nothing between.
-    let mut view = ViewReader::open(&url);
-    view.read_for(5, |got| got.len() > 8 * 1024 && got.windows(7).any(|w| w == b"line 3."));
-    let start: Vec<usize> = (0..40).filter(|&i| view.has_line(i)).collect();
-    println!("the view at the start: {} bytes, lines {start:?}", view.got.len());
-    let ebml = el(0x1A45_DFA3, &el(0x4282, b"matroska")).len();
-    assert!(view.got.starts_with(&s.data[..ebml]), "the EBML header as it is");
-    let typed = b"application/x-truetype-font";
-    assert!(view.got.windows(typed.len()).any(|w| w == typed), "the font, typed so FFmpeg knows it");
-    assert!(start.contains(&0) && start.contains(&5) && start.contains(&38), "{start:?}");
-    assert!(!(10..=30).any(|i| view.has_line(i)), "lines that aren't fetched: {start:?}");
-    // Reading it fetched nothing and opened no stream.
-    view.read_for(2, |_| false);
-    assert_eq!(engine.status(id).unwrap().done, before, "the view fetched");
-    assert!(engine.readers(id).unwrap().is_empty(), "{:?}", engine.readers(id).unwrap());
-
-    // The player jumps to cluster 20: its lines come, the ones between don't.
-    let mut player = Reader::open(&engine.stream_url(id, 0).unwrap(), &format!("bytes={}-", clusters[20]), true);
-    assert_eq!(player.read(2 * MIB + 100, 30), 2 * MIB + 100);
-    view.read_for(10, |got| got.windows(8).any(|w| w == b"line 21."));
-    let after: Vec<usize> = (0..40).filter(|&i| view.has_line(i)).collect();
-    println!("after the jump: lines {after:?}; counts {:?}", engine.subtitle_view_counts(id, 0));
-    assert!(view.has_line(20) && view.has_line(21), "{after:?}");
-    assert!(!(10..=18).any(|i| view.has_line(i)) && !view.has_line(30), "{after:?}");
-    assert!(engine.subtitle_view_counts(id, 0).is_some_and(|(c, b)| c >= 10 && b >= 10));
-
-    drop(view);
-    drop(player);
-    engine.remove(id, true).unwrap();
     engine.shutdown();
     drop(s);
     let _ = std::fs::remove_dir_all(root);
@@ -1001,6 +958,13 @@ fn what_was_deleted_stays_deleted() {
         Engine::start(&cfg).unwrap()
     };
     let video = |n: &str| std::fs::read_dir(&show).is_ok_and(|d| d.flatten().any(|e| e.file_name() == n));
+    // What it has is known without the engine, too.
+    let held = || {
+        let mut all: Vec<String> = torrent::held(&root.join("state").join("session")).iter().map(|f| f.strip_prefix(&show).unwrap().to_string_lossy().into_owned()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(held(), ["A.mkv", "B.mkv", "C.mkv", "info.txt"]);
 
     // One episode: the others go on as they were.
     std::fs::remove_file(show.join("B.mkv")).unwrap();
@@ -1012,6 +976,7 @@ fn what_was_deleted_stays_deleted() {
     assert!(video("A.mkv") && !video("B.mkv") && video("C.mkv"));
     engine.shutdown();
     drop(engine);
+    assert_eq!(held(), ["A.mkv", "C.mkv", "info.txt"]);
 
     // The others too: a text alone keeps nothing going.
     std::fs::remove_file(show.join("A.mkv")).unwrap();
@@ -1020,6 +985,7 @@ fn what_was_deleted_stays_deleted() {
     assert!(engine.find(&listing.info_hash).is_none() && !video("A.mkv") && video("info.txt"));
     engine.shutdown();
     drop(engine);
+    assert!(held().is_empty() && torrent::held(&root).is_empty());
     drop(s);
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(seed_dir);

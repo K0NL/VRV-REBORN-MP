@@ -1,7 +1,6 @@
 //! 0. Compiles the Slint UI.
-//! 1. Embeds vrv.manifest (Windows 8.1/10+ compatibility). Veyra's subtitle
-//!    overlay is a layered child window, which Windows only allows for
-//!    programs that declare Windows 8+ support.
+//! 1. Embeds vrv.manifest: VRV runs as whoever started it, and knows Windows
+//!    10 and 11.
 //! 2. Embeds ui/brand/vrv.ico as the exe's icon resource (Explorer, shortcuts,
 //!    pinned taskbar entries). Compiled with the Windows SDK's rc.exe.
 //! 3. Reserves an 8 MiB default thread stack (see below).
@@ -13,10 +12,8 @@ fn main() {
     // The release version (cargo xtask package --version) for Settings > Updates.
     println!("cargo:rerun-if-env-changed=VRV_VERSION");
 
-    // 3. Veyra 2.2.3's playback thread is a plain std::thread, so it gets the
-    //    exe's default stack, and EngineController::run alone takes 0xE2470
-    //    bytes (905 KiB, read from its __chkstk call): the 1 MiB default
-    //    overflows when a file opens. Veyra links its own app with 8 MiB.
+    // 3. NVIDIA's parts start threads of their own, which get the program's
+    //    usual stack: Windows' 1 MiB would be little for them.
     println!("cargo:rustc-link-arg-bins=/STACK:8388608");
 
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));

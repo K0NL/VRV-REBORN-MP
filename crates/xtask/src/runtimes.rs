@@ -1,12 +1,11 @@
-//! `cargo xtask runtimes`: install the NVIDIA runtimes Veyra's engine loads
-//! into <root>\runtime_local (Veyra layout: nvidia\ and nvidia\vfg\), with the
-//! same code the app's Settings → NVIDIA features uses (crate nvsetup): every
-//! file must carry a valid NVIDIA Authenticode signature and match its pinned
-//! SHA-256. Also creates the NGX project identity (runtime_local\config\ngx-local.json).
+//! `cargo xtask runtimes`: installs NVIDIA's own parts for VRV's effects into
+//! <root>\runtime_local, with the same code as Settings → NVIDIA features in
+//! the app (crate nvsetup): every file must carry a valid NVIDIA Authenticode
+//! signature and match its SHA-256.
 //!
-//! Sources (all official NVIDIA):
-//!   DLSS SDK 310.9.16   github.com/NVIDIA/DLSS @ 9981c635 (taken from <root>\sdk-src\DLSS
-//!                       when Veyra's fetch-sdks.ps1 put it there, else downloaded)
+//! From NVIDIA:
+//!   DLSS SDK 310.9.16   github.com/NVIDIA/DLSS @ 9981c635 (taken from
+//!                       <root>\sdk-src\DLSS when it's there, else downloaded)
 //!   RTX Video SDK 1.1.0 developer.nvidia.com/rtx-video-sdk (needs an NVIDIA developer sign-in)
 //!   nvidia-vfx 0.2.0.0  pypi.nvidia.com, cp311 win_amd64 wheel (VFG + Video Effects SR)
 //!
@@ -50,6 +49,5 @@ pub fn run(args: &Args) -> Result {
     nvsetup::install_rtx_sdk(&root, &sdk_zip, &dl)?;
     nvsetup::write_manifest(&root)?;
     eprintln!("installed the NVIDIA runtime files into {}", nvsetup::nvidia_dir(&root).display());
-    nvsetup::ensure_ngx_identity(&root)?;
     Ok(())
 }

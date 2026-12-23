@@ -310,6 +310,17 @@ pub fn season_named(title: &str) -> Option<u32> {
     (0..ts.len()).find_map(|i| season_at(&ts, i).map(|x| x.0))
 }
 
+/// A title without the season in it, for names that say the season
+/// themselves: "Aoashi Season 2" -> "Aoashi".
+pub fn bare_title(title: &str) -> String {
+    let sp = spans(title);
+    let ts: Vec<String> = sp.iter().map(|x| x.2.clone()).collect();
+    match (1..ts.len()).find(|&i| season_at(&ts, i).is_some()) {
+        Some(i) => trim_name(&title[..sp[i].0]),
+        None => title.trim().to_string(),
+    }
+}
+
 /// What kind of file a name says ("... - NCED01", "Season 2 OVA", "The
 /// Movie 3"), for a folder whose name doesn't.
 pub(crate) fn file_kind(file: &str) -> Option<Kind> {

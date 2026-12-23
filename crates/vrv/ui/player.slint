@@ -1,5 +1,5 @@
 // The player page: a top bar (back, the episode, the enhancement preset and
-// the Enhance panel), the video area (Veyra's native window is placed over
+// the Enhance panel), the video area (the engine's window is placed over
 // `video`), the seek bar on a row of its own, the controls, and the status
 // boxes under them (key I).
 import { Theme, Icons, Fmt } from "theme.slint";
@@ -60,7 +60,7 @@ component KvList inherits VerticalLayout {
 }
 
 // The enhancement presets, one click each, beside the picture: a list that
-// opened over the video would be under Veyra's video window, and this way
+// opened over the video would be under the engine's video window, and this way
 // each one shows at once. "Custom" (settings changed by hand) only shows
 // while it's the case, and isn't a choice.
 component PresetBar inherits Rectangle {
@@ -128,8 +128,6 @@ export component PlayerPage inherits Rectangle {
     in property <string> fps-now: "–";
     in property <string> fps-low: "–";
     in property <string> fps-summary;
-    // The summary still holds Chinese (an engine message without a translation).
-    in property <bool> status-cjk;
     in property <string> graph-line;
     in property <string> graph-area;
     in property <string> graph-refs;
@@ -675,7 +673,7 @@ export component PlayerPage inherits Rectangle {
                                 color: Theme.blue;
                             }
                             T {
-                                text: "fps out";
+                                text: "FPS out";
                                 font-size: 11px;
                                 color: Theme.faint;
                             }
@@ -735,7 +733,6 @@ export component PlayerPage inherits Rectangle {
                     }
                     T {
                         text: fps-summary;
-                        font-family: status-cjk ? "Microsoft YaHei UI" : Theme.font;
                         color: Theme.muted;
                         font-size: 12px;
                         overflow: elide;

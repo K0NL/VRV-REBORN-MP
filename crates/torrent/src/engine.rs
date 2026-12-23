@@ -489,35 +489,11 @@ impl Engine {
         })
     }
 
-    /// The address Veyra plays file `file` of torrent `id` from, also while it
-    /// downloads (see stream.rs).
+    /// The address the player reads file `file` of torrent `id` from, also while
+    /// it downloads (see stream.rs).
     pub fn stream_url(&self, id: Id, file: usize) -> Result<String> {
         let name = self.file_name(id, file)?;
         Ok(self.server.url(id.0, file, &name))
-    }
-
-    /// Stream mode: where Veyra's subtitle scan reads a Matroska file's
-    /// embedded subtitles without fetching anything: a live view of the
-    /// subtitle blocks already here (stream.rs, mkv.rs). None for a file that
-    /// isn't a stream cache's, isn't Matroska, has no subtitle tracks, or whose
-    /// start isn't here (`prepare` fetches it): the scan reads the file then.
-    pub fn subtitle_url(&self, id: Id, file: usize) -> Result<Option<String>> {
-        let h = self.handle(id)?;
-        if !h.is_stream_cache() {
-            return Ok(None);
-        }
-        let mut src = crate::mkv::CacheFile::new(h, file)?;
-        if crate::mkv::probe(&mut src)?.is_none() {
-            return Ok(None);
-        }
-        let name = self.file_name(id, file)?;
-        Ok(Some(self.server.subs_url(id.0, file, &name)))
-    }
-
-    /// A subtitle view being read (see `subtitle_url`): (clusters read,
-    /// subtitle blocks found).
-    pub fn subtitle_view_counts(&self, id: Id, file: usize) -> Option<(u64, u64)> {
-        self.server.view_counts(id.0, file)
     }
 
     fn file_name(&self, id: Id, file: usize) -> Result<String> {
@@ -526,14 +502,16 @@ impl Engine {
             .with_context(|| format!("torrent {} has no file {file}", id.0))
     }
 
-    /// Waits until the start and the end of a file are downloaded: the player
-    /// reads both when it opens a file (headers, fonts, the seek index), and
-    /// would give up on a slow start. Reading them also moves those pieces to
-    /// the front of the queue. Progress: `status`.
+    /// Waits until a file's first and last piece are here, a small file whole:
+    /// the player reads both when it opens one (its header, its index), and
+    /// would give up on a slow start. The rest of what it needs it asks for
+    /// itself. Progress: `status`.
     pub fn prepare(&self, id: Id, file: usize, timeout: Duration, cancel: &AtomicBool) -> Result<()> {
         use tokio::io::AsyncSeekExt;
-        const HEAD: u64 = 8 << 20;
-        const TAIL: u64 = 4 << 20;
+        /// Of a film, from its start and from its end.
+        const ENDS: u64 = 1 << 20;
+        /// A file up to this size comes whole (subtitles, their fonts).
+        const SMALL: u64 = 12 << 20;
         let h = self.handle(id)?;
         let len = h
             .with_metadata(|m| m.file_infos.get(file).map(|f| f.len))?
@@ -542,8 +520,8 @@ impl Engine {
             let work = async {
                 let mut s = h.clone().stream(file).await?;
                 let mut buf = vec![0u8; 256 * 1024];
-                skip(&mut s, &mut buf, len.min(HEAD)).await?;
-                let tail = len.min(TAIL);
+                let (head, tail) = if len <= SMALL { (len, 0) } else { (ENDS, ENDS) };
+                skip(&mut s, &mut buf, head).await?;
                 s.seek(std::io::SeekFrom::Start(len - tail)).await?;
                 skip(&mut s, &mut buf, tail).await?;
                 Ok::<_, anyhow::Error>(())
@@ -680,7 +658,7 @@ impl Engine {
     }
 
     /// Fetches the start and end of file `file` in the background (the next
-    /// episode, so it opens at once), as `prepare` would, without waiting.
+    /// episode, so it opens at once), behind what plays.
     pub fn prefetch(&self, id: Id, file: usize) -> Result<()> {
         use tokio::io::AsyncSeekExt;
         let h = self.handle(id)?;
@@ -690,6 +668,7 @@ impl Engine {
         self.rt.spawn(async move {
             let work = async {
                 let mut s = h.clone().stream(file).await?;
+                s.set_low_priority(true);
                 let mut buf = vec![0u8; 256 * 1024];
                 skip(&mut s, &mut buf, len.min(crate::cache::HEAD)).await?;
                 let tail = len.min(crate::cache::TAIL);

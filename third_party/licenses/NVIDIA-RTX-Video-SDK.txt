@@ -1,0 +1,8 @@
+VRV's programs contain NVIDIA's library nvsdk_ngx_d.lib from the RTX Video SDK
+1.1, which starts NVIDIA's effects on your PC. It is NVIDIA's and under
+NVIDIA's licence, which comes with the SDK
+(https://developer.nvidia.com/rtx-video-sdk) and applies to you as well: that
+part may not be taken out and passed on, changed, reverse engineered or put
+under another licence, and NVIDIA keeps all rights to it. NVIDIA's effects
+themselves (DLSS, RTX Video, NVIDIA Video Effects) aren't in VRV: you download
+them from NVIDIA, under the licences that come with them.

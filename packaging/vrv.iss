@@ -69,9 +69,11 @@ Name: "{group}\VRV Server"; Filename: "{app}\server\VRV Server.exe"; WorkingDir:
 ; File Explorer: VRV in "Open with" for video files, and in Settings > Apps >
 ; Default apps. Nothing becomes VRV's on its own: you choose that (Open with >
 ; Always, or Default apps). Explorer starts VRV with the file; a VRV already
-; open takes it from there (src/shell.rs). The types are the ones VRV calls
-; video (src/library.rs VIDEO_EXT; a test in src/shell.rs keeps them the same).
-#dim VideoTypes[10] {"mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "flv"}
+; open takes it from there (src/shell.rs). The types are the ones VRV plays
+; (src/library.rs PLAYS; a test in src/shell.rs keeps them the same).
+#dim VideoTypes[5] {"mkv", "mp4", "m4v", "mov", "webm"}
+; Registered by versions up to 2026.12.22.3, whose engine played them.
+#dim FormerTypes[5] {"avi", "ts", "m2ts", "wmv", "flv"}
 #define RegKey "Software\VRV REBORN MP"
 #define TypeIndex 0
 #sub RegisterVideoType
@@ -83,7 +85,15 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; Val
 Root: HKA; Subkey: "{#RegKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".{#VideoTypes[TypeIndex]}"; ValueData: "VRVREBORNMP.{#VideoTypes[TypeIndex]}"
 #endsub
 
+#sub ForgetVideoType
+Root: HKA; Subkey: "Software\Classes\VRVREBORNMP.{#FormerTypes[TypeIndex]}"; ValueType: none; Flags: deletekey
+Root: HKA; Subkey: "Software\Classes\.{#FormerTypes[TypeIndex]}\OpenWithProgids"; ValueType: none; ValueName: "VRVREBORNMP.{#FormerTypes[TypeIndex]}"; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: none; ValueName: ".{#FormerTypes[TypeIndex]}"; Flags: deletevalue
+Root: HKA; Subkey: "{#RegKey}\Capabilities\FileAssociations"; ValueType: none; ValueName: ".{#FormerTypes[TypeIndex]}"; Flags: deletevalue
+#endsub
+
 [Registry]
+#for {TypeIndex = 0; TypeIndex < DimOf(FormerTypes); TypeIndex++} ForgetVideoType
 #for {TypeIndex = 0; TypeIndex < DimOf(VideoTypes); TypeIndex++} RegisterVideoType
 ; "Open with" lists VRV by this name, for the types above (SupportedTypes).
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
@@ -91,7 +101,7 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command";
 ; Settings > Apps > Default apps.
 Root: HKA; Subkey: "{#RegKey}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "{#RegKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
-Root: HKA; Subkey: "{#RegKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Plays your anime and other videos with Veyra's video engine."
+Root: HKA; Subkey: "{#RegKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Plays your anime, films and shows, with NVIDIA's RTX effects where the graphics card has them."
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "{#RegKey}\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
@@ -105,10 +115,33 @@ Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Flags: nowait; Check: LaunchAf
 Type: filesandordirs; Name: "{app}\logs"
 ; NVIDIA components the app downloaded (Settings > NVIDIA features).
 Type: filesandordirs; Name: "{app}\runtime_local"
-; Older versions had the UI as web files next to the exe; this one has it
-; compiled in, so remove those on upgrade.
+; What older versions put beside the exe and this one doesn't need: the UI as
+; web files, and until 2026.12.22 the former video engine with FFmpeg and its
+; shaders. By name, so nothing else in the folder is touched. NVIDIA's files in
+; runtime_local stay.
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\ui"
+Type: filesandordirs; Name: "{app}\shaders"
+Type: filesandordirs; Name: "{app}\licenses"
+Type: files; Name: "{app}\avcodec-63.dll"
+Type: files; Name: "{app}\avfilter-12.dll"
+Type: files; Name: "{app}\avformat-63.dll"
+Type: files; Name: "{app}\avutil-61.dll"
+Type: files; Name: "{app}\swresample-7.dll"
+Type: files; Name: "{app}\swscale-10.dll"
+Type: files; Name: "{app}\concrt140.dll"
+Type: files; Name: "{app}\dav1d.dll"
+Type: files; Name: "{app}\dovi.dll"
+Type: files; Name: "{app}\fribidi-0.dll"
+Type: files; Name: "{app}\msvcp140_1.dll"
+Type: files; Name: "{app}\msvcp140_2.dll"
+Type: files; Name: "{app}\msvcp140_atomic_wait.dll"
+Type: files; Name: "{app}\msvcp140_codecvt_ids.dll"
+Type: files; Name: "{app}\pkgconf-8.dll"
+Type: files; Name: "{app}\vccorlib140.dll"
+Type: files; Name: "{app}\vcruntime140_threads.dll"
+Type: files; Name: "{app}\veyra_capi.dll"
+Type: files; Name: "{app}\z.dll"
 
 #include "update.iss"
 

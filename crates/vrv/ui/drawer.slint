@@ -274,24 +274,13 @@ export component Drawer inherits Rectangle {
     in property <[ChainRow]> chain;
     in property <[Opt]> sr-families;
     // The second SR's choices: the families without 1:1 Deblur.
-    in property <[Opt]> dual-families;
     in property <[Opt]> tier-opts;
     in property <[Opt]> targets;
-    in property <[Opt]> prescales;
     in property <[Opt]> fg-methods;
     in property <[Opt]> mult-opts;
     in property <[Opt]> vfg-qualities;
-    in property <[Opt]> vfg-flow-opts;
-    in property <[Opt]> vfg-high-flow-opts;
-    in property <[Opt]> flow-opts;
-    in property <[Opt]> content-opts;
-    in property <[Opt]> hud-opts;
-    in property <[Opt]> sync-opts;
     in property <[Opt]> sub-langs;
-    in property <[Opt]> aa-methods;
-    in property <[Opt]> aa-quality-opts;
-    in property <[Opt]> aa-temporal-opts;
-    in property <[Opt]> deband-opts;
+    in property <[Opt]> level-opts;
     in property <[Opt]> leveling-opts;
     in property <string> nv-hint;
     in property <VrrView> vrr;
@@ -551,7 +540,7 @@ export component Drawer inherits Rectangle {
                             }
                         }
                         if enh.deblur: Help {
-                            text: "Removes blur and sharpens at the video’s own size, without enlarging it. Target size, Smart SR and double super resolution don’t apply.";
+                            text: "Removes blur and sharpens at the video’s own size, without enlarging it. So it has no target size.";
                         }
                         if enh.deblur && !enh.deblur-ok: Help {
                             color: Theme.warn;
@@ -596,11 +585,11 @@ export component Drawer inherits Rectangle {
                         if enh.vsr-shown: Help {
                             text: "How much of the AI model’s result is used (100% by default). Lower it if edges look oversharpened or painted.";
                         }
-                        if enh.nis-shown: Lbl {
-                            text: "NIS sharpening";
+                        if enh.own-up: Lbl {
+                            text: "Sharpening";
                         }
-                        if enh.nis-shown: SliderRow {
-                            value: enh.nis-sharpness;
+                        if enh.own-up: SliderRow {
+                            value: enh.sharpness;
                             minimum: 0;
                             maximum: 100;
                             step: 5;
@@ -608,57 +597,28 @@ export component Drawer inherits Rectangle {
                                 root.set-num("fNisSharp", v);
                             }
                         }
-                        if enh.nis-shown: Help {
-                            text: "NVIDIA NIS’s sharpening (25% by default), for the first or the second SR. Costs no extra GPU time.";
-                        }
-                        if !enh.deblur: Head {
-                            title: "Smart SR (undo a source’s own upscale first; Standard only)";
-                            label-style: true;
-                            checked: enh.smart;
-                            toggled(on) => {
-                                root.set-bool("fSmart", on);
-                            }
+                        if enh.own-up: Help {
+                            text: "How much the enlarged picture is sharpened (25% by default).";
                         }
                     }
-                    if tab == "picture" && enh.loaded && !enh.deblur: Group {
+                    if tab == "picture" && enh.loaded && enh.sr && !enh.deblur && !enh.own-up: Group {
                         Head {
-                            title: "Double super resolution";
-                            checked: enh.dual;
+                            title: "Sharpening";
+                            checked: enh.sharp;
                             toggled(on) => {
-                                root.set-bool("fDual", on);
+                                root.set-bool("fSharp", on);
                             }
                         }
                         Help {
-                            text: "Finish the first SR, reduce it, then run SR again. Costs more GPU time and memory.";
+                            text: "Sharpens the enlarged picture. Costs almost no GPU time.";
                         }
-                        if enh.dual: Lbl {
-                            text: "Reduce the first result to";
-                        }
-                        if enh.dual: Seg {
-                            options: prescales;
-                            value: enh.prescale;
-                            selected(v) => {
-                                root.set-str("fPrescale", v);
-                            }
-                        }
-                        if enh.dual: Lbl {
-                            text: "Second SR algorithm";
-                        }
-                        if enh.dual: Select {
-                            options: dual-families;
-                            index: enh.dual-fam;
-                            selected(i) => {
-                                root.set-index("fDualFam", i);
-                            }
-                        }
-                        if enh.dual: Lbl {
-                            text: "Second SR target";
-                        }
-                        if enh.dual: Seg {
-                            options: targets;
-                            value: enh.dual-target;
-                            selected(v) => {
-                                root.set-str("fDualTarget", v);
+                        if enh.sharp: SliderRow {
+                            value: enh.sharpness;
+                            minimum: 0;
+                            maximum: 100;
+                            step: 5;
+                            moved(v) => {
+                                root.set-num("fNisSharp", v);
                             }
                         }
                     }
@@ -670,40 +630,12 @@ export component Drawer inherits Rectangle {
                                 root.set-bool("fDen", on);
                             }
                         }
-                        if enh.den: Lbl {
-                            text: "Luma";
-                        }
-                        if enh.den: SliderRow {
-                            value: enh.luma;
-                            minimum: 0;
-                            maximum: 100;
-                            moved(v) => {
-                                root.set-num("fLuma", v);
+                        if enh.den: Seg {
+                            options: level-opts;
+                            value: enh.den-level;
+                            selected(v) => {
+                                root.set-str("fDenLevel", v);
                             }
-                        }
-                        if enh.den: Lbl {
-                            text: "Chroma";
-                        }
-                        if enh.den: SliderRow {
-                            value: enh.chroma;
-                            minimum: 0;
-                            maximum: 100;
-                            moved(v) => {
-                                root.set-num("fChroma", v);
-                            }
-                        }
-                    }
-                    if tab == "picture" && enh.loaded: Group {
-                        Head {
-                            title: "AI noise reduction (DLSS NR)";
-                            has-toggle: enh.nr-ok || enh.nr;
-                            checked: enh.nr;
-                            toggled(on) => {
-                                root.set-bool("fNr", on);
-                            }
-                        }
-                        Help {
-                            text: enh.nr-note;
                         }
                     }
                     if tab == "picture" && enh.loaded: Group {
@@ -721,79 +653,11 @@ export component Drawer inherits Rectangle {
                             text: "Strength";
                         }
                         if enh.deband: Seg {
-                            options: deband-opts;
+                            options: level-opts;
                             value: enh.deband-level;
                             selected(v) => {
                                 root.set-str("fDebandLevel", v);
                             }
-                        }
-                    }
-                    if tab == "picture" && enh.loaded: Group {
-                        Head {
-                            title: "Anti-aliasing";
-                            checked: enh.aa;
-                            toggled(on) => {
-                                root.set-bool("fAa", on);
-                            }
-                        }
-                        Help {
-                            text: "Smooths jagged edges on the original frame, before upscaling enlarges them.";
-                        }
-                        if enh.aa: Lbl {
-                            text: "Method";
-                        }
-                        if enh.aa: Select {
-                            options: aa-methods;
-                            index: enh.aa-method;
-                            selected(i) => {
-                                root.set-index("fAaMethod", i);
-                            }
-                        }
-                        if enh.aa && enh.aa-has-quality: Lbl {
-                            text: "Quality";
-                        }
-                        if enh.aa && enh.aa-has-quality: Seg {
-                            options: aa-quality-opts;
-                            value: enh.aa-quality;
-                            selected(v) => {
-                                root.set-str("fAaQuality", v);
-                            }
-                        }
-                        if enh.aa && enh.aa-is-mlaa: Lbl {
-                            text: "Edge threshold (lower finds more edges)";
-                        }
-                        if enh.aa && enh.aa-is-mlaa: SliderRow {
-                            value: enh.aa-threshold;
-                            minimum: 2;
-                            maximum: 30;
-                            suffix: "";
-                            moved(v) => {
-                                root.set-num("fAaThreshold", v);
-                            }
-                        }
-                        if enh.aa && enh.aa-is-mlaa: Lbl {
-                            text: "Strength";
-                        }
-                        if enh.aa && enh.aa-is-mlaa: SliderRow {
-                            value: enh.aa-strength;
-                            minimum: 0;
-                            maximum: 100;
-                            moved(v) => {
-                                root.set-num("fAaStrength", v);
-                            }
-                        }
-                        if enh.aa && enh.aa-is-smaa: Lbl {
-                            text: "Temporal (experimental)";
-                        }
-                        if enh.aa && enh.aa-is-smaa: Seg {
-                            options: aa-temporal-opts;
-                            value: enh.aa-temporal;
-                            selected(v) => {
-                                root.set-str("fAaTemporal", v);
-                            }
-                        }
-                        if enh.aa && enh.aa-method == 3: Help {
-                            text: "DLAA runs NVIDIA DLSS at the video’s own size with optical-flow motion. The heaviest method; RTX GPUs only.";
                         }
                     }
                     if tab == "picture" && enh.loaded: Group {
@@ -853,61 +717,10 @@ export component Drawer inherits Rectangle {
                         }
                         if enh.is-vfg && enh.vfg-warn: Help {
                             color: Theme.warn;
-                            text: "High is much heavier per frame. Measured on your RTX 5070 at 4K output: High couldn’t hold 4X or more on 24 fps video, so the engine fell back to 2X (48 fps). Use Medium for 4X–6X.";
-                        }
-                        if enh.is-vfg && enh.vfg-flow-shown: Lbl {
-                            text: "Motion detail (Medium model)";
-                        }
-                        if enh.is-vfg && enh.vfg-flow-shown: Seg {
-                            options: vfg-flow-opts;
-                            value: enh.vfg-flow;
-                            selected(v) => {
-                                root.set-str("fVfgFlow", v);
-                            }
-                        }
-                        if enh.is-vfg && enh.vfg-flow-shown: Help {
-                            text: "The size VFG works out motion at (540p by default). 720p–864p clears up blur in leaves and text for little extra GPU time; 1080p suits slow scenes and can follow very fast motion less well.";
-                        }
-                        if enh.is-vfg && enh.vfg-high-flow-shown: Lbl {
-                            text: "Motion detail (High model, experimental)";
-                        }
-                        if enh.is-vfg && enh.vfg-high-flow-shown: Seg {
-                            options: vfg-high-flow-opts;
-                            value: enh.vfg-high-flow;
-                            selected(v) => {
-                                root.set-str("fVfgHighFlow", v);
-                            }
-                        }
-                        if enh.is-vfg && enh.vfg-high-flow-shown: Help {
-                            text: "Lower saves GPU time. 540p is High as NVIDIA made it; go back to it if you see wobbling edges or ghosting.";
-                        }
-                        Head {
-                            title: "Adaptive multiplier";
-                            label-style: true;
-                            checked: enh.adaptive;
-                            toggled(on) => {
-                                root.set-bool("fAdaptive", on);
-                            }
-                        }
-                        Head {
-                            title: "Frame pacing repair";
-                            label-style: true;
-                            checked: enh.pacing;
-                            toggled(on) => {
-                                root.set-bool("fPacing", on);
-                            }
-                        }
-                        Head {
-                            title: "Screen-edge repair";
-                            label-style: true;
-                            has-toggle: enh.fg-extras-ok;
-                            checked: enh.edge-repair;
-                            toggled(on) => {
-                                root.set-bool("fEdgeRepair", on);
-                            }
+                            text: "High is much heavier per frame. If the graphics card can’t keep up, the engine lowers the multiplier by itself; Medium holds more.";
                         }
                         Help {
-                            text: enh.fg-extras-ok ? "Off by default. In fast motion, repairs what is just entering or leaving the picture’s edges on generated frames (ghosts, misplaced blocks). With VFG it uses a light method of its own, not the optical flow." : "Not with Intel XeSS frame generation.";
+                            text: "Nothing is made between two equal frames or across a cut, and subtitles go on top afterwards, so they never warp. If the graphics card can’t keep up, the multiplier goes down by itself.";
                         }
                     }
                     if tab == "motion" && enh.loaded: Group {
@@ -936,10 +749,10 @@ export component Drawer inherits Rectangle {
                                 color: vrr.screen-tone == 1 ? Theme.good : vrr.screen-tone == 2 ? Theme.faint : vrr.screen-tone == 3 ? Theme.warn : Theme.text;
                             }
                         }
-                        Lbl {
+                        if vrr.profile != "": Lbl {
                             text: "NVIDIA driver setting for VRV";
                         }
-                        Help {
+                        if vrr.profile != "": Help {
                             text: vrr.profile;
                             color: vrr.profile-tone == 1 ? Theme.good : vrr.profile-tone == 3 ? Theme.warn : Theme.faint;
                         }
@@ -960,88 +773,6 @@ export component Drawer inherits Rectangle {
                                 clicked => {
                                     root.vrr-restore();
                                 }
-                            }
-                        }
-                    }
-                    if tab == "motion" && enh.loaded: Group {
-                        Head {
-                            title: "Timing";
-                            has-toggle: false;
-                        }
-                        Lbl {
-                            text: "Duplicate frames";
-                        }
-                        Select {
-                            options: content-opts;
-                            index: enh.content;
-                            selected(i) => {
-                                root.set-index("fContent", i);
-                            }
-                        }
-                        Help {
-                            text: "Anime is often drawn on 2s/3s. Keeping the file’s timing interpolates between real 24 fps frames; removal smooths held drawings too.";
-                        }
-                    }
-                    if tab == "motion" && enh.loaded: Group {
-                        Head {
-                            title: "Optical flow";
-                            has-toggle: false;
-                        }
-                        Help {
-                            text: "Used by DLSS, FSR and XeSS frame generation. VFG estimates motion itself.";
-                        }
-                        Lbl {
-                            text: "Motion estimation quality";
-                        }
-                        Seg {
-                            options: flow-opts;
-                            value: enh.flow;
-                            selected(v) => {
-                                root.set-str("fFlow", v);
-                            }
-                        }
-                        Head {
-                            title: "Edge refinement (stops “jelly” edges)";
-                            label-style: true;
-                            checked: enh.refine;
-                            toggled(on) => {
-                                root.set-bool("fRefine", on);
-                            }
-                        }
-                    }
-                    if tab == "motion" && enh.loaded: Group {
-                        Head {
-                            title: "Protection";
-                            has-toggle: false;
-                        }
-                        Head {
-                            title: "Protect subtitles and logos";
-                            label-style: true;
-                            checked: enh.subhold;
-                            toggled(on) => {
-                                root.set-bool("fSubHold", on);
-                            }
-                        }
-                        Head {
-                            title: "Anti-flicker on generated frames";
-                            label-style: true;
-                            has-toggle: enh.fg-extras-ok;
-                            checked: enh.anti-flicker;
-                            toggled(on) => {
-                                root.set-bool("fAntiFlicker", on);
-                            }
-                        }
-                        Help {
-                            text: enh.fg-extras-ok ? "Stops leaves and fine texture from pulsing in brightness and going soft as they move, SDR and HDR." : "Not with Intel XeSS frame generation.";
-                        }
-                        Lbl {
-                            text: "HUD protection";
-                        }
-                        Seg {
-                            options: hud-opts;
-                            value: enh.hud;
-                            selected(v) => {
-                                root.set-str("fHud", v);
                             }
                         }
                     }
@@ -1170,7 +901,7 @@ export component Drawer inherits Rectangle {
                             }
                         }
                         Help {
-                            text: "Subtitles are drawn over the finished picture, after upscaling and frame generation, so they stay sharp and never warp. ASS/SSA tracks use full libass styling.";
+                            text: "Subtitles are drawn over the finished picture, after upscaling and frame generation, so they stay sharp and never warp. " + "ASS/SSA tracks keep their styling.";
                         }
                     }
                     if tab == "audio" && enh.loaded: Group {
@@ -1232,13 +963,6 @@ export component Drawer inherits Rectangle {
                         Head {
                             title: "Audio sync";
                             has-toggle: false;
-                        }
-                        Seg {
-                            options: sync-opts;
-                            value: enh.sync;
-                            selected(v) => {
-                                root.set-str("fSync", v);
-                            }
                         }
                         Lbl {
                             text: "Offset (positive delays the audio)";

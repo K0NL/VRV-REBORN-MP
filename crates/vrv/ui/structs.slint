@@ -82,33 +82,22 @@ export struct TrackItem { id: int, title: string, sub: string, on: bool, enabled
 
 export struct MatchResult { id: int, title: string, romaji: string, info: string, cover: image, has-cover: bool }
 
-// The enhancement drawer's controls (index = position in the matching option list).
+// The Enhance panel's controls (index = position in the matching option list).
 export struct Enh {
     loaded: bool,
     // picture
-    sr: bool, sr-fam: int, sr-tier: string, tiers-enabled: bool, sr-target: string, smart: bool,
-    dual: bool, prescale: string, dual-fam: int, dual-target: string,
-    den: bool, luma: float, chroma: float, hdr: bool,
-    // DLSS NR: on, can be turned on (file installed, RTX 50), the line under it
-    nr: bool, nr-ok: bool, nr-note: string,
+    sr: bool, sr-fam: int, sr-tier: string, tiers-enabled: bool, sr-target: string,
+    // 1:1 Deblur is picked, and NVIDIA's file for it is there.
+    deblur: bool, deblur-ok: bool,
+    // RTX Video SR's strength, where it has one.
+    vsr-shown: bool, vsr-strength: float,
+    // Sharpening: part of VRV's own upscaler (own-up), else a switch.
+    own-up: bool, sharp: bool, sharpness: float,
+    den: bool, den-level: string, hdr: bool, deband: bool, deband-level: string,
     // motion
     fg: bool, fg-method: int, mult: string, mult-help: string, is-vfg: bool, vfg-q: int, vfg-warn: bool,
-    adaptive: bool, pacing: bool, content: int, flow: string, refine: bool, subhold: bool, hud: string,
     // audio
-    sync: string, offset: float,
-    // anti-aliasing (before upscaling)
-    aa: bool, aa-method: int, aa-quality: string, aa-has-quality: bool,
-    aa-is-mlaa: bool, aa-threshold: float, aa-strength: float, aa-is-smaa: bool, aa-temporal: string,
-    // debanding (with the denoise pass, at source size)
-    deband: bool, deband-level: string,
-    // Veyra 2.2.3. 1:1 Deblur picked (and whether its NVIDIA file is there);
-    // RTX Video SR strength and NIS sharpness sliders (shown when they act).
-    deblur: bool, deblur-ok: bool,
-    vsr-shown: bool, vsr-strength: float, nis-shown: bool, nis-sharpness: float,
-    // VFG motion-estimation size for the Medium model (tiers 1, 3, 5) and High (2);
-    // screen-edge repair and anti-flicker (any method but XeSS).
-    vfg-flow-shown: bool, vfg-flow: string, vfg-high-flow-shown: bool, vfg-high-flow: string,
-    fg-extras-ok: bool, edge-repair: bool, anti-flicker: bool,
+    offset: float,
 }
 
 // G-SYNC / variable refresh in the Motion tab. tone: 0 plain, 1 good, 2 faint, 3 warning.
@@ -142,8 +131,7 @@ export struct NvPart { name: string, unlocks: string, source: string, state: str
 export struct UpdateView { current: string, status: string, warn: bool, busy: bool, available: bool, latest: string,
     can-check: bool, progress: float, check-at-start: bool }
 
-export struct NvView { gpu: string, note: string, parts: [NvPart], busy: bool, all: bool, watching: bool, restart: bool, message: string, warn: bool,
-    nr-state: string, nr-installed: bool, nr-busy: bool, nr-failed: bool, nr-can-copy: bool, nr-gpu-ok: bool }
+export struct NvView { gpu: string, note: string, parts: [NvPart], busy: bool, all: bool, watching: bool, restart: bool, message: string, warn: bool }
 
 // Downloads page (torrents). tone: 0 plain, 1 good, 2 faint, 3 warning.
 // One file of a torrent: pct 0..100; path: where it is on disk (Play takes it).
@@ -152,7 +140,7 @@ export struct DlRow { id: int, name: string, state: string, tone: int, pct: floa
 // Search plugins (Lua files you add): one result, and the search box's state.
 export struct DlHit { name: string, info: string, link: string, page: string }
 
-// "Rename to AniList names": what each show's folders and episodes would
+// "Rename files": what each show's folders and episodes would
 // become (nothing changes until Rename), and the result afterwards.
 export struct RenameLine { from: string, to: string }
 export struct RenameShow {
@@ -167,7 +155,7 @@ export struct RenameView {
     open: bool, shows: [RenameShow],
     // What it is doing ("Renaming…"), else "".
     busy: string,
-    // Above the list: AniList lookups still running, for one.
+    // Above the list: lookups still running, for one.
     note: string,
     // What Rename would do now ("3 shows: 4 folders, 62 files"), how many shows are ticked.
     summary: string, ticked: int,

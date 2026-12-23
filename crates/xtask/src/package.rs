@@ -1,19 +1,18 @@
 //! `cargo xtask package [--installer] [--public]`: builds a self-contained app
 //! folder and (with --installer) the Inno Setup installer.
 //!
-//! Output (outside OneDrive; it is ~450 MB), --out overrides:
+//! Output (outside OneDrive), --out overrides:
 //!   C:\anime-build\dist\VRV REBORN MP\           the portable app folder
 //!   C:\anime-build\dist\VRV-REBORN-MP-Setup.exe  with --installer
 //!
 //! --version V: the installer's version (default: today's date, yyyy.mm.dd).
 //! --public: the build to share (C:\anime-build\dist\public\...). It carries no
 //! NVIDIA files: NVIDIA licenses them separately, and the app's Settings →
-//! NVIDIA features downloads them from NVIDIA. runtime_local\ is still created
-//! (empty but for a note) so Veyra's root lookup stops at the app's folder.
+//! NVIDIA features downloads them from NVIDIA.
 //!
-//! Layout matches what the app and Veyra's engine look up next to the exe:
-//! runtime_local\ (Veyra applicationRoot), shaders\ (Veyra shaderDirectory),
-//! DLLs beside the exe. The UI is compiled into the exe.
+//! VRV is one program: its engine, interface and shaders are in the exe. What
+//! lies beside it: Microsoft's C++ runtime, `runtime_local` for NVIDIA's files,
+//! the media server and its RTX program, and the licences.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -57,12 +56,15 @@ pub fn run(args: &Args) -> Result {
     let rel = app.join(r"target\release");
     let stage = out.join("VRV REBORN MP");
 
-    // 1. Fresh release build of the app (the bridge DLL comes from `cargo xtask engine`).
+    // 1. Fresh release build.
     move_aside_if_locked(&rel.join("vrv-reborn.exe"));
     // --version also goes into the exe (VRV_VERSION): Settings > Updates
     // compares it with GitHub's latest release.
     let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.current_dir(&app).args(["build", "-p", "vrv", "-p", "enhance", "--release"]);
+    if args.flag("trial") {
+        build.args(["--features", "vrv/trial"]);
+    }
     build.env("CARGO_ENCODED_RUSTFLAGS", neutral_paths(&app, "vrv"));
     match args.value("version") {
         Some(v) => build.env("VRV_VERSION", v),
@@ -88,10 +90,10 @@ pub fn run(args: &Args) -> Result {
     }
     mkdir(&stage)?;
 
-    // 2. Exe + DLLs (skipping copies moved aside while an older one was running).
+    // 2. The programs.
     copy(&rel.join("vrv-reborn.exe"), &stage.join("vrv-reborn.exe"))?;
-    // Enhanced streams for VRV Server: beside the app, whose engine DLLs,
-    // shaders and NVIDIA files it uses. The server is in server\ and looks here.
+    // Enhanced streams for VRV Server: beside the app, whose NVIDIA files it
+    // uses. The server is in server\ and looks here.
     copy(&rel.join("vrv-enhance.exe"), &stage.join("vrv-enhance.exe"))?;
     // VRV Server, a program of its own that isn't in this repository:
     // --server <its folder>, as its own release tool makes it.
@@ -106,16 +108,9 @@ pub fn run(args: &Args) -> Result {
         }
         None => eprintln!("without the media server (--server <its folder> puts it in)"),
     }
-    for entry in std::fs::read_dir(&rel).map_err(|e| e.to_string())?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".dll") && !lower.contains(".old") && !lower.contains(".inuse") && !lower.contains(".stuck") {
-            copy(&entry.path(), &stage.join(&name))?;
-        }
-    }
 
-    // 3. Microsoft C++ runtime, app-local (as Veyra's own release does): FFmpeg,
-    //    dav1d and libdovi need VCRUNTIME140/MSVCP140, not on every PC.
+    // 3. Microsoft's C++ runtime, beside the exe as Microsoft allows: not every
+    //    PC has it. NVIDIA's part of the engine is C++, the rest needs little.
     let redist = msvc::install_dir()?.join(r"VC\Redist\MSVC");
     let mut crts: Vec<PathBuf> = std::fs::read_dir(&redist)
         .map_err(|e| format!("{}: {e}", redist.display()))?
@@ -128,14 +123,12 @@ pub fn run(args: &Args) -> Result {
         .collect();
     crts.sort();
     let crt = crts.pop().ok_or("Visual C++ x64 CRT redist folder not found")?;
-    for dll in std::fs::read_dir(&crt).map_err(|e| e.to_string())?.flatten() {
-        if dll.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
-            copy(&dll.path(), &stage.join(dll.file_name()))?;
-        }
+    for dll in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"] {
+        copy(&crt.join(dll), &stage.join(dll))?;
     }
 
-    // 4. NVIDIA runtimes (real copies, not the dev junctions) and shaders. The
-    //    public build has none: the app downloads them from NVIDIA.
+    // 4. NVIDIA's files (real copies, not the dev junctions). The public build
+    //    has none: the app downloads them from NVIDIA.
     if public {
         mkdir(&stage.join("runtime_local"))?;
         std::fs::write(
@@ -148,60 +141,37 @@ pub fn run(args: &Args) -> Result {
     } else {
         copy_tree(&root.join("runtime_local"), &stage.join("runtime_local"), &[])?;
     }
-    copy_tree(&root.join(r"b\shaders"), &stage.join("shaders"), &["*.pdb"])?;
 
     // 5. Licences and notices.
     let lic = stage.join("licenses");
     mkdir(&lic)?;
-    copy(&root.join(r"veyra\LICENSE"), &lic.join("Veyra-GPL-3.0.txt"))?;
-    copy(&root.join(r"veyra\THIRD_PARTY_NOTICES.md"), &lic.join("Veyra-THIRD_PARTY_NOTICES.md"))?;
-    for p in ["ffmpeg", "dav1d", "zlib", "libass", "freetype", "fribidi", "harfbuzz"] {
-        for t in ["x64-windows", "x64-windows-static"] {
-            let c = root.join(format!(r"v\installed\{t}\share\{p}\copyright"));
-            if c.is_file() {
-                copy(&c, &lic.join(format!("{p}-copyright.txt")))?;
-            }
-        }
-    }
-    let dovi = root.join(r"sdk-src\dovi_tool\LICENSE");
-    if dovi.is_file() {
-        copy(&dovi, &lic.join("libdovi-LICENSE.txt"))?;
-    }
+    // VRV's own, and every library in its programs with its licence's text.
+    copy(&app.join("LICENSE"), &lic.join("VRV.txt"))?;
+    let others = crate::notices::text(&app, &["vrv", "enhance"])?;
+    std::fs::write(lic.join("THIRD-PARTY.txt"), others.replace('\n', "\r\n")).map_err(|e| e.to_string())?;
     if let Some(dlss) = std::fs::read_dir(root.join(r"sdk-src\DLSS")).ok().and_then(|d| {
         d.flatten().map(|e| e.path()).find(|p| p.is_file() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("LICENSE")))
     }) && !public
     {
         copy(&dlss, &lic.join("NVIDIA-DLSS-LICENSE.txt"))?;
     }
-    copy(&app.join("LICENSE"), &lic.join("VRV-GPL-3.0.txt")).ok();
-    // Torrents (rqbit, Apache-2.0, with VRV's changes) and search plugins (Lua, mlua: MIT).
-    for (src, name) in [
-        (r"third_party\librqbit\LICENSE", "rqbit-Apache-2.0.txt"),
-        (r"third_party\README.md", "rqbit-VRV-changes.md"),
-        (r"third_party\licenses\Lua-MIT.txt", "Lua-MIT.txt"),
-        (r"third_party\licenses\mlua-MIT.txt", "mlua-MIT.txt"),
-        (r"third_party\licenses\lua-src-MIT.txt", "lua-src-MIT.txt"),
-    ] {
-        let f = app.join(src);
-        if f.is_file() {
-            copy(&f, &lic.join(name))?;
-        }
-    }
+    copy(&app.join(r"third_party\README.md"), &lic.join("rqbit-VRV-changes.md"))?;
     if app.join("SETUP.txt").is_file() {
         copy(&app.join("SETUP.txt"), &stage.join("SETUP.txt"))?;
     }
     let readme = if public {
         format!(
             "VRV (REBORN MP) {}\r\n\r\n\
-             Needs: Windows 10/11 x64 and an NVIDIA GeForce RTX graphics card with a\r\n\
-             current driver. Built and tested on an RTX 5070.\r\n\r\n\
+             Needs: Windows 10 or 11, 64 bits. For NVIDIA's effects (RTX Video, DLSS,\r\n\
+             frame generation) a GeForce RTX card with a current driver; without one\r\n\
+             VRV is a plain player. Built and tested on an RTX 5070.\r\n\r\n\
              NVIDIA's own components (DLSS, NVIDIA Video Effects, RTX Video SDK) are not\r\n\
              included: NVIDIA licenses them separately. Set them up in the app:\r\n\
              Settings > NVIDIA features > Set up NVIDIA features (see SETUP.txt).\r\n\r\n\
              Your library, settings and logs live in %APPDATA%\\VRV-REBORN (per user).\r\n\r\n\
-             Source code and the changes made to Veyra: https://github.com/K0NL/VRV-REBORN-MP\r\n\
-             Video engine: Veyra (GPL-3.0, github.com/Likely7/Veyra-NRVideo). Interface:\r\n\
-             Slint (GPL-3.0). Licences of everything included: licenses\\.\r\n\
+             VRV's page, with its source to read: https://github.com/K0NL/VRV-REBORN-MP\r\n\
+             Video engine: VRV's own. Interface: made with Slint (slint.dev). VRV's\r\n\
+             licence and those of everything in it: licenses\\.\r\n\
              {}Unofficial personal project; not affiliated with Crunchyroll or NVIDIA.\r\n",
             today(),
             if args.value("server").is_some() {
@@ -218,8 +188,8 @@ pub fn run(args: &Args) -> Result {
          Needs: Windows 10/11 x64, an NVIDIA RTX GPU with a current driver for the\r\n\
          NVIDIA effects (DLSS, RTX Video SR/HDR, VFG frame generation).\r\n\r\n\
          Your library, settings and logs live in %APPDATA%\\VRV-REBORN (per user).\r\n\r\n\
-         Video engine: Veyra (GPL-3.0, github.com/Likely7/Veyra-NRVideo). Interface:\r\n\
-         Slint (GPL-3.0). NVIDIA DLSS, RTX Video SDK and Video Effects (nvidia-vfx)\r\n\
+         Video engine: VRV's own. Interface: made with Slint (slint.dev). NVIDIA DLSS,\r\n\
+         RTX Video SDK and Video Effects (nvidia-vfx)\r\n\
          runtimes are under NVIDIA's licences (see licenses\\ and runtime_local\\licenses\\).\r\n\
          Personal use: don't redistribute this package.\r\n",
             today()

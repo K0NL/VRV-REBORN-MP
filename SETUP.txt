@@ -4,19 +4,23 @@ VRV (REBORN MP) - how to set it up
 What you need
 -------------
 - Windows 10 or 11, 64-bit (tested on Windows 11).
-- An NVIDIA GeForce RTX graphics card with a current NVIDIA driver (Game
-  Ready or Studio). VRV is built and tested on an RTX 5070.
+- For NVIDIA's effects (RTX Video, DLSS, frame generation): a GeForce RTX
+  graphics card with a current NVIDIA driver (Game Ready or Studio). Without
+  one VRV plays all the same, with its own upscaling, sharpening, denoising
+  and debanding on any graphics card. Built and tested on an RTX 5070.
 - Optional: Windows HDR turned on, for RTX Video HDR
   (Windows Settings > System > Display > Use HDR).
-- About 1 GB of free space: the app (about 140 MB with its media server),
+- About 1 GB of free space: the app (about 120 MB with its media server),
   plus NVIDIA's components (about 410 MB once installed; about 590 MB is
   downloaded once).
+- Videos in MKV, WebM, MP4, M4V or MOV files, in H.264, H.265 or AV1. AVI,
+  TS, WMV and FLV files don't play yet.
 - The media server alone doesn't need an NVIDIA card (see "Media server").
 
 What works on which card
 ------------------------
   RTX 20 / 30 series : RTX Video Super Resolution, RTX Video HDR, DLSS
-                       upscaling, DLAA and all of VRV's own effects.
+                       upscaling and all of VRV's own effects.
                        No NVIDIA frame generation.
   RTX 40 series      : all of the above, plus NVIDIA VFG frame generation
                        (2X-8X) and DLSS Frame Generation at 2X.
@@ -64,22 +68,17 @@ can't include them. VRV fetches them from NVIDIA for you:
 5. When all three show "Installed", click "Restart VRV now". The cards under
    "Video engine" in Settings turn green.
 
+The very first time you switch on one of NVIDIA's effects, it can take up to
+a minute until it's at work: NVIDIA's files are prepared for your card then.
+VRV says so meanwhile. After that it takes a few seconds.
+
 You don't strictly need the RTX Video SDK. Without it you still get DLSS,
 NVIDIA VFG frame generation and RTX Video Super Resolution "High bitrate" and
-"Streaming", which the Anime 144, Crisp and Veyra parity presets use. The SDK
-adds RTX Video HDR, the "Standard" RTX Video SR tiers and Smart SR.
+"Streaming", which the Anime 144, Crisp and Everything presets use. The SDK
+adds RTX Video HDR and the "Standard" RTX Video SR tiers.
 
 Every NVIDIA file is checked before it is used: it must carry NVIDIA's
 digital signature and match the exact version VRV was tested with.
-
-Optional, RTX 50 cards: DLSS NR (AI noise reduction). NVIDIA doesn't offer
-it for download, so VRV copies NVIDIA's signed nvngx_dlssnr.dll (310.8.0.0)
-from your PC: Settings > NVIDIA features > DLSS NR > "Copy from Veyra" (it
-finds a Veyra install), or "Add file..." for a copy elsewhere. Then in the
-player: Enhance > Picture > AI noise reduction. It costs more GPU time than
-Video denoise; with 4X frame generation and 4K upscaling it is at the edge
-of what an RTX 5070 does for 24 fps video.
-
 
 3. Add your shows
 -----------------
@@ -135,17 +134,24 @@ of what an RTX 5070 does for 24 fps video.
 --------------
 While a video plays, the strip at the top picks a preset (or press 1-5):
   Off          : the original picture.
-  Veyra parity : RTX Video SR (High bitrate, Ultra) to 4K, down to 1440p and
-                 NIS back up to 4K, denoise, RTX Video HDR, NVIDIA VFG 4X.
-                 RTX 40/50.
+  Everything   : RTX Video SR (High bitrate, Ultra) to 4K, sharpening,
+                 denoise, RTX Video HDR, NVIDIA VFG 4X. RTX 40/50.
   Anime 144    : RTX Video SR (High bitrate, Ultra) to 4K and NVIDIA VFG 6X
-                 (24 fps becomes 144 fps). RTX 40/50.
+                 (24 FPS becomes 144 FPS). RTX 40/50.
   Crisp        : RTX Video SR (High bitrate, Ultra) to 4K with light denoise,
                  no frame generation. Any RTX card.
   DLSS FG 4X   : RTX Video SR (Standard; needs the RTX Video SDK) and DLSS
                  Frame Generation 4X. RTX 50 only.
 Click "Enhance" (or press E) to change anything. Settings can be kept for
 every show or for one show.
+If the graphics card can't keep up with the frame generation, the multiplier
+goes down by itself, and up again when there's room.
+
+G-SYNC: Enhance > Motion > "G-SYNC / variable refresh". The line below it says
+whether it runs on the screen the video is on, and why not. VRV's full screen
+is a window without a frame. If NVIDIA's driver lets programs use G-SYNC in
+full screen only, click "Allow G-SYNC in a window" there once and restart VRV;
+"Restore driver setting" takes that back.
 
 
 Media server (optional)
@@ -173,16 +179,18 @@ another PC on your home network. It's off until you turn it on.
    an NVIDIA, Intel or AMD graphics card, else with Windows' own encoder.
 5. RTX: with VRV's NVIDIA setup done (part 2), the player's "Quality and
    speed" menu on the device offers RTX looks: upscaling and more FPS, made
-   by this PC while you watch. The server's own Settings page has the main switch, a switch
-   for each half, and "RTX overnight", which makes the next episodes ahead
-   while nobody uses the PC.
+   by this PC while you watch. The server's own Settings page has the main
+   switch, a switch for each half, and "RTX overnight", which makes the next
+   episodes ahead while nobody uses the PC.
 6. Torrents and search plugins work there too, through one network adapter
    that you choose on its Settings page. Until you have chosen one, nothing
    is searched or downloaded.
 7. On a PC that only serves (it needs no NVIDIA card): install VRV there and
    start "VRV Server" from the Start menu. Add your folders on its Settings
    page.
-8. Away from home: use a private network of your own such as Tailscale on
+8. A picture of your own behind its pages: choose one in its Settings >
+   Background, from the device you're on, or take the one VRV has.
+9. Away from home: use a private network of your own such as Tailscale on
    both devices. Don't open a port for it in your router: at home the pages
    aren't encrypted.
 The server is a program of its own with its own licence, in
@@ -250,27 +258,33 @@ Discover
    themoviedb.org > Settings > API), paste it in Settings > Show info.
 
 
-Rename to AniList names
------------------------
-Settings > Library > "Rename..." (or "Rename to AniList names..." in the
-"..." menu on a show's page) gives your shows' folders and episode files
-the names AniList has for them:
-  a show's folder      Title (Year)
+Rename files
+------------
+Settings > Library > "Rename..." (or "Rename files..." in the "..." menu on
+a show's page) gives all your episodes one form of name:
+  a show's folder      Show (2020)
   its season folders   Season 02
-  its episodes         Title - S02E05 - Episode title.mkv
+  its episodes         Episode name - Show - S02E05.mkv
+                       (The Day I Became a Shinigami - Bleach - S01E01.mkv)
 Subtitle files named after an episode follow it. Nothing is moved to
-another folder.
+another folder. The names come from what the show was matched to, on
+AniList or TMDB; when a file's own name says something else for the
+episode, that stays. An episode whose name nobody knows becomes
+"Show - S02E05.mkv". Films keep their names.
 1. The window lists every change first. Tick the shows you want, then click
    "Rename". A show whose match looks wrong starts unticked and says why
-   (more episodes than AniList lists, another year in the folder's name,
+   (more episodes than there are of it, another year in the folder's name,
    episode titles that don't fit): fix its match first ("..." menu on
    its page > "Fix the AniList match...").
-2. An episode keeps the title its file has when AniList has none. Specials
-   and extras, files named for another show, files a torrent is using and
-   names that are right already are left alone.
+2. Specials and extras, files named for another show and names that are
+   right already are left alone. A torrent's files keep their names as long
+   as it's in Downloads: take it off the list first (the files stay).
+   VRV sorts episodes by number; Windows' folders sort by the first
+   letters, so there they stand in the order of their names.
 3. Your watch progress, settings and matches stay with the files. "Undo
    last rename" puts every name back.
-4. Films and TV folders (their info comes from TMDB) are left out.
+4. The media server's pages have the same: "Rename files..." in its
+   Settings, and on each show's page.
 
 
 Your own background
@@ -311,6 +325,7 @@ right, click the picture, or press Esc.
 
 Troubleshooting
 ---------------
+- "VRV doesn't play this kind of file yet": it's an AVI, TS, WMV or FLV file.
 - "VRV can't write to ..." during the NVIDIA setup: VRV was installed for
   all users (in Program Files). Reinstall it for your account only (the
   default), or start VRV once as administrator to run the setup.

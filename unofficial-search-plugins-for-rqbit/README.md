@@ -53,4 +53,4 @@ The format is at the top of [`crates/search/src/site.rs`](../crates/search/src/s
 - `nyaasi.toml` uses the same search address and table cells as the qBittorrent search plugin `nyaasi.py` (v1.3) by Joost Bremmer.
 - The files in `imdb-addons/` read the public Stremio stream answers of Torrentio, Comet and StremThru Torz, and look titles up in Stremio's Cinemeta catalog.
 
-The descriptions are part of this repository and under its licence, GPL-3.0.
+The descriptions in this folder are under the [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html); VRV itself has a [licence of its own](../LICENSE).

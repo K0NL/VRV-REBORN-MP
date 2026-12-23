@@ -8,9 +8,9 @@
 /screenshots-review/
 /PLAN.md
 
-# Upstream Veyra checkout used as a reference (the build uses C:\anime-build\veyra
-# with veyra-patch/vrv-veyra.patch applied)
-/engine/veyra/
+# The media server's RTX program is a part of the engine, whose source isn't
+# published here (see README.md, Licence)
+/crates/enhance/
 
 # NVIDIA runtime files are never committed: the app downloads them from NVIDIA
 runtime_local/

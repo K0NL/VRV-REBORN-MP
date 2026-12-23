@@ -3,7 +3,7 @@
 //!
 //! A torrent file still downloading plays through the engine's local stream:
 //! VRV keeps the file's path as its identity (resume, library, up next) and
-//! gives Veyra the stream's URL. Files of a torrent you didn't choose exist on
+//! gives the player the stream's URL. Files of a torrent you didn't choose exist on
 //! disk too (rqbit creates every file, empty), so the library hides them.
 //!
 //! Stream mode plays a torrent without keeping it: the engine fetches into a

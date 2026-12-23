@@ -35,6 +35,8 @@ pub fn neutral_paths(source: &Path, name: &str) -> String {
     put(home("CARGO_HOME", ".cargo").map(|p| p.join("registry").join("src")), "crates");
     put(home("RUSTUP_HOME", ".rustup").map(|p| p.join("toolchains")), "rust");
     put(Some(source.to_path_buf()), name);
+    // VRV's engine lies beside the app.
+    put(source.parent().map(|p| p.join("vrv-engine")), "vrv-engine");
     // What cargo separates flags with, so a path may have spaces.
     flags.join("\u{1f}")
 }

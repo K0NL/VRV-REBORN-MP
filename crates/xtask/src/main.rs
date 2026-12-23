@@ -1,26 +1,20 @@
-//! VRV build tasks, in Rust (replaces the PowerShell/Python scripts).
+//! VRV build tasks.
 //!
-//!   cargo xtask deps [ffmpeg|dovi]           Veyra's third-party libraries (vcpkg FFmpeg/libass, libdovi)
-//!   cargo xtask engine [--targets a,b] [--reconfigure] [--shaders]
-//!                                            build Veyra's engine and the veyra_capi bridge
 //!   cargo xtask runtimes [--rtx-sdk-zip F] [--vfx-wheel F]
-//!                                            install + verify the NVIDIA runtimes, NGX identity
+//!                                            install + check NVIDIA's own parts
 //!   cargo xtask icon                         render ui/brand/vrv.ico and icon-256.png
 //!   cargo xtask package [--installer]        stage the app folder (+ Inno Setup installer)
 //!       --public  without NVIDIA's files     --version 2026.12.22
 //!       --server <folder>  puts VRV Server in  --out <folder>
-//!   cargo xtask testplayer [video] [--preset 0-4]
+//!       --trial   a build that can be a test version (crates/vrv/src/trial.rs)
 //!
-//! Common option: --root <dir> (default C:\anime-build, the Veyra build tree).
-//! External tools are still what they were: git, vcpkg, CMake/Ninja/MSVC,
-//! Inno Setup; this program drives them.
-mod deps;
-mod engine;
+//! Common option: --root <dir> (default C:\anime-build: what isn't in the
+//! repository is there).
 mod icon;
 mod msvc;
+mod notices;
 mod package;
 mod runtimes;
-mod testplayer;
 mod util;
 
 use std::path::PathBuf;
@@ -66,18 +60,15 @@ impl Args {
 fn main() {
     let mut raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.is_empty() {
-        eprintln!("usage: cargo xtask <deps|engine|runtimes|icon|package|testplayer> [options]  (see crates/xtask/src/main.rs)");
+        eprintln!("usage: cargo xtask <runtimes|icon|package> [options]  (see crates/xtask/src/main.rs)");
         std::process::exit(2);
     }
     let task = raw.remove(0);
-    let args = Args::parse(raw, &["root", "targets", "rtx-sdk-zip", "vfx-wheel", "out", "preset", "version", "server"]);
+    let args = Args::parse(raw, &["root", "rtx-sdk-zip", "vfx-wheel", "out", "version", "server"]);
     let result = match task.as_str() {
-        "deps" => deps::run(&args),
-        "engine" => engine::run(&args),
         "runtimes" => runtimes::run(&args),
         "icon" => icon::run(&args),
         "package" => package::run(&args),
-        "testplayer" => testplayer::run(&args),
         other => Err(format!("unknown task `{other}`")),
     };
     if let Err(e) = result {

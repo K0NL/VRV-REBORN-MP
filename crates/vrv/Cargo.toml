@@ -3,7 +3,7 @@ name = "vrv"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "VRV (REBORN MP): native Slint UI over Veyra's enhancement engine"
+description = "VRV (REBORN MP): a player for anime, films and TV with a video engine of its own"
 
 [[bin]]
 name = "vrv-reborn"
@@ -13,9 +13,13 @@ path = "src/main.rs"
 # Only for tests: the pages drawn without the graphics card, so pictures of
 # them can be taken on a desktop nobody sees (SLINT_BACKEND=winit-software).
 unseen = ["slint/renderer-software"]
+# Only for builds to try out: beside a file `test-version.txt` VRV keeps
+# everything in a folder of its own (src/trial.rs).
+trial = []
 
 [dependencies]
-player = { path = "../player" }
+# VRV's video engine. Its source isn't in this repository.
+player = { path = "../../../vrv-engine/crates/player" }
 slint = { version = "1.19.1", default-features = false, features = [
     "std", "compat-1-2", "backend-winit", "renderer-femtovg", "raw-window-handle-06",
     # The fullscreen controls' window is owned by the main window, off the
@@ -25,6 +29,8 @@ slint = { version = "1.19.1", default-features = false, features = [
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 windows = { version = "0.62.2", features = [
+    # The screens' names (src/gsync.rs).
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
@@ -36,6 +42,10 @@ windows = { version = "0.62.2", features = [
     # WM_COPYDATA: a second VRV hands its files to the one open (src/shell.rs).
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    # What else the graphics card has to do (src/card.rs); the screen and the
+    # PC kept awake while a video plays (src/awake.rs).
+    "Win32_System_Performance",
+    "Win32_System_Power",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -49,12 +59,9 @@ nvsetup = { path = "../nvsetup" }
 torrent = { path = "../torrent" }
 search = { path = "../search" }
 anyhow = "1"
-# Read-only NVAPI display list (src/nvdisplays.rs), the library folder
-# watcher (src/watch.rs), keep-awake and power throttling while playing
-# (src/power.rs), GPU utilisation counters (src/gpu_load.rs), the stats'
-# processor and graphics card (src/sensors.rs) and the OBS
-# check for the GPU priority (src/obs.rs).
-windows-sys = { version = "0.61", features = ["Wdk_Graphics_Direct3D", "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_System_Power", "Win32_System_Performance", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation"] }
+# The library folders' watcher (src/watch.rs), one VRV per data folder
+# (src/shell.rs), and how hard the PC works (src/sensors.rs).
+windows-sys = { version = "0.61", features = ["Wdk_Graphics_Direct3D", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_System_Performance", "Win32_System_SystemInformation"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

@@ -1,22 +1,16 @@
-//! The NVIDIA runtime components Veyra's engine loads, and how VRV installs
-//! them. NVIDIA licenses them separately, so VRV doesn't ship them: the app
-//! (Settings → NVIDIA features) and `cargo xtask runtimes` fetch them from
-//! NVIDIA and install them with this crate.
+//! NVIDIA's own parts for VRV's effects, and how VRV installs them. NVIDIA
+//! licenses them separately, so VRV doesn't ship them: the app (Settings →
+//! NVIDIA features) and `cargo xtask runtimes` fetch them from NVIDIA.
 //!
 //!   DLSS 310.9.16        NVIDIA's GitHub (github.com/NVIDIA/DLSS @ 9981c635)
 //!   nvidia-vfx 0.2.0.0   NVIDIA's package server (pypi.nvidia.com)
 //!   RTX Video SDK 1.1.0  developer.nvidia.com: NVIDIA asks for a (free) NVIDIA
 //!                        Developer sign-in before the download, so the user
 //!                        downloads the zip and VRV installs it from there.
-//!   DLSS NR 310.8.0.0    not offered for download by NVIDIA: VRV copies the
-//!                        signed file from a copy on this PC (Veyra's release
-//!                        carries it). RTX 50 only; see `install_nr`.
 //!
-//! Files go where Veyra looks (src/base/RuntimePaths.cpp):
-//! <root>\runtime_local\nvidia, <root> being the first of the exe's folder and
-//! its parents that holds runtime_local. Every file must carry a valid NVIDIA
-//! Authenticode signature and match the SHA-256 pinned below: the builds
-//! Veyra's runtime lock lists and VRV was tested with.
+//! They go into <VRV's folder>\runtime_local\nvidia, where the engine looks.
+//! Every file must carry a valid NVIDIA Authenticode signature and match the
+//! SHA-256 below: the builds VRV was tested with.
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,9 +53,9 @@ impl Part {
     /// What it turns on in VRV.
     pub fn unlocks(self) -> &'static str {
         match self {
-            Part::Dlss => "DLSS upscaling, DLAA anti-aliasing, DLSS Frame Generation",
+            Part::Dlss => "DLSS upscaling, DLSS Frame Generation",
             Part::Vfx => "NVIDIA VFG frame generation, RTX Video SR High bitrate / Streaming",
-            Part::RtxSdk => "RTX Video Super Resolution (Standard), Smart SR, RTX Video HDR",
+            Part::RtxSdk => "RTX Video Super Resolution (Standard), RTX Video HDR",
         }
     }
 
@@ -105,7 +99,7 @@ const DLSS: [Pin; 3] = [
     Pin { from: "nvngx_dlssd.dll", to: "nvngx_dlssd.dll", size: 48_343_664, sha: "B49435AE346F227FEAFE7BBE937D88277EA0EE7323975EC06488F377FDB46CEE" },
 ];
 
-// The 9 NPP libraries in the wheel are left out, as Veyra does.
+// The wheel's NPP libraries (9 of them) aren't needed for these effects.
 const VFX: [Pin; 7] = [
     Pin { from: "nvvfx/libs/NVVideoEffects.dll", to: r"vfg\NVVideoEffects.dll", size: 104_560, sha: "C6B042FC57BDB6BEA88C9C52CB951582377D3F1643ACF52A52D197195A1EA8F4" },
     Pin { from: "nvvfx/libs/NVCVImage.dll", to: r"vfg\NVCVImage.dll", size: 2_694_256, sha: "689A64586C804468127647B7ED24ACC36A9A9780502FFE95AD11AA4FE3286A39" },
@@ -122,63 +116,10 @@ const SDK: [Pin; 2] = [
     Pin { from: "bin/Windows/x64/rel/nvngx_truehdr.dll", to: "nvngx_truehdr.dll", size: 3_955_752, sha: "9A80575F247190C05FE80EAC0C4BAA1D0D4D932348F26808310B5EC4BF9EEB4B" },
 ];
 
-/// DLSS NR, the DLSS 5 neural noise reduction Veyra runs as "NR": NVIDIA's
-/// signed 310.8.0.0 build (the one Veyra's runtime lock pins), in the slot
-/// Veyra's engine reads for NVIDIA's original. The community-modified builds
-/// (unsigned, or with a broken signature) are refused like any other file.
-const NR: Pin = Pin { from: "nvngx_dlssnr.dll", to: r"nr-original\nvngx_dlssnr.dll", size: 165_840_496, sha: "E16BCF15E16E13F527491CDF7845B2FE6521A738D8F7C9C721866A8496E1FC8E" };
-
-/// DLSS NR is in place with its expected size (checked when installed).
-pub fn nr_installed(root: &Path) -> bool {
-    std::fs::metadata(nvidia_dir(root).join(NR.to)).is_ok_and(|m| m.len() == NR.size)
-}
-
-/// NVIDIA's DLSS NR in a Veyra install on this PC, newest version first:
-/// <local app data>\Programs\Veyra (NVIDIA)\versions\<v>\runtime\experimental\nr-original.
-/// Only the size is looked at here; installing checks the rest.
-pub fn find_nr(local_app_data: &Path) -> Option<PathBuf> {
-    let versions = local_app_data.join(r"Programs\Veyra (NVIDIA)\versions");
-    let key = |p: &Path| -> Vec<u32> {
-        p.file_name().map(|n| n.to_string_lossy().split('.').map(|x| x.parse().unwrap_or(0)).collect()).unwrap_or_default()
-    };
-    let mut found: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(&versions)
-        .ok()?
-        .flatten()
-        .map(|e| (key(&e.path()), e.path().join(r"runtime\experimental\nr-original\nvngx_dlssnr.dll")))
-        .filter(|(_, f)| std::fs::metadata(f).is_ok_and(|m| m.len() == NR.size))
-        .collect();
-    found.sort();
-    found.pop().map(|f| f.1)
-}
-
-/// Installs DLSS NR from a copy on this PC: the same checks as every NVIDIA
-/// file (size, pinned SHA-256, NVIDIA's signature), then into nr-original.
-pub fn install_nr(root: &Path, src: &Path) -> Result {
-    place(root, &NR, src).map_err(|e| {
-        if e.contains("SHA-256") {
-            format!("this isn't NVIDIA's signed DLSS NR 310.8.0.0, the build VRV uses (community-modified builds aren't accepted) ({e})")
-        } else {
-            e
-        }
-    })?;
-    let _ = write_manifest(root);
-    Ok(())
-}
-
-/// Veyra's applicationRoot(): the first of `exe_dir` and up to five parents
-/// that holds runtime_local; `exe_dir` itself when none does.
+/// The folder VRV belongs to: the program's own, or one above it (five at
+/// most) that has a runtime_local, as when it's built from source.
 pub fn app_root(exe_dir: &Path) -> PathBuf {
-    let mut candidate = exe_dir.to_path_buf();
-    for _ in 0..6 {
-        if candidate.join("runtime_local").exists() {
-            return candidate;
-        }
-        match candidate.parent() {
-            Some(p) if p != candidate => candidate = p.to_path_buf(),
-            _ => break,
-        }
-    }
-    exe_dir.to_path_buf()
+    exe_dir.ancestors().take(6).find(|d| d.join("runtime_local").is_dir()).unwrap_or(exe_dir).to_path_buf()
 }
 
 pub fn nvidia_dir(root: &Path) -> PathBuf {
@@ -315,30 +256,6 @@ pub fn find_sdk_zip(dir: &Path) -> Option<PathBuf> {
     found.pop().map(|f| f.1)
 }
 
-/// NGX project identity (as Veyra's scripts/stage-runtime.ps1): every NGX
-/// feature (DLSS SR/FG, DLAA, RTX Video HDR) reads it before it starts;
-/// without it Veyra turns SR off ("ngx-local.json missing"). Created once,
-/// with a random project id per install.
-pub fn ensure_ngx_identity(root: &Path) -> Result {
-    let ngx = root.join(r"runtime_local\config\ngx-local.json");
-    if ngx.is_file() {
-        return Ok(());
-    }
-    mkdir(ngx.parent().unwrap())?;
-    let id = windows::core::GUID::new().map_err(|e| e.to_string())?;
-    let id = format!(
-        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{}",
-        id.data1,
-        id.data2,
-        id.data3,
-        id.data4[0],
-        id.data4[1],
-        id.data4[2..].iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "ngxProjectId": id, "engineType": "custom", "engineVersion": "VRV-REBORN-MP-1.0" })).unwrap();
-    std::fs::write(&ngx, text).map_err(|e| format!("{}: {e}", ngx.display()))
-}
-
 /// runtime_local\vrv-runtime-manifest.json: what is installed, from where.
 pub fn write_manifest(root: &Path) -> Result {
     let dir = nvidia_dir(root);
@@ -356,16 +273,6 @@ pub fn write_manifest(root: &Path) -> Result {
                 }));
             }
         }
-    }
-    if nr_installed(root) {
-        files.push(serde_json::json!({
-            "file": format!(r"nvidia\{}", NR.to),
-            "version": sign::file_version(&dir.join(NR.to)).unwrap_or_default(),
-            "size": NR.size,
-            "sha256": NR.sha,
-            "signer": "NVIDIA Corporation",
-            "source": "a copy on this PC (NVIDIA doesn't offer DLSS NR for download)",
-        }));
     }
     let doc = serde_json::json!({
         "sources": [
@@ -584,47 +491,6 @@ pub mod sign {
 mod tests {
     use super::*;
 
-    /// DLSS NR: a Veyra install's copy is found by size, newest version
-    /// first; a file that isn't NVIDIA's signed 310.8.0.0 is refused.
-    #[test]
-    fn dlss_nr_found_and_checked() {
-        let base = std::env::temp_dir().join(format!("nvsetup-nr-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(find_nr(&base), None);
-        for v in ["2.2.2", "2.10.0", "1.9.0"] {
-            let dir = base.join(format!(r"Programs\Veyra (NVIDIA)\versions\{v}\runtime\experimental\nr-original"));
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::File::create(dir.join("nvngx_dlssnr.dll")).unwrap().set_len(NR.size).unwrap();
-        }
-        let wrong = base.join(r"Programs\Veyra (NVIDIA)\versions\3.0.0\runtime\experimental\nr-original");
-        std::fs::create_dir_all(&wrong).unwrap();
-        std::fs::write(wrong.join("nvngx_dlssnr.dll"), b"too small").unwrap();
-        let found = find_nr(&base).expect("found");
-        assert!(found.to_string_lossy().contains(r"\2.10.0\"), "{}", found.display());
-        // Right size, wrong content: refused, nothing installed.
-        let root = base.join("vrv");
-        let e = install_nr(&root, &found).unwrap_err();
-        assert!(e.contains("isn't NVIDIA's signed DLSS NR 310.8.0.0"), "{e}");
-        assert!(!nr_installed(&root));
-        let _ = std::fs::remove_dir_all(base);
-    }
-
-    /// The real file, when this PC has it: installs into a temp root.
-    /// Run: cargo test -p nvsetup real_dlss_nr -- --ignored  (VRV_TEST_NR=<nvngx_dlssnr.dll>)
-    #[test]
-    #[ignore]
-    fn real_dlss_nr() {
-        let src = std::env::var("VRV_TEST_NR").map(PathBuf::from).ok().or_else(|| find_nr(&PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()))).expect("a DLSS NR file");
-        let root = std::env::temp_dir().join(format!("nvsetup-nr-real-{}", std::process::id()));
-        install_nr(&root, &src).unwrap();
-        assert!(nr_installed(&root));
-        let manifest = std::fs::read_to_string(root.join(r"runtime_local\vrv-runtime-manifest.json")).unwrap();
-        // NVIDIA writes this file's FileVersion with commas ("310,8,0,0").
-        assert!(manifest.contains("nr-original") && (manifest.contains("310,8,0,0") || manifest.contains("310.8.0.0")), "{manifest}");
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// A Windows system file is validly signed; an unsigned file is rejected.
     #[test]
     fn authenticode_and_version() {
         let ntdll = Path::new(r"C:\Windows\System32\ntdll.dll");
@@ -638,7 +504,7 @@ mod tests {
         let _ = std::fs::remove_file(tmp);
     }
 
-    /// Veyra's root rule: the nearest folder (up to 5 parents) holding runtime_local.
+    /// The nearest folder (up to 5 above) with a runtime_local.
     #[test]
     fn app_root_rule() {
         let base = std::env::temp_dir().join(format!("nvsetup-root-{}", std::process::id()));

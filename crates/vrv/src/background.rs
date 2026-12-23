@@ -25,12 +25,23 @@ fn pixels(img: &image::RgbImage) -> SharedPixelBuffer<Rgba8Pixel> {
     SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height())
 }
 
+/// A picture by what it is, not by its extension, turned the way it was taken
+/// (a phone writes down how it was held).
+fn read(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut d = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+    let turned = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(d)?;
+    img.apply_orientation(turned);
+    Ok(img)
+}
+
 /// Reads the picture at `source` (by what it is, not by its extension),
 /// scales it down to MAX_EDGE on its longer side, and saves it as VRV's
 /// background. The original isn't touched.
 pub fn save(source: &Path, data_dir: &Path) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
     let bytes = std::fs::read(source).map_err(|e| format!("Couldn't open the picture: {e}"))?;
-    let img = image::load_from_memory(&bytes).map_err(|_| "VRV can't read this picture. JPEG, PNG and WebP work.".to_string())?;
+    let img = read(&bytes).map_err(|_| "VRV can't read this picture. JPEG, PNG and WebP work.".to_string())?;
     let img = if img.width().max(img.height()) > MAX_EDGE { img.resize(MAX_EDGE, MAX_EDGE, image::imageops::FilterType::Lanczos3) } else { img };
     let rgb = img.into_rgb8();
     if rgb.width() == 0 || rgb.height() == 0 {
@@ -72,6 +83,19 @@ pub fn dim(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_is_turned_the_right_way() {
+        let mut plain = Vec::new();
+        image::RgbImage::from_fn(60, 40, |x, _| image::Rgb(if x < 30 { [255, 0, 0] } else { [0, 0, 255] })).write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut plain, 95)).unwrap();
+        // Its Exif says 6: turn it a quarter to the right.
+        let exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let head = [&[0xFF, 0xE1][..], &(exif.len() as u16 + 2).to_be_bytes(), exif].concat();
+        let img = read(&[&plain[..2], &head, &plain[2..]].concat()).unwrap().into_rgb8();
+        assert_eq!((img.width(), img.height()), (40, 60));
+        assert!(img.get_pixel(20, 10)[0] > 200 && img.get_pixel(20, 50)[2] > 200);
+        assert_eq!(read(&plain).unwrap().width(), 60);
+    }
 
     #[test]
     fn keeps_a_scaled_copy_and_resets() {

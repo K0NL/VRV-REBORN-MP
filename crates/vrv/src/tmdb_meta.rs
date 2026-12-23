@@ -105,22 +105,37 @@ pub fn ep_key(season: u32, episode: u32) -> u32 {
     season.min(u32::MAX / SEASON - 1) * SEASON + episode.min(SEASON - 1)
 }
 
+/// The same back again.
+pub fn season_and_episode(key: u32) -> (u32, u32) {
+    (key / SEASON, key % SEASON)
+}
+
 /// Where a file's episode is on TMDB, (season, episode): the season its
 /// name gives (S02E05), else its folder's (Season 2), else the first. TMDB
 /// numbers each season from 1, so an episode numbered past its season's
 /// count goes on into the next ones ("Show - 15" is S02E08 when season 1 has
-/// 7; "Season 2\Show - 15" too).
+/// 7; "Season 2\Show - 15" too). A name that gives a season means that one,
+/// as long as TMDB has none after it: it can be an episode behind. Else
+/// "S02E15" is that S02E08, too, and where others call one season what TMDB
+/// has as several, "S01E063" is the first of season 2.
 pub fn place(file_season: Option<u32>, folder_season: Option<u32>, number: u32, seasons: &[(u32, u32)]) -> (u32, u32) {
-    if let Some(s) = file_season {
-        return (s, number);
-    }
     let mut regular: Vec<(u32, u32)> = seasons.iter().copied().filter(|x| x.0 > 0).collect();
     regular.sort_unstable();
-    match folder_season {
+    match file_season.or(folder_season) {
         Some(s) => match seasons.iter().find(|x| x.0 == s).map(|x| x.1) {
-            Some(count) if number > count => {
+            Some(count) if s > 0 && number > count && (file_season.is_none() || regular.last().is_some_and(|x| x.0 > s)) => {
                 let before: u32 = regular.iter().filter(|x| x.0 < s).map(|x| x.1).sum();
-                if number > before && number - before <= count { (s, number - before) } else { (s, number) }
+                if number > before && number - before <= count {
+                    return (s, number - before);
+                }
+                let mut n = number - count;
+                for &(next, count) in regular.iter().filter(|x| x.0 > s && file_season.is_some()) {
+                    if n <= count {
+                        return (next, n);
+                    }
+                    n -= count;
+                }
+                (s, number)
             }
             _ => (s, number),
         },
@@ -181,7 +196,10 @@ pub fn folder_of(key: &str, files: &[(String, Option<u32>)], roots: &[String]) -
     // The name: the folder's; a season's or a kind's folder ("Season 2",
     // "Specials") gives the folder's above; a library folder itself, its one
     // file's (several films loose in it aren't one title).
-    let from_files = || videos.first().map(|(f, _)| library::release_show_name(f)).unwrap_or_default();
+    let from_files = || {
+        let stems: Vec<String> = videos.iter().map(|(f, _)| stem(f)).collect();
+        library::shared_show(stems.iter().map(String::as_str)).or(videos.first().map(|(f, _)| library::release_show_name(f))).unwrap_or_default()
+    };
     let source = if is_root(key) {
         if videos.len() == 1 { stem(&videos[0].0) } else { String::new() }
     } else if crate::series::is_generic(&own) {
@@ -566,7 +584,7 @@ fn build(get: Get, download: Download, cache_dir: &Path, f: &Folder, id: Id, que
                 total += count;
                 for e in tmdb::episodes_from(&sv) {
                     let k = ep_key(s, e.number);
-                    let real = crate::rename::real_title(&e.name);
+                    let real = crate::names::real_title(&e.name);
                     if real {
                         m.episode_titles.insert(k, e.name.clone());
                     }
@@ -838,6 +856,10 @@ mod tests {
             &roots,
         );
         assert_eq!((f.name.as_str(), f.year, f.kinds.as_slice()), ("Apollo 13", Some(1995), &[Kind::Movie][..]));
+        // A season's folder right in the library: its files name the show,
+        // with the episodes' titles in front.
+        let f = folder_of("F:\\TV\\Season 1", &files(&["F:\\TV\\Season 1\\Pilot - Breaking Bad - S01E01.mkv", "F:\\TV\\Season 1\\Cat's in the Bag... - Breaking Bad - S01E02.mkv"]), &roots);
+        assert_eq!((f.name.as_str(), f.season, f.episodes.len()), ("Breaking Bad", Some(1), 2));
         // A season's release.
         let f = folder_of(
             "F:\\TV\\Breaking.Bad.S01.1080p.BluRay.x265-RARBG",
@@ -872,6 +894,10 @@ mod tests {
         assert_eq!(place(None, None, 20, &seasons), (2, 13));
         assert_eq!(place(None, None, 21, &seasons), (3, 1));
         assert_eq!(place(None, Some(2), 15, &seasons), (2, 8));
+        // The same with a season in the file's name, when that one is over...
+        assert_eq!([(1, 8), (2, 15), (1, 21), (1, 99)].map(|(s, n)| place(Some(s), None, n, &seasons)), [(2, 1), (2, 8), (3, 1), (1, 99)]);
+        // ... and not while TMDB may be behind, nor for specials.
+        assert_eq!([(3, 22), (0, 99), (7, 2)].map(|(s, n)| place(Some(s), None, n, &seasons)), [(3, 22), (0, 99), (7, 2)]);
         // Past every season, or seasons not known yet: as numbered.
         assert_eq!(place(None, None, 99, &seasons), (1, 99));
         assert_eq!(place(None, None, 9, &[]), (1, 9));

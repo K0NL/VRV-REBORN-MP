@@ -4,10 +4,10 @@
 pub mod cache;
 mod deleted;
 mod engine;
-mod mkv;
 pub mod http;
 pub mod natpmp;
 pub mod net;
 mod stream;
 
+pub use deleted::held;
 pub use engine::{Config, Engine, FileEntry, FileStatus, Id, Listing, State, Status, Streamed, Trim};

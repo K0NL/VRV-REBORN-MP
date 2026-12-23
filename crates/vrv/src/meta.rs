@@ -192,6 +192,10 @@ pub struct MetaStore {
     pub enabled: bool,
     #[serde(default)]
     pub shows: BTreeMap<String, ShowMeta>,
+    /// Episodes' titles that only their files' names had, before those were
+    /// renamed (rename.rs): by the file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub titles: BTreeMap<String, String>,
     #[serde(skip)]
     path: PathBuf,
     #[serde(skip)]
@@ -652,7 +656,7 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
         let raw = e.get("title").and_then(Value::as_str).unwrap_or("");
         if let Some((n, t)) = parse_episode_title(raw).filter(|(n, _)| !listed.iter().any(|(x, ..)| x == n)) {
             let thumb = e.get("thumbnail").and_then(Value::as_str).map(String::from);
-            listed.push((n, Some(t).filter(|t| crate::rename::real_title(t)), thumb));
+            listed.push((n, Some(t).filter(|t| crate::names::real_title(t)), thumb));
         }
     }
 
@@ -674,7 +678,7 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
         names.entry(k.n).or_default().extend(k.names.iter().cloned());
     }
     for e in &mal {
-        names.entry(e.n).or_default().extend([&e.title, &e.title_romaji].into_iter().filter(|t| crate::rename::real_title(t)).cloned());
+        names.entry(e.n).or_default().extend([&e.title, &e.title_romaji].into_iter().filter(|t| crate::names::real_title(t)).cloned());
     }
     let ours: Vec<(u32, &str)> = listed.iter().filter_map(|(n, t, _)| t.as_deref().map(|t| (*n, t))).collect();
     let check = list_check(&ours, &names);
@@ -708,7 +712,7 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
         }
     }
     for e in &mal {
-        if crate::rename::real_title(&e.title) {
+        if crate::names::real_title(&e.title) {
             episode_titles.entry(e.n).or_insert_with(|| e.title.clone());
         }
     }
@@ -727,7 +731,7 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
     }
     for e in mal {
         let i = episode_info.entry(e.n).or_default();
-        if i.title.is_empty() && crate::rename::real_title(&e.title) {
+        if i.title.is_empty() && crate::names::real_title(&e.title) {
             i.title = e.title;
         }
         if i.title_ja.is_empty() {
@@ -815,10 +819,10 @@ fn kitsu_episodes(agent: &ureq::Agent, kitsu_id: &str) -> Vec<KitsuEpisode> {
             let t = |k: &str| titles.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
             let mut title = s("canonicalTitle");
             // Kitsu fills missing titles with "Episode 12": not a real title.
-            if !crate::rename::real_title(&title) {
+            if !crate::names::real_title(&title) {
                 title.clear();
             }
-            let mut names: Vec<String> = [title.clone(), t("en"), t("en_us"), t("en_jp")].into_iter().filter(|n| crate::rename::real_title(n)).collect();
+            let mut names: Vec<String> = [title.clone(), t("en"), t("en_us"), t("en_jp")].into_iter().filter(|n| crate::names::real_title(n)).collect();
             names.sort();
             names.dedup();
             let synopsis = if s("synopsis").is_empty() { s("description") } else { s("synopsis") };
@@ -1061,7 +1065,7 @@ mod details_tests {
         assert_eq!(eps.len(), 12);
         assert_eq!(eps[0].n, 1);
         assert!(eps[0].aired.starts_with("2015-01"), "{}", eps[0].aired);
-        assert!(!crate::rename::alike(&eps[0].title, "Tragedy"), "{}", eps[0].title);
+        assert!(!crate::names::alike(&eps[0].title, "Tragedy"), "{}", eps[0].title);
     }
 
     /// Jikan's answer as its published API spec describes it (api-docs.json:

@@ -229,15 +229,18 @@ pub fn wanted(key: &str, files: &[(&str, Option<u32>)], roots: &[String]) -> Wan
     w.year = said.year;
     w.kind = w.kind.or(said.kind);
 
-    // What most of the files are called.
-    let named: Vec<Said> = files
+    // What most of the files are called; of "Title - Show - S01E05" only what
+    // follows the title, which can say anything ("The Movie, Part 2").
+    let stems: Vec<String> = files.iter().map(|(f, _)| Path::new(f).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+    let shared = library::shared_show(stems.iter().map(String::as_str));
+    let named: Vec<Said> = stems
         .iter()
-        .map(|(f, _)| (*f, Path::new(f).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()))
-        .filter(|(_, s)| !crate::meta::leads_with_episode(&clean_title(s)))
-        .map(|(f, s)| {
+        .map(|s| library::untitled(s, shared.as_deref()))
+        .filter(|s| !crate::meta::leads_with_episode(&clean_title(s)))
+        .map(|s| {
             // Everything up to the episode, then what that says.
-            let show = read(&s);
-            let short = read(&release_show_name(f));
+            let show = read(s);
+            let short = read(&release_show_name(&format!("{s}.mkv")));
             Said { name: if short.name.chars().count() < show.name.chars().count() { short.name } else { show.name }, season: show.season, part: show.part, year: show.year, kind: show.kind }
         })
         .collect();
@@ -613,6 +616,11 @@ mod tests {
         assert_eq!(q("E:\\Tv\\Call.of.the.Night.S02.1080p.BluRay.Dual-Audio.Opus.2.0.x265-YURASUKA", &["a\\Call.of.the.Night.S02E01.1080p.BluRay.x265-YURASUKA.mkv", "a\\Call.of.the.Night.S02E02.1080p.BluRay.x265-YURASUKA.mkv"]), ("Call of the Night Season 2".into(), None));
         assert_eq!(q("E:\\Tv\\[Judas] Hunter x Hunter (2011) - Episodes 001-148", &["a\\[Judas] Hunter x Hunter - 001.mkv", "a\\[Judas] Hunter x Hunter - 002.mkv"]), ("Hunter x Hunter".into(), Some(2011)));
         assert_eq!(q("E:\\Tv\\[Judas] Rurouni Kenshin (2023) (Season 01) [1080p][HEVC x265 10bit][Dual-Audio]", &[]), ("Rurouni Kenshin".into(), Some(2023)));
+        // Files called "Title - Show - S01E05": the titles say nothing about
+        // the show, whatever is in them.
+        assert_eq!(q("D:\\anime", &["a\\The Movie, Part 2 - Even the Student Council Has Its Holes! - S01E01.mkv", "a\\S2E9 (2019) - Even the Student Council Has Its Holes! - S01E02.mkv"]), ("Even the Student Council Has Its Holes!".into(), None));
+        assert_eq!(q("E:\\Tv\\Bleach (2004)", &["a\\The Day I Became a Shinigami - Bleach - S01E01.mkv", "a\\Season 2, OVA - Bleach - S01E02.mkv", "a\\Bleach - S01E03.mkv"]), ("Bleach".into(), Some(2004)));
+        assert_eq!(q("E:\\Tv\\Shangri-La Frontier (2023)\\Season 02", &["a\\Half-Naked Birdman - Shangri-La Frontier - S02E26.mkv", "a\\Another - Shangri-La Frontier - S02E27.mkv"]), ("Shangri-La Frontier Season 2".into(), Some(2023)));
         // The season's folder by the one above it, whose year is the show's.
         assert_eq!(q("E:\\Tv\\Shangri-La Frontier (2023)\\Season 02", &["a\\S02E26 - Half-Naked Birdman.mkv", "a\\S02E27 - Another.mkv"]), ("Shangri-La Frontier Season 2".into(), Some(2023)));
         assert_eq!(q("E:\\Tv\\[Anime Time] Bleach Complete Series & Movies\\Season 13 - Zanpakutō The Alternate Tale", &[]), ("Bleach Season 13".into(), None));

@@ -1,4 +1,4 @@
-// "Rename to AniList names" (Settings > Library, or Rename… on a show): what
+// "Rename files" (Settings > Library, or Rename… on a show): what
 // each show's folders and episodes would be called, a tick box for each show,
 // Rename, and Undo. Layout only: src/rename.rs plans and renames.
 import { Theme, Icons } from "theme.slint";
@@ -164,7 +164,7 @@ export component RenameModal inherits Rectangle {
                 }
                 T {
                     horizontal-stretch: 1;
-                    text: "Rename to AniList names";
+                    text: "Rename files";
                     font-family: Theme.font-display;
                     font-size: 18px;
                     font-weight: 700;
@@ -184,7 +184,7 @@ export component RenameModal inherits Rectangle {
                 padding-bottom: 12px;
                 spacing: 8px;
                 T {
-                    text: "A show’s folder becomes “Title (Year)”, its season folders “Season 02”, its episodes “S02E05 - Episode title” (the folder names the show), and subtitle files named after an episode follow it. Nothing moves to another folder, and nothing changes until you press Rename. Your watch progress, settings and matches stay with the files; Undo puts every name back.";
+                    text: "Every episode becomes “Episode name - Show - S01E01”, and subtitle files named after one follow it. A show’s folder becomes “Show (2020)”, its season folders “Season 01”. Nothing moves to another folder, and nothing changes until you press Rename. Your watch progress, settings and matches stay with the files, VRV still shows the episodes’ titles, and Undo puts every name back.";
                     color: Theme.muted;
                     font-size: 12.5px;
                     wrap: word-wrap;
@@ -237,7 +237,7 @@ export component RenameModal inherits Rectangle {
                         spacing: 8px;
                         if view.shows.length == 0: T {
                             height: 60px;
-                            text: view.busy != "" ? view.busy : "Every name already matches AniList: nothing to rename.";
+                            text: view.busy != "" ? view.busy : "Every name is right already: nothing to rename.";
                             color: Theme.faint;
                             horizontal-alignment: center;
                         }

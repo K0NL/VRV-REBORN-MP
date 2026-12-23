@@ -1,4 +1,4 @@
-//! The native child window Veyra's engine presents into. It sits above the
+//! The native child window the video engine draws into. It sits above the
 //! Slint scene (z-order) inside the rectangle the player page reserves for
 //! video. It never takes keyboard focus: clicks are forwarded to the app,
 //! so the window keeps its shortcuts.
