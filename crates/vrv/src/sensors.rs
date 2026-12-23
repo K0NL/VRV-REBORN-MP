@@ -1,7 +1,8 @@
 //! How hard this PC works, for the player's stats: the processor's load and
 //! clock, the graphics card's load and temperature, as the Task Manager shows
-//! them, whoever made the card. A processor's temperature only a driver can
-//! read, and Windows has none that gives it out.
+//! them, whoever made the card; and what they draw, where Windows or NVIDIA's
+//! driver measures it. A processor's temperature only a driver can read, and
+//! Windows has none that gives it out.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -10,13 +11,15 @@ use std::time::{Duration, Instant};
 /// What it does right now, as far as that's known.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pc {
-    /// The processor: percent and GHz.
+    /// The processor: percent, GHz and watts.
     pub load: Option<f64>,
     pub clock: Option<f64>,
-    /// The graphics card: its name, percent and °C.
+    pub draw: Option<f64>,
+    /// The graphics card: its name, percent, °C and watts.
     pub card: String,
     pub card_load: Option<f64>,
     pub card_heat: Option<f64>,
+    pub card_draw: Option<f64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -45,6 +48,8 @@ impl Watch {
                         if wanted.load(Ordering::Relaxed) {
                             let new = sensors.read();
                             *lock(&said) = new;
+                        } else {
+                            sensors.rest();
                         }
                         std::thread::sleep(Duration::from_secs(1));
                     }
@@ -91,6 +96,11 @@ impl Sensors {
         }
         s.said.clone()
     }
+
+    /// Nobody looks any more: nothing stays open.
+    pub fn rest(&self) {
+        *lock(&self.now) = None;
+    }
 }
 
 /// "pid_1234_luid_0x00000000_0x0000BFEE_phys_0_eng_3_engtype_3D": the card,
@@ -119,12 +129,23 @@ fn busiest<'a>(all: impl Iterator<Item = (&'a str, f64)>) -> std::collections::H
     cards
 }
 
+/// What the whole processor draws, in watts, from the parts Windows tells of in
+/// milliwatts: "RAPL_Package0_PKG" is the whole, "RAPL_Package0_Core3_CORE" one
+/// core. Some PCs have two processors.
+fn whole<'a>(all: impl Iterator<Item = (&'a str, f64)>) -> Option<f64> {
+    let each: Vec<f64> = all.filter(|(n, v)| n.to_ascii_uppercase().ends_with("_PKG") && v.is_finite() && *v > 0.0).map(|x| x.1 / 1000.0).collect();
+    (!each.is_empty()).then(|| each.iter().sum())
+}
+
 mod imp {
+    use std::ffi::c_void;
+
     use super::Pc;
     use windows_sys::Wdk::Graphics::Direct3D::{
-        D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter, D3DKMTEnumAdapters2, D3DKMTQueryAdapterInfo,
-        KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_ADAPTERREGISTRYINFO,
+        D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERADDRESS, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter, D3DKMTEnumAdapters2, D3DKMTQueryAdapterInfo,
+        KMTQAITYPE_ADAPTERADDRESS, KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_ADAPTERREGISTRYINFO,
     };
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     use windows_sys::Win32::System::Performance::{
         PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
         PdhGetFormattedCounterValue, PdhOpenQueryW,
@@ -142,6 +163,10 @@ mod imp {
         marked: PDH_HCOUNTER,
         pace: PDH_HCOUNTER,
         cards: PDH_HCOUNTER,
+        /// What the processor measures itself drawing (its makers call that
+        /// RAPL), which Windows passes on.
+        draws: PDH_HCOUNTER,
+        meter: Option<Meter>,
     }
 
     // SAFETY: handles, used from one thread at a time (`&mut self`).
@@ -168,6 +193,8 @@ mod imp {
                 marked: add(r"\Processor Information(_Total)\Processor Frequency"),
                 pace: add(r"\Processor Information(_Total)\% Processor Performance"),
                 cards: add(r"\GPU Engine(*)\Utilization Percentage"),
+                draws: add(r"\Energy Meter(*)\Power"),
+                meter: Meter::open(),
             };
             // SAFETY: as above. The first look: it counts from here on.
             unsafe { PdhCollectQueryData(query) };
@@ -184,28 +211,27 @@ mod imp {
             unsafe { (PdhGetFormattedCounterValue(c, PDH_FMT_DOUBLE | NOT_CAPPED, std::ptr::null_mut(), &mut v) == 0 && v.CStatus <= 1).then(|| v.Anonymous.doubleValue) }.filter(|v| v.is_finite())
         }
 
-        fn loads(&self) -> std::collections::HashMap<u64, f64> {
+        /// A counter for many things: each one's name and value.
+        fn all(&self, c: PDH_HCOUNTER) -> Vec<(String, f64)> {
             let (mut size, mut count) = (0u32, 0u32);
             // SAFETY: first it only says how much room it needs, then it
             // fills that much; the names lie behind the items.
             unsafe {
-                if self.cards.is_null() || PdhGetFormattedCounterArrayW(self.cards, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) != PDH_MORE_DATA {
-                    return Default::default();
+                if c.is_null() || PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) != PDH_MORE_DATA {
+                    return Vec::new();
                 }
                 let mut room = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); size as usize / size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>() + 1];
-                if PdhGetFormattedCounterArrayW(self.cards, PDH_FMT_DOUBLE, &mut size, &mut count, room.as_mut_ptr()) != 0 {
-                    return Default::default();
+                if PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, room.as_mut_ptr()) != 0 {
+                    return Vec::new();
                 }
-                let all: Vec<(String, f64)> = room
-                    .iter()
+                room.iter()
                     .take(count as usize)
                     .filter(|i| !i.szName.is_null() && i.FmtValue.CStatus <= 1)
                     .map(|i| {
                         let len = (0..512).take_while(|n| *i.szName.add(*n) != 0).count();
                         (String::from_utf16_lossy(std::slice::from_raw_parts(i.szName, len)), i.FmtValue.Anonymous.doubleValue)
                     })
-                    .collect();
-                super::busiest(all.iter().map(|(n, v)| (n.as_str(), *v)))
+                    .collect()
             }
         }
 
@@ -213,12 +239,21 @@ mod imp {
             // SAFETY: the query is open.
             unsafe { PdhCollectQueryData(self.query) };
             let clock = self.one(self.marked).zip(self.one(self.pace)).map(|(mhz, pace)| mhz * pace / 100_000.0);
-            let loads = self.loads();
+            let (loads, draws) = (self.all(self.cards), self.all(self.draws));
+            let loads = super::busiest(loads.iter().map(|(n, v)| (n.as_str(), *v)));
             // The one at work, if there are several; one that tells its
             // temperature before one that's built into the processor.
-            let card = cards().into_iter().map(|(id, name, heat)| (loads.get(&id).copied(), name, heat)).max_by(|a, b| a.2.is_some().cmp(&b.2.is_some()).then(a.0.unwrap_or(0.0).total_cmp(&b.0.unwrap_or(0.0))));
-            let (card_load, card, card_heat) = card.unwrap_or_default();
-            Pc { load: self.one(self.load).map(|l| l.clamp(0.0, 100.0)), clock: clock.filter(|c| *c > 0.1), card, card_load, card_heat }
+            let load = |c: &Card| loads.get(&c.id).copied();
+            let card = cards(self.meter.as_ref()).into_iter().max_by(|a, b| a.heat.is_some().cmp(&b.heat.is_some()).then(load(a).unwrap_or(0.0).total_cmp(&load(b).unwrap_or(0.0))));
+            Pc {
+                load: self.one(self.load).map(|l| l.clamp(0.0, 100.0)),
+                clock: clock.filter(|c| *c > 0.1),
+                draw: super::whole(draws.iter().map(|(n, v)| (n.as_str(), *v))),
+                card_load: card.as_ref().and_then(load),
+                card_heat: card.as_ref().and_then(|c| c.heat),
+                card_draw: card.as_ref().and_then(|c| c.draw),
+                card: card.map(|c| c.name).unwrap_or_default(),
+            }
         }
     }
 
@@ -229,9 +264,69 @@ mod imp {
         }
     }
 
-    /// The graphics cards: which, their names, and their temperature (the
-    /// driver says it to Windows since 2018).
-    fn cards() -> Vec<(u64, String, Option<f64>)> {
+    /// What NVIDIA's cards draw, from the library that comes with their driver
+    /// (nvml.dll). Windows itself knows it only as a share of a limit it
+    /// doesn't name. Open only while someone looks: a laptop's card couldn't
+    /// go to sleep.
+    struct Meter {
+        card: unsafe extern "C" fn(*const u8, *mut *mut c_void) -> i32,
+        power: unsafe extern "C" fn(*mut c_void, *mut u32) -> i32,
+        end: unsafe extern "C" fn() -> i32,
+    }
+
+    impl Meter {
+        fn open() -> Option<Meter> {
+            let file: Vec<u16> = "nvml.dll\0".encode_utf16().collect();
+            // SAFETY: the driver's library, from Windows' own folder; the
+            // functions have the shapes NVIDIA documents.
+            unsafe {
+                let library = LoadLibraryExW(file.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+                if library.is_null() {
+                    return None;
+                }
+                let find = |name: &std::ffi::CStr| GetProcAddress(library, name.as_ptr().cast());
+                let start: unsafe extern "C" fn() -> i32 = std::mem::transmute(find(c"nvmlInit_v2")?);
+                let meter = Meter {
+                    card: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(*const u8, *mut *mut c_void) -> i32>(find(c"nvmlDeviceGetHandleByPciBusId_v2")?),
+                    power: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(*mut c_void, *mut u32) -> i32>(find(c"nvmlDeviceGetPowerUsage")?),
+                    end: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn() -> i32>(find(c"nvmlShutdown")?),
+                };
+                if start() != 0 {
+                    // Nothing was opened that would have to be closed.
+                    std::mem::forget(meter);
+                    return None;
+                }
+                Some(meter)
+            }
+        }
+
+        /// In watts, for the card at this place on the bus.
+        fn watts(&self, at: &D3DKMT_ADAPTERADDRESS) -> Option<f64> {
+            let place = format!("00000000:{:02X}:{:02X}.{:X}\0", at.BusNumber, at.DeviceNumber, at.FunctionNumber);
+            let (mut card, mut milliwatts) = (std::ptr::null_mut(), 0);
+            // SAFETY: a text with its end, and places to write to.
+            unsafe { ((self.card)(place.as_ptr(), &mut card) == 0 && (self.power)(card, &mut milliwatts) == 0).then(|| f64::from(milliwatts) / 1000.0) }
+        }
+    }
+
+    impl Drop for Meter {
+        fn drop(&mut self) {
+            // SAFETY: it was opened, and is closed once.
+            unsafe { (self.end)() };
+        }
+    }
+
+    /// A graphics card, as far as it and its driver tell.
+    struct Card {
+        id: u64,
+        name: String,
+        heat: Option<f64>,
+        draw: Option<f64>,
+    }
+
+    /// The graphics cards. Their temperature the driver says to Windows since
+    /// 2018.
+    fn cards(meter: Option<&Meter>) -> Vec<Card> {
         let mut out = Vec::new();
         // SAFETY: each question gets a place of the size it says.
         unsafe {
@@ -253,6 +348,8 @@ mod imp {
                 let mut perf = D3DKMT_ADAPTER_PERFDATA::default();
                 let named = ask(KMTQAITYPE_ADAPTERREGISTRYINFO, (&raw mut about).cast(), size_of_val(&about));
                 let told = ask(KMTQAITYPE_ADAPTERPERFDATA, (&raw mut perf).cast(), size_of_val(&perf));
+                let mut at = D3DKMT_ADAPTERADDRESS::default();
+                let placed = ask(KMTQAITYPE_ADAPTERADDRESS, (&raw mut at).cast(), size_of_val(&at));
                 D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: a.hAdapter });
                 let name = &about.AdapterString;
                 let name = String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())]);
@@ -262,7 +359,8 @@ mod imp {
                 }
                 let id = u64::from(a.AdapterLuid.HighPart as u32) << 32 | u64::from(a.AdapterLuid.LowPart);
                 // In tenths of a degree; 0 from one that doesn't tell.
-                out.push((id, name, (told && perf.Temperature > 0).then(|| f64::from(perf.Temperature) / 10.0)));
+                let heat = (told && perf.Temperature > 0).then(|| f64::from(perf.Temperature) / 10.0);
+                out.push(Card { id, name, heat, draw: meter.filter(|_| placed).and_then(|m| m.watts(&at)) });
             }
         }
         out
@@ -279,6 +377,15 @@ mod tests {
         let all = [(name(1, "0000BFEE", 0, "3D"), 20.0), (name(2, "0000BFEE", 0, "3D"), 15.0), (name(1, "0000BFEE", 5, "VideoDecode"), 30.0), (name(3, "0000BFEE", 0, "3D"), f64::NAN), (name(1, "00001234", 1, "3D"), 80.0), (name(2, "00001234", 1, "3D"), 60.0), ("nonsense".into(), 99.0)];
         let b = busiest(all.iter().map(|(n, v)| (n.as_str(), *v)));
         assert_eq!((b.len(), b[&0xBFEE], b[&0x1234]), (2, 35.0, 100.0));
+    }
+
+    #[test]
+    fn a_processor_draws_what_its_package_draws() {
+        let one = [("RAPL_Package0_Core0_CORE", 744.8), ("RAPL_Package0_Core1_CORE", 1242.6), ("RAPL_Package0_PKG", 30826.2), ("_Total", 0.0)];
+        assert_eq!(whole(one.into_iter()), Some(30.8262));
+        let two = [("RAPL_Package0_PKG", 20000.0), ("rapl_package1_pkg", 15000.0), ("RAPL_Package0_DRAM", 4000.0)];
+        assert_eq!(whole(two.into_iter()), Some(35.0));
+        assert_eq!(whole([("RAPL_Package0_PKG", f64::NAN), ("_Total", 5.0)].into_iter()), None);
     }
 
     #[test]

@@ -62,7 +62,7 @@ An optional media server brings the same library to an iPad, a phone or a TV.
 
 ![A film with the Enhance panel open: upscaling to 4K, denoising and frame generation at 6X](docs/screenshots/02-enhance-drawer.jpg)
 
-**Timing:** every picture is shown at its own moment, on any refresh rate. A G-SYNC screen waits for the picture instead of the other way round, and VRV notices by itself which of the two a screen does.
+**Timing:** every picture is shown at its own moment, on any refresh rate. A G-SYNC screen waits for the picture instead of the other way round: switch it on under **Enhance → Motion**, and it works in a window, too. VRV notices by itself which of the two a screen does.
 
 **Presets** (keys `1` to `5`, or the strip at the top of the player):
 
@@ -109,7 +109,7 @@ A preset is a starting point. Settings can be kept for one show or for all.
 - **Tracks are remembered per show:** pick sound and subtitles once, and the next episodes open with them.
 - **Night mode** lifts quiet speech and holds explosions down. Stereo from 5.1 for headphones.
 - **Subtitles** in the size you like, straight from the player bar, with a delay and a box behind them if you want. Files beside the video load by themselves.
-- **Playback info** (`I`): file, bitrate, FPS and pacing, what's at work, CPU and GPU.
+- **Playback info** (`I`): file, bitrate, FPS and pacing, what's at work, and how hard the CPU and the GPU work, down to the watts they draw.
 - **Open with** in File Explorer, and drag and drop.
 
 All keys are in [SETUP.txt](SETUP.txt).

@@ -6583,19 +6583,19 @@ impl App {
         }
         self.sensors.want(self.store.ui.player_stats && !self.fullscreen);
         let pc = self.sensors.now();
-        let row = |name: &str, parts: [Option<String>; 2]| {
+        let row = |name: &str, parts: [Option<String>; 3]| {
             let parts: Vec<String> = parts.into_iter().flatten().collect();
             if parts.is_empty() { kv(name, "–".into(), 2) } else { kv(name, parts.join(" · "), 0) }
         };
-        let percent = |v: Option<f64>| v.map(|v| format!("{v:.0} %"));
+        let with = |v: Option<f64>, unit: &str| v.map(|v| format!("{v:.0} {unit}"));
         ui.set_fx(model(vec![
             sr,
             fg,
             kv("RTX Video HDR", hdr_v, hdr_t),
             kv("Frames real / generated", format!("{} / {}", thousands(s.frames.saturating_sub(s.generated)), thousands(s.generated)), 0),
             late,
-            row("CPU", [percent(pc.load), pc.clock.map(|c| format!("{c:.2} GHz"))]),
-            row("GPU", [percent(pc.card_load), pc.card_heat.map(|h| format!("{h:.0} °C"))]),
+            row("CPU", [with(pc.load, "%"), pc.clock.map(|c| format!("{c:.2} GHz")), with(pc.draw, "W")]),
+            row("GPU", [with(pc.card_load, "%"), with(pc.card_heat, "°C"), with(pc.card_draw, "W")]),
         ]));
         ui.set_fps_now(ss(s.submission_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into())));
         ui.set_fps_low(ss(s.submission_low1_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into())));
