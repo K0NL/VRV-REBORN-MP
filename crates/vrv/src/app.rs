@@ -493,7 +493,6 @@ struct Tracks {
 
 pub struct App {
     ui: slint::Weak<MainWindow>,
-    data_dir: PathBuf,
     store: Store,
     meta: MetaStore,
     meta_jobs: Sender<meta::Job>,
@@ -921,7 +920,6 @@ pub fn run() {
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
             ui: ui.as_weak(),
-            data_dir,
             store,
             meta: meta_store,
             meta_jobs,
@@ -2242,7 +2240,7 @@ impl App {
         // folders' from TMDB (a Fix match pick from where it was made, and
         // the show's other seasons with it). Extras are no entry of either.
         let shows = self.anilist_shows();
-        let queued = self.meta.queue_missing(&shows, &self.meta_jobs) + self.tmdb_library_queue(false);
+        let queued = self.meta.queue_missing(&shows, &self.meta_jobs) + self.tmdb_library_queue(false) + self.tmdb_names_queue();
         if queued > 0 {
             self.render_meta_status();
         }
@@ -2457,6 +2455,17 @@ impl App {
         sent
     }
 
+    /// What the episodes of the anime in the library lack, asked of TMDB last
+    /// (tmdb_names.rs). Returns how many went.
+    fn tmdb_names_queue(&mut self) -> usize {
+        let Some(auth) = self.tmdb_auth().filter(|_| !self.tmdb.refused) else { return 0 };
+        let anime: Vec<(String, std::collections::BTreeSet<u32>)> =
+            self.view.shows.iter().filter(|s| self.wanted_source(&s.key) == meta::Source::Anilist && !series::extras_folder(&s.key)).map(|s| (s.key.clone(), s.episodes.iter().filter_map(|e| e.number).collect())).collect();
+        let (now, failed) = (library::now(), &self.tmdb_lib_failed);
+        let wait = |key: &str| failed.get(key).is_some_and(|&t| now.saturating_sub(t) < tmdb_meta::RETRY);
+        self.meta.queue_names(&anime, &wait, &auth, &self.meta_jobs, &self.tmdb_lib_jobs)
+    }
+
     /// Twice a day while VRV runs: TMDB info and pictures past their age go
     /// (TMDB's terms: six months at most), and what they were for is read
     /// again.
@@ -2464,7 +2473,7 @@ impl App {
         if tmdb_meta::purge(&mut self.meta, library::now()) {
             self.meta.save();
         }
-        if self.tmdb_library_queue(false) > 0 {
+        if self.tmdb_library_queue(false) + self.tmdb_names_queue() > 0 {
             self.render_meta_status();
         }
     }
@@ -2800,7 +2809,10 @@ impl App {
 
     fn episode_title(&self, show_key: &str, e: &library::Episode) -> String {
         let m = self.matched(show_key);
-        if let Some(t) = m.and_then(|m| Self::meta_ep_key(m, e).and_then(|k| m.episode_titles.get(&k))).filter(|t| !t.is_empty()) {
+        let at = m.and_then(|m| Some((m, Self::meta_ep_key(m, e)?)));
+        let known = at.and_then(|(m, k)| m.title_at(k));
+        // (TMDB's for an anime episode only when its file has none.)
+        if let Some(t) = known.filter(|_| !at.is_some_and(|(m, k)| m.fills_gap(k))) {
             return t.clone();
         }
         // A film's file: the film's title.
@@ -2816,17 +2828,17 @@ impl App {
         }
         let folder = self.view.shows.iter().find(|s| s.key == show_key);
         let names = [m.map_or("", |m| m.title.as_str()), m.map_or("", |m| m.romaji.as_str()), folder.map_or("", |s| s.title.as_str()), folder.map_or("", |s| s.search.as_str())];
-        e.number.and_then(|n| crate::names::title_in_name(&e.file, n, &names)).unwrap_or_else(|| e.title.clone())
+        e.number.and_then(|n| crate::names::title_in_name(&e.file, n, &names)).or_else(|| known.cloned()).unwrap_or_else(|| e.title.clone())
     }
 
     fn ep_row(&mut self, show_key: &str, e: &library::Episode, now: bool, today: &str) -> EpRow {
         let pct = if e.dur > 0.0 { (e.pos / e.dur * 100.0).min(100.0) } else { 0.0 };
         let m = self.matched(show_key).cloned();
         let k = m.as_ref().and_then(|m| Self::meta_ep_key(m, e));
-        let thumb_path = k.and_then(|k| m.as_ref().and_then(|m| m.episode_thumbs.get(&k).cloned())).map(|f| self.meta.cache_dir.join(f).to_string_lossy().into_owned());
+        let thumb_path = k.and_then(|k| m.as_ref().and_then(|m| m.thumb_at(k).cloned())).map(|f| self.meta.cache_dir.join(f).to_string_lossy().into_owned());
         let thumb = thumb_path.and_then(|p| self.art.file(&p, Kind::Thumb));
-        let info = k.and_then(|k| m.as_ref().and_then(|m| m.episode_info.get(&k).cloned()));
-        let source = if self.wanted_source(show_key) == meta::Source::Tmdb { "TMDB" } else { "AniList or Kitsu" };
+        let info = k.and_then(|k| m.as_ref().and_then(|m| m.info_at(k)));
+        let source = if self.wanted_source(show_key) == meta::Source::Tmdb { "TMDB" } else { "AniList, Kitsu or TMDB" };
         let state = if now {
             "Playing".to_string()
         } else if e.watched {
@@ -3298,12 +3310,35 @@ impl App {
                 self.refresh_library();
                 self.render_meta_status();
             }
+            MetaEvent::Names { key, id, result } => {
+                match result {
+                    Ok(names) => {
+                        self.tmdb_lib_failed.remove(&key);
+                        if self.meta.take_names(&key, id, names) {
+                            let dir = self.meta.cache_dir.join(id.unwrap_or_default().to_string()).to_string_lossy().into_owned();
+                            self.art.forget_prefix(&dir);
+                            self.refresh_library();
+                        }
+                    }
+                    // Nothing to tell: it's more than the others have, and
+                    // the next try comes by itself.
+                    Err(e) => {
+                        self.meta.done(&key);
+                        self.tmdb_lib_failed.insert(key, library::now());
+                        if e == tmdb::KEY_REFUSED && !self.tmdb.refused {
+                            self.tmdb.refused = true;
+                            self.render_tmdb_settings();
+                        }
+                    }
+                }
+                self.render_meta_status();
+            }
             MetaEvent::Same { key } => {
                 self.meta.same(&key);
                 self.meta_error = None;
                 self.render_meta_status();
             }
-            MetaEvent::SearchResults { results, source, .. } => {
+            MetaEvent::SearchResults { results, source } => {
                 // A search from before Fix match switched where it looks.
                 if source != self.match_source {
                     return;
@@ -3779,7 +3814,8 @@ impl App {
             let video = |e: &library::Episode| rename::Video {
                 path: e.file.clone(),
                 number: e.number,
-                known: m.and_then(|m| Self::meta_ep_key(m, e).and_then(|k| m.episode_titles.get(&k))).cloned(),
+                known: m.and_then(|m| Self::meta_ep_key(m, e).and_then(|k| m.title_at(k))).cloned(),
+                spare: m.is_some_and(|m| Self::meta_ep_key(m, e).is_some_and(|k| m.fills_gap(k))),
                 place: r.filter(|_| library::season_of(&e.file).is_none()).and_then(|r| r.key_of(&e.file, e.number)).map(tmdb_meta::season_and_episode),
             };
             rename::Show {
@@ -4993,7 +5029,7 @@ impl App {
                 }
                 // Films and TV folders that waited for a key.
                 self.tmdb_lib_failed.clear();
-                if self.tmdb_library_queue(false) > 0 {
+                if self.tmdb_library_queue(false) + self.tmdb_names_queue() > 0 {
                     self.render_meta_status();
                 }
             }
@@ -5013,7 +5049,7 @@ impl App {
             false,
         ));
         self.render_tmdb_settings();
-        if self.tmdb_library_queue(false) > 0 {
+        if self.tmdb_library_queue(false) + self.tmdb_names_queue() > 0 {
             self.render_meta_status();
         }
     }

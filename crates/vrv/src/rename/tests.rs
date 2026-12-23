@@ -56,7 +56,7 @@ impl Lib {
         let known = |n: &Option<u32>| titles.iter().find(|t| Some(t.0) == *n).map(|t| t.1.to_string());
         self.shows.push(Show {
             key: self.path(folder),
-            videos: files.iter().map(|(f, n)| Video { path: self.path(&format!("{folder}/{f}")), number: *n, known: known(n), place: None }).collect(),
+            videos: files.iter().map(|(f, n)| Video { path: self.path(&format!("{folder}/{f}")), number: *n, known: known(n), ..Default::default() }).collect(),
             is,
             title: title.into(),
             format: format.into(),
@@ -543,6 +543,20 @@ fn the_title_comes_first() {
     l.shows[0].videos[1].known = Some("Something Else Entirely".into());
     let plans = l.plans(&free());
     assert_eq!(plans[0].files.iter().map(|i| leaf(&i.to)).collect::<Vec<_>>(), ["The Older Brother's Wish - Bleach - S01E03.mkv"]);
+
+    // One that only fills a gap goes after what the file itself has, also when
+    // the two read alike.
+    for (spare, first) in [(false, "Bird and Rabbits VS Choir of Skeletons - Frontier - S01E01.mkv"), (true, "Bird with Rabbits vs. Skeletal Choir - Frontier - S01E01.mkv")] {
+        let mut l = Lib::new(if spare { "spare" } else { "listed" });
+        l.show(
+            "Frontier (2023)",
+            &[("Frontier - S01E01 - Bird with Rabbits vs. Skeletal Choir.mkv", Some(1)), ("Frontier - S01E02.mkv", Some(2))],
+            Some((151970, "Frontier", "TV", 2023, 25)),
+            &[(1, "Bird and Rabbits VS Choir of Skeletons"), (2, "Squish")],
+        );
+        l.shows[0].videos.iter_mut().for_each(|v| v.spare = spare);
+        assert_eq!(named(&mut l), [first, "Squish - Frontier - S01E02.mkv"]);
+    }
 
     // Titles as names can have them; one that's only the show's name isn't
     // said twice; what's the same on all files isn't a title.

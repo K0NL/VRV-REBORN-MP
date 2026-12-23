@@ -3,7 +3,8 @@
 //! titles/thumbnails where AniList has them (its `streamingEpisodes`).
 //! Episode details come from MyAnimeList (through Jikan, api.jikan.moe) and
 //! Kitsu (kitsu.io) too: their titles fill AniList's gaps and tell whether
-//! AniList's list is the entry's own (see list_is_own).
+//! AniList's list is the entry's own (see list_is_own). What nobody has is
+//! asked of TMDB, last (tmdb_names.rs).
 //!
 //! Privacy: the only thing sent is a show name to search for (or an AniList
 //! id), and the show's AniList / MyAnimeList ids to Kitsu and Jikan. No
@@ -133,6 +134,10 @@ pub struct ShowMeta {
     /// A film's length in minutes (TMDB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length_min: Option<u32>,
+    /// What TMDB has for an AniList entry's episodes that the others don't
+    /// (tmdb_names.rs; read it with `title_at`, `thumb_at` and `info_at`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_names: Option<crate::tmdb_names::Names>,
 }
 
 /// The service a show's info comes from.
@@ -251,8 +256,11 @@ pub enum MetaEvent {
     /// Looked up again: it's what it was matched to already.
     Same { key: String },
     /// Fix match's search, on AniList or on TMDB (`source`).
-    SearchResults { query: String, results: Vec<Value>, source: Source },
+    SearchResults { results: Vec<Value>, source: Source },
     Failed { key: Option<String>, error: String },
+    /// What TMDB has for an AniList entry's episodes (tmdb_names.rs): the
+    /// folder, and the entry it was asked for.
+    Names { key: String, id: Option<i64>, result: Result<crate::tmdb_names::Names, String> },
     Discover { request: crate::discover::Request, result: Result<Value, String> },
 }
 
@@ -334,6 +342,9 @@ impl MetaStore {
                 _ if wanted.nothing() => continue,
                 _ => Job::Lookup { key: key.clone(), wanted: wanted.clone(), had: None },
             };
+            if let Some(t) = self.shows.get_mut(key).and_then(|m| m.tmdb_names.as_mut()) {
+                t.again = true;
+            }
             self.pending.insert(key.clone());
             let _ = jobs.send(job);
         }
@@ -358,6 +369,10 @@ impl MetaStore {
                 _ if meta.manual => crate::library::now(),
                 _ => 0,
             };
+        }
+        // What TMDB has for its episodes stays until that's asked again.
+        if let Some(had) = self.shows.get_mut(key).filter(|h| meta.tmdb_names.is_none() && h.same_title(&meta)) {
+            meta.tmdb_names = had.tmdb_names.take();
         }
         self.shows.insert(key.to_string(), meta);
         self.save();
@@ -469,7 +484,7 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + Sync
                     Job::Search { query } => match graphql(&agent, search_query(), json!({ "q": query, "n": 8 })) {
                         Ok(v) => {
                             let results = media_list(&v).into_iter().map(|m| summary(&m)).collect();
-                            send(MetaEvent::SearchResults { query, results, source: Source::Anilist });
+                            send(MetaEvent::SearchResults { results, source: Source::Anilist });
                         }
                         Err(e) => send(MetaEvent::Failed { key: None, error: e }),
                     },
@@ -779,6 +794,7 @@ fn build(agent: &ureq::Agent, cache_dir: &Path, m: &Value, query: &str, manual: 
         source: Source::Anilist,
         tmdb: None,
         length_min: None,
+        tmdb_names: None,
     }
 }
 
@@ -1149,7 +1165,7 @@ fn list_is_own(check: Option<(usize, usize, i64)>) -> Option<bool> {
 
 /// A name's words for list_is_own: lowercase, three letters or more (or a
 /// number), the most common ones aside.
-fn name_words(t: &str) -> HashSet<String> {
+pub(crate) fn name_words(t: &str) -> HashSet<String> {
     const COMMON: &[&str] = &["the", "and", "for", "with", "from", "you", "your", "are", "was", "his", "her", "its", "that", "this", "not", "but", "into"];
     t.split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= 3 || (!w.is_empty() && w.bytes().all(|b| b.is_ascii_digit())))
@@ -1161,7 +1177,7 @@ fn name_words(t: &str) -> HashSet<String> {
 /// Two names of an episode read alike: half the words of the shorter are the
 /// other's too, and two at least when both have two or more (a character's
 /// name in common, "Kenshin", doesn't make it the same episode).
-fn names_alike(x: &HashSet<String>, y: &HashSet<String>, a: &str, b: &str) -> bool {
+pub(crate) fn names_alike(x: &HashSet<String>, y: &HashSet<String>, a: &str, b: &str) -> bool {
     if x.is_empty() || y.is_empty() {
         let squash = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
         return squash(a) == squash(b);

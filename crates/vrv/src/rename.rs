@@ -51,6 +51,9 @@ pub struct Video {
     pub number: Option<u32>,
     /// What AniList or TMDB call the episode.
     pub known: Option<String>,
+    /// That only fills a gap (tmdb_names.rs): a title its file's name has
+    /// itself goes before it.
+    pub spare: bool,
     /// Where TMDB has it, season and number, when its name says no season.
     pub place: Option<(u32, u32)>,
 }
@@ -338,6 +341,7 @@ struct Ep {
     /// The season its own name marks (S02E05 -> 2).
     marked: Option<u32>,
     known: Option<String>,
+    spare: bool,
     /// TMDB has it in another season or under another number: the folder's
     /// numbers run on from the seasons before.
     elsewhere: bool,
@@ -448,7 +452,7 @@ fn plan_one(si: usize, s: &Series, shows: &[Show], paths: &[String], owner: &[us
             if extra_file(&stem) {
                 extras += 1;
             } else if let Some(number) = v.number {
-                eps.push(Ep { marked: season_of(&path), through: through(&stem, number), path, old, stem, ext, number, known: v.known.clone(), elsewhere: v.place.is_some_and(|at| at != (season, number)) });
+                eps.push(Ep { marked: season_of(&path), through: through(&stem, number), path, old, stem, ext, number, known: v.known.clone(), spare: v.spare, elsewhere: v.place.is_some_and(|at| at != (season, number)) });
             } else {
                 unnumbered += 1;
             }
@@ -659,7 +663,7 @@ fn plan_one(si: usize, s: &Series, shows: &[Show], paths: &[String], owner: &[us
             let in_front = |names: &[String]| title_in_front(&e.stem, e.number, names).is_some();
             let ours = in_front(&[squash(&show)]);
             let t = match (own, there) {
-                (Some(o), Some(k)) if !ours && (in_front(&every) || alike(o, &k)) => k,
+                (Some(o), Some(k)) if !ours && (in_front(&every) || !e.spare && alike(o, &k)) => k,
                 (Some(o), _) => o.clone(),
                 (None, k) => k?,
             };

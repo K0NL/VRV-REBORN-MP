@@ -33,6 +33,7 @@ mod shell;
 mod subs;
 mod tmdb;
 mod tmdb_meta;
+mod tmdb_names;
 mod torrents;
 mod trial;
 mod update;

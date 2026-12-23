@@ -90,8 +90,9 @@ digital signature and match the exact version VRV was tested with.
    ... A show whose seasons, specials or extras are in folders of their own
    (Show\Season 2, Show\Specials, or Show.S01 and Show.S02 side by side) is
    one card: the "Season" menu on its page switches between them.
-2. VRV looks up covers and episode details on AniList and Kitsu. Only the
-   show names are sent, and you can turn it off in Settings. If a show is
+2. VRV looks up covers and episode details on AniList, MyAnimeList and
+   Kitsu, and on TMDB the episode names they don't have. Only the show
+   names are sent, and you can turn it off in Settings. If a show is
    matched wrongly, open it and pick "Fix the AniList match..." in its
    "..." menu (a show VRV couldn't match has a "Find on AniList" button).
    Films and live-action TV: in Settings > Library, switch their folder

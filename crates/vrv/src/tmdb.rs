@@ -177,7 +177,7 @@ pub fn image(path: &str, size: &str) -> String {
 // ---------------------------------------------------------------- dates
 
 /// "2026-12-15" -> days since 1970-01-01 (days-from-civil, Howard Hinnant).
-fn days(date: &str) -> Option<i64> {
+pub(crate) fn days(date: &str) -> Option<i64> {
     let mut it = date.get(..10)?.split('-');
     let (y, m, d): (i64, i64, i64) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {

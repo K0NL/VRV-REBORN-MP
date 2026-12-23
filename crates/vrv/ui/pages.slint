@@ -559,7 +559,7 @@ export component EpisodeDetails inherits VerticalLayout {
     }
     T {
         max-width: 860px;
-        text: ep.synopsis != "" ? ep.synopsis : "No episode summary on " + (ep.source != "" ? ep.source : "AniList or Kitsu") + " yet.";
+        text: ep.synopsis != "" ? ep.synopsis : "No episode summary on " + (ep.source != "" ? ep.source : "AniList, Kitsu or TMDB") + " yet.";
         color: ep.synopsis != "" ? #c3cee4 : Theme.faint;
         wrap: word-wrap;
         vertical-alignment: top;
@@ -1843,7 +1843,7 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
                         Note {
-                            text: "Discover's Films and TV ask TMDB (api.themoviedb.org) for lists, searches and the titles you open, and keep them only while VRV runs. Films and TV folders (Settings > Library) send TMDB each folder's name and year; their info and pictures (from image.tmdb.org) are saved on this PC and read again before they're six months old, as TMDB's terms ask. Anime folders use AniList (graphql.anilist.co), Kitsu (kitsu.io) and Jikan (api.jikan.moe). A key of your own is free: make an account on themoviedb.org, then Settings > API.";
+                            text: "Discover's Films and TV ask TMDB (api.themoviedb.org) for lists, searches and the titles you open, and keep them only while VRV runs. Films and TV folders (Settings > Library) send TMDB each folder's name and year; their info and pictures (from image.tmdb.org) are saved on this PC and read again before they're six months old, as TMDB's terms ask. Anime folders use AniList (graphql.anilist.co), Kitsu (kitsu.io) and Jikan (api.jikan.moe), and ask TMDB by the show's name for what these don't have about an episode. A key of your own is free: make an account on themoviedb.org, then Settings > API.";
                         }
                     }
                     // ---------------- Library ----------------
@@ -1859,7 +1859,7 @@ export component SettingsPage inherits Rectangle {
                                     text: "Library";
                                 }
                                 Lede {
-                                    text: "The folders VRV reads your shows from. Anime folders get their info from AniList, MyAnimeList and Kitsu; Films and TV folders from TMDB.";
+                                    text: "The folders VRV reads your shows from. Anime folders get their info from AniList, MyAnimeList and Kitsu, and TMDB fills the gaps; Films and TV folders get it from TMDB.";
                                 }
                             }
                             VerticalLayout {
@@ -2299,7 +2299,7 @@ export component SettingsPage inherits Rectangle {
                                 text: "With thanks to Veyra by Likely7 (github.com/Likely7/Veyra-NRVideo): VRV ran on it until December 2026, and it showed what NVIDIA’s tools can do for anime and films.";
                             }
                             Lede {
-                                text: "Anime information comes from AniList, MyAnimeList (through Jikan) and Kitsu.";
+                                text: "Anime information comes from AniList, MyAnimeList (through Jikan) and Kitsu. TMDB adds names, pictures and descriptions of episodes the others don’t have.";
                             }
                         }
                         // Slint's terms, for programs that aren't open source.
@@ -2340,7 +2340,7 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 Lede {
                                     horizontal-stretch: 1;
-                                    text: "Film and TV information and pictures in Discover and in your Films and TV folders come from TMDB (The Movie Database). VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.";
+                                    text: "Film and TV information and pictures in Discover and in your Films and TV folders come from TMDB (The Movie Database), and so does some of the information on anime episodes. VRV uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.";
                                 }
                             }
                         }

@@ -31,12 +31,13 @@ use serde_json::{Value, json};
 use crate::library;
 use crate::meta::{EpisodeInfo, MetaEvent, MetaStore, ShowMeta, Source};
 use crate::tmdb::{self, Auth, Id, Kind, Title};
+use crate::tmdb_names;
 
 const DAY: u64 = 86_400;
 /// A title's info is read again once it's this old (seconds).
 pub const REFRESH: u64 = 30 * DAY;
 /// Pictures this old are fetched again when their title is read.
-const PICTURES_FRESH: u64 = 60 * DAY;
+pub(crate) const PICTURES_FRESH: u64 = 60 * DAY;
 /// Info and pictures older than this are deleted (TMDB: six months at most).
 pub const PURGE: u64 = 150 * DAY;
 /// A folder whose lookup failed (TMDB couldn't be reached) waits this long
@@ -427,7 +428,7 @@ pub fn pick(results: &[Title], name: &str, year: Option<i32>, strict: bool, coun
     results.iter().enumerate().filter_map(|(i, t)| score(i, t).map(|s| (from(t), s, Reverse(i)))).max().map(|x| x.2.0)
 }
 
-fn search_path(kind: Kind, query: &str, year: Option<i32>) -> String {
+pub(crate) fn search_path(kind: Kind, query: &str, year: Option<i32>) -> String {
     let mut p = format!("search/{}?query={}&include_adult=false&language=en-US&page=1", kind.path(), search::encode(query));
     if let (Kind::Movie, Some(y)) = (kind, year) {
         p.push_str(&format!("&year={y}"));
@@ -435,12 +436,12 @@ fn search_path(kind: Kind, query: &str, year: Option<i32>) -> String {
     p
 }
 
-fn results(v: &Value, kind: Kind) -> Vec<Title> {
+pub(crate) fn results(v: &Value, kind: Kind) -> Vec<Title> {
     v.get("results").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| Title::from_json(kind, x)).collect()).unwrap_or_default()
 }
 
-type Get<'a> = &'a dyn Fn(&str) -> Result<Value, String>;
-type Download<'a> = &'a dyn Fn(&str, &Path) -> bool;
+pub(crate) type Get<'a> = &'a dyn Fn(&str) -> Result<Value, String>;
+pub(crate) type Download<'a> = &'a dyn Fn(&str, &Path) -> bool;
 
 /// The film or show a folder is, by its name: the name with its year (films),
 /// the name alone, then the name with the year as part of it ("Space
@@ -515,7 +516,7 @@ fn summary(t: &Title) -> Value {
 }
 
 /// How long ago a file was written (seconds); None without one.
-fn age(path: &Path, now: u64) -> Option<u64> {
+pub(crate) fn age(path: &Path, now: u64) -> Option<u64> {
     let t = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
     Some(now.saturating_sub(t))
 }
@@ -676,7 +677,7 @@ pub fn purge(store: &mut MetaStore, now: u64) -> bool {
             }
         }
     }
-    changed
+    tmdb_names::purge(store, now) || changed
 }
 
 // ---------------------------------------------------------------- the worker
@@ -686,6 +687,8 @@ pub enum Job {
     Lookup { folder: Folder, auth: Auth },
     /// Read a title for a folder: your Fix match pick, or its match again.
     Fetch { folder: Folder, id: Id, manual: bool, query: String, auth: Auth },
+    /// What an AniList entry's episodes lack (tmdb_names.rs).
+    Names { ask: Box<tmdb_names::Ask>, auth: Auth },
     /// Fix match's search: films and shows by name.
     Search { query: String, auth: Auth },
 }
@@ -704,6 +707,10 @@ struct Client {
 }
 
 impl Client {
+    fn new() -> Client {
+        Client { agent: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(20)).user_agent(USER_AGENT).build(), last: Cell::new(None) }
+    }
+
     fn wait(&self) {
         if let Some(gone) = self.last.get().map(|t| t.elapsed()).filter(|g| *g < GAP) {
             std::thread::sleep(GAP - gone);
@@ -723,16 +730,26 @@ impl Client {
 }
 
 /// The library's TMDB lookups, on a thread of their own (Discover's requests
-/// don't wait behind them); what you ask for in Fix match goes first.
-pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'static) -> Sender<Job> {
+/// don't wait behind them); what you ask for in Fix match goes first. What
+/// anime episodes lack has another: a long show's pictures take a while.
+pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + Sync + 'static) -> Sender<Job> {
     let (tx, rx) = channel::<Job>();
+    let (names_tx, names_rx) = channel::<(tmdb_names::Ask, Auth)>();
+    let notify = std::sync::Arc::new(notify);
+    std::thread::Builder::new()
+        .name("vrv-tmdb-names".into())
+        .spawn({
+            let (cache_dir, notify) = (cache_dir.clone(), notify.clone());
+            move || {
+                let client = Client::new();
+                tmdb_names::work(&names_rx, &|auth, p| client.get(auth, p), &|url, path| client.download(url, path), &cache_dir, &|e| notify(e), &crate::app::tlog);
+            }
+        })
+        .expect("tmdb names worker");
     std::thread::Builder::new()
         .name("vrv-tmdb-library".into())
         .spawn(move || {
-            let client = Client {
-                agent: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(20)).user_agent(USER_AGENT).build(),
-                last: Cell::new(None),
-            };
+            let client = Client::new();
             let download = |url: &str, path: &Path| client.download(url, path);
             let mut queue: VecDeque<Job> = VecDeque::new();
             loop {
@@ -760,7 +777,7 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'sta
                     Job::Search { query, auth } => {
                         let get = |p: &str| client.get(&auth, p);
                         match search_both(&get, &query) {
-                            Ok(results) => notify(MetaEvent::SearchResults { query, results, source: Source::Tmdb }),
+                            Ok(results) => notify(MetaEvent::SearchResults { results, source: Source::Tmdb }),
                             Err(error) => notify(MetaEvent::Failed { key: None, error }),
                         }
                     }
@@ -776,6 +793,9 @@ pub fn spawn_worker(cache_dir: PathBuf, notify: impl Fn(MetaEvent) + Send + 'sta
                             Ok(meta) => notify(MetaEvent::Updated { key, meta }),
                             Err(error) => notify(MetaEvent::Failed { key: Some(key), error }),
                         }
+                    }
+                    Job::Names { ask, auth } => {
+                        let _ = names_tx.send((*ask, auth));
                     }
                     Job::Fetch { folder, id, manual, query, auth } => {
                         let get = |p: &str| client.get(&auth, p);

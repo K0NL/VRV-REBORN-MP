@@ -77,7 +77,7 @@ A preset is a starting point. Settings can be kept for one show or for all.
 
 ## Your library
 
-- **Folders become shows.** Add a folder, and VRV finds covers, banners, descriptions, episode names and pictures: anime on AniList, MyAnimeList and Kitsu, films and TV on TMDB. A wrong match is put right from the show's **⋯** menu.
+- **Folders become shows.** Add a folder, and VRV finds covers, banners, descriptions, episode names and pictures: anime on AniList, MyAnimeList and Kitsu, with TMDB for the episode names they don't have; films and TV on TMDB. A wrong match is put right from the show's **⋯** menu.
 - **Seasons share one card,** with a dropdown that says how much is in each. Specials, OVAs and openings are in it, too.
 - **Continue watching** remembers where you stopped, everywhere. **Recently added** shows what's new.
 - **Rename files** in one form: the episode's name, the show, its number, like `The Day I Became a Shinigami - Bleach - S01E01.mkv`. You see every change first, and **Undo** puts all names back. Your progress and settings stay with the files.
