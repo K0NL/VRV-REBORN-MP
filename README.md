@@ -15,6 +15,11 @@ An optional media server brings the same library to an iPad, a phone or a TV.
 <a href="#credits">Credits</a>
 </p>
 
+<p align="center">
+<a href="https://www.youtube.com/watch?v=ftbmhxNm7qE"><img src="docs/screenshots/00-clip.jpg" alt="The 30-second clip: a film at 24 FPS on the left, the same film with VRV at 120 FPS on the right"></a><br>
+<sub><b><a href="https://www.youtube.com/watch?v=ftbmhxNm7qE">Watch the 30-second clip</a></b> · Film: <a href="https://commons.wikimedia.org/wiki/File:HERO_-_Blender_Open_Movie-full_movie.webm">HERO</a> by the Blender Foundation, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, cut and enhanced with VRV</sub>
+</p>
+
 ![Call of the Night playing in VRV with English subtitles at the bottom and Japanese at the top](docs/screenshots/01-player-dual-subs.jpg)
 
 > **Unofficial personal project.** Not affiliated with Crunchyroll (whose old streaming service was also called VRV) or NVIDIA. VRV plays your own files and torrents you add yourself. It isn't a streaming service and comes with no videos and no sites.
