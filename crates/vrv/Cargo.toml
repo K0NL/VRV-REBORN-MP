@@ -58,6 +58,7 @@ ureq = "2"
 nvsetup = { path = "../nvsetup" }
 torrent = { path = "../torrent" }
 search = { path = "../search" }
+winter = { path = "../winter" }
 anyhow = "1"
 # The library folders' watcher (src/watch.rs), one VRV per data folder
 # (src/shell.rs), and how hard the PC works (src/sensors.rs).

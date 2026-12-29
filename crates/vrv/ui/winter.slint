@@ -1,0 +1,126 @@
+// The winter looks (Settings > Appearance): what falls, what lies on the
+// covers, and the northern lights. src/winter.rs moves them and makes their
+// pictures (crates/winter).
+
+export struct FlakeView { x: length, y: length, size: length, level: int, turn: angle, kind: int }
+
+export global Winter {
+    // 0 none, 1 "Snowed in", 2 "Northern lights".
+    in property <int> look;
+    // Seconds, while it moves; and how much has come down so far (0 to 1).
+    in property <float> now;
+    in property <float> fallen: 1;
+    // Behind the pages, and in front of them.
+    in property <[FlakeView]> dots;
+    in property <[FlakeView]> crystals;
+    in property <[FlakeView]> front-dots;
+    in property <[FlakeView]> front-crystals;
+    // A flake from faint to clear, and the crystals.
+    in property <[image]> dot-levels;
+    in property <[image]> crystal-kinds;
+    in property <image> lights;
+    // The snow on something this wide with these corners; how deep; which one.
+    pure callback cap(length, length, float, int) -> image;
+    pure callback ice(length) -> image;
+    // Snow comes off an edge: where it begins, and its width.
+    callback knock(length, length, length);
+}
+
+component Flakes inherits Rectangle {
+    in property <[FlakeView]> dots;
+    in property <[FlakeView]> crystals;
+    for f in dots: Image {
+        x: f.x;
+        y: f.y;
+        width: f.size;
+        height: f.size;
+        source: Winter.dot-levels[f.level];
+        image-fit: fill;
+    }
+    for f in crystals: Image {
+        x: f.x;
+        y: f.y;
+        width: f.size;
+        height: f.size;
+        source: Winter.crystal-kinds[f.kind];
+        image-fit: fill;
+        transform-rotation: f.turn;
+        opacity: f.level / 11;
+    }
+}
+
+// Behind the pages.
+export component WinterBehind inherits Rectangle {
+    if Winter.look == 2: Image {
+        width: parent.width;
+        height: parent.height;
+        source: Winter.lights;
+        image-fit: fill;
+    }
+    Flakes {
+        dots: Winter.dots;
+        crystals: Winter.crystals;
+    }
+}
+
+// In front of them: nothing in it takes the mouse.
+export component WinterFront inherits Rectangle {
+    // A glimpse of the lights on what covers them.
+    if Winter.look == 2: Image {
+        width: parent.width;
+        height: parent.height;
+        source: Winter.lights;
+        image-fit: fill;
+        opacity: 0.2;
+    }
+    if Winter.look == 1: Flakes {
+        dots: Winter.front-dots;
+        crystals: Winter.front-crystals;
+    }
+}
+
+// The snow on the top edge of what it is put in. It comes off when that is
+// touched, and lies there again after a while.
+export component SnowCap inherits Rectangle {
+    in property <length> radius: 12px;
+    // 1 on something large, less on a button.
+    in property <float> deep: 0.8;
+    // Neighbours look different.
+    in property <int> nth;
+    in property <bool> touched;
+    property <float> since: -1000;
+    property <float> lies: Math.clamp((Winter.now - since) / 24, 0, 1) * Winter.fallen;
+    x: 0;
+    y: 0;
+    height: 0px;
+    changed touched => {
+        if touched && root.lies > 0.2 {
+            root.since = Winter.now;
+            Winter.knock(root.absolute-position.x, root.absolute-position.y, root.width);
+        }
+    }
+    Image {
+        x: 0;
+        y: -22px * root.lies;
+        width: parent.width;
+        height: 38px * root.lies;
+        // Steps of 16: a window that's being resized doesn't need a new one
+        // for each pixel.
+        source: Winter.cap(Math.max(1, Math.round(root.width / 16px)) * 16px, root.radius, root.deep, Math.mod(root.nth, 5));
+        image-fit: fill;
+    }
+}
+
+// Icicles, from where its top is: under what it is put in.
+export component Icicles inherits Rectangle {
+    x: 0;
+    height: 0px;
+    Image {
+        x: 0;
+        y: -1px;
+        width: parent.width;
+        height: 24px * (0.4 + 0.6 * Winter.fallen);
+        source: Winter.ice(Math.max(1, Math.round(root.width / 16px)) * 16px);
+        image-fit: fill;
+    }
+}

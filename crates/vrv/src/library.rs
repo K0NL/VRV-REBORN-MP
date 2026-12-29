@@ -348,6 +348,9 @@ pub struct UiPrefs {
     pub background_name: String,
     #[serde(default = "background_dim")]
     pub background_dim: f32,
+    /// The winter look: "" none, "snow" or "lights" (winter::Look).
+    #[serde(default)]
+    pub winter: String,
     /// The player's Signal / Effects / Frame rate boxes under the video
     /// (the bars button, key I). Off: more room for the picture.
     #[serde(default)]
@@ -382,6 +385,7 @@ impl Default for UiPrefs {
             background: false,
             background_name: String::new(),
             background_dim: background_dim(),
+            winter: String::new(),
             player_stats: false,
             stats_bar: false,
             library_sort: 0,
@@ -1289,6 +1293,7 @@ mod tests {
             background: true,
             background_name: "wallpaper.jpg".into(),
             background_dim: 0.35,
+            winter: "lights".into(),
             player_stats: true,
             stats_bar: true,
             library_sort: 2,
@@ -1303,11 +1308,12 @@ mod tests {
         assert!(back.ui.muted);
         let w = back.ui.window.expect("window placement saved");
         assert_eq!((w.x, w.y, w.width, w.height, w.maximized), (40, 50, 1600, 900, true));
+        assert_eq!(back.ui.winter, "lights");
         assert_eq!((back.ui.background, back.ui.background_name.as_str(), back.ui.background_dim), (true, "wallpaper.jpg", 0.35));
         assert_eq!((back.ui.player_stats, back.ui.stats_bar, back.ui.library_sort, back.ui.library_filter, back.ui.library_kind), (true, true, 2, 1, 2));
         // Settings saved before the background existed: VRV's own, dimmed 60% once you set one.
         let old: UiPrefs = serde_json::from_str(r#"{"volume":1.0,"muted":false,"window":null}"#).unwrap();
-        assert_eq!((old.background, old.background_name.as_str(), old.background_dim), (false, "", 0.6));
+        assert_eq!((old.background, old.background_name.as_str(), old.background_dim, old.winter.as_str()), (false, "", 0.6, ""));
         // ...and from before the UI rework: stats hidden, the library A to Z, all shows.
         assert_eq!((old.player_stats, old.stats_bar, old.library_sort, old.library_filter), (false, false, 0, 0));
         // A show's own settings win over the global ones when its episode opens.

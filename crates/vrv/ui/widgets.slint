@@ -2,6 +2,7 @@
 // logo's colours (see theme.slint).
 import { Theme, Icons } from "theme.slint";
 import { Opt, SeekPart } from "structs.slint";
+import { Winter, SnowCap } from "winter.slint";
 
 // Text in the app's colour and size (Slint's default text colour is the style's).
 export component T inherits Text {
@@ -88,6 +89,12 @@ export component Btn inherits Rectangle {
             font-size: size == "small" ? 13px : size == "large" ? 15px : 14px;
             font-weight: primary ? 700 : 600;
         }
+    }
+    if Winter.look == 1 && size == "large": SnowCap {
+        radius: 12px;
+        deep: 0.5;
+        nth: root.text.character-count;
+        touched: ta.has-hover;
     }
     ta := TouchArea {
         mouse-cursor: root.enabled ? pointer : default;
@@ -712,13 +719,17 @@ export component SideRow inherits Rectangle {
         root.target = Math.max(fl.width - fl.content-width, Math.min(0px, start + dx));
         root.sliding = true;
     }
+    // Room above the cards (what's outside isn't seen): they rise a little
+    // under the mouse, and in winter snow lies on them.
+    property <length> room: Winter.look == 1 ? 14px : 0px;
     fl := Flickable {
+        y: -root.room;
         width: parent.width;
-        height: parent.height;
+        height: parent.height + root.room;
         content-width: lay.preferred-width;
         content-height: self.height;
         lay := HorizontalLayout {
-            padding-top: 6px;
+            padding-top: 6px + root.room;
             spacing: root.spacing;
             alignment: start;
             @children

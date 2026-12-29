@@ -39,6 +39,7 @@ mod trial;
 mod update;
 mod video;
 mod watch;
+mod winter;
 
 slint::include_modules!();
 

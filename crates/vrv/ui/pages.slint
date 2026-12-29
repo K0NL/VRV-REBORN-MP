@@ -4,6 +4,7 @@ import { Theme, Icons } from "theme.slint";
 import { ContinueCard, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, NvView, UpdateView, BgView, ServerView, Spotlight, TmdbInfo } from "structs.slint";
 import { T, Icon, Btn, Toggle, Badge, ScrollThumb, Select, Slider, SideRow, SearchBox, Chip, MoreMenu, Seg, Overline, Pill, Card, SettingRow, Divider } from "widgets.slint";
 import { Art, H1, H2, Lede, WideCard, PosterCard, PosterGrid, EmptyBox, ListItem, SpotlightCard, CardSize } from "cards.slint";
+import { Winter, SnowCap, Icicles } from "winter.slint";
 
 // A key pasted in Settings: shown as dots, Enter saves it.
 component KeyBox inherits Rectangle {
@@ -93,13 +94,23 @@ export component HomePage inherits Rectangle {
     Page {
         scroll <=> root.scroll;
         pad-top: 28px;
-        if spotlight.on: SpotlightCard {
-            item: spotlight;
-            play => {
-                root.play(spotlight.file);
+        if spotlight.on: Rectangle {
+            height: 380px;
+            SpotlightCard {
+                item: spotlight;
+                play => {
+                    root.play(spotlight.file);
+                }
+                open => {
+                    root.open-show(spotlight.key);
+                }
             }
-            open => {
-                root.open-show(spotlight.key);
+            if Winter.look == 1: SnowCap {
+                radius: Theme.radius-xl;
+                deep: 1;
+            }
+            if Winter.look == 1: Icicles {
+                y: parent.height;
             }
         }
         // Nothing to go on with yet: a welcome, and where to start.
@@ -178,7 +189,8 @@ export component HomePage inherits Rectangle {
             height: 192px;
             // The middle of the 180 px cards, under the row's 6 px top.
             arrow-y: 75px;
-            for c in continue-items: WideCard {
+            for c[i] in continue-items: WideCard {
+                nth: i;
                 item: c;
                 clicked => {
                     root.play(c.file);
@@ -196,7 +208,8 @@ export component HomePage inherits Rectangle {
             height: root.ph + 8px;
             spacing: 20px;
             arrow-y: root.pw * 0.75 - 15px;
-            for s in recent: PosterCard {
+            for s[i] in recent: PosterCard {
+                nth: i + 1;
                 width: root.pw;
                 height: root.ph;
                 show: s;
@@ -212,7 +225,8 @@ export component HomePage inherits Rectangle {
             height: root.ph + 8px;
             spacing: 20px;
             arrow-y: root.pw * 0.75 - 15px;
-            for s in fresh: PosterCard {
+            for s[i] in fresh: PosterCard {
+                nth: i + 3;
                 width: root.pw;
                 height: root.ph;
                 show: s;
@@ -1300,6 +1314,9 @@ export component SettingsPage inherits Rectangle {
     callback bg-choose();
     callback bg-reset();
     callback bg-dim(float, bool);
+    // ...and the winter look: "", "snow" or "lights".
+    in property <string> winter;
+    callback winter-pick(string);
     in-out property <length> scroll <=> fl.content-y;
     callback autoplay-changed(bool);
     callback auto-subs-changed(bool);
@@ -1755,6 +1772,26 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
                             }
+                            Divider { }
+                            SettingRow {
+                                label: "Winter look";
+                                help: root.winter == "snow" ? "Snow falls, and settles on your shows. Move the mouse over a card to knock it off." : root.winter == "lights" ? "Northern lights and a little snow, behind the pages." : "Falling snow or northern lights on VRV’s pages.";
+                                Seg {
+                                    width: 360px;
+                                    options: [
+                                        { value: "", label: "Off" },
+                                        { value: "snow", label: "Snowed in" },
+                                        { value: "lights", label: "Northern lights" },
+                                    ];
+                                    value: root.winter;
+                                    selected(v) => {
+                                        root.winter-pick(v);
+                                    }
+                                }
+                            }
+                        }
+                        if root.winter != "": Note {
+                            text: "The winter look stops while a video is open and while you use another program, so it takes nothing from either.";
                         }
                         Note {
                             text: "VRV keeps its own copy of the picture (2560 pixels on its longer side at most), so it stays if you move or delete yours. Reset brings VRV’s own background back.";

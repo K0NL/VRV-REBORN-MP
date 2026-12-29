@@ -1,0 +1,7 @@
+[package]
+name = "winter"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "VRV's winter looks: the snow, what lies on the covers, and the northern lights"
+publish = false

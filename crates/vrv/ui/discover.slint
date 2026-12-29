@@ -177,7 +177,8 @@ component PosterRow inherits SideRow {
     height: ch + 8px;
     spacing: 20px;
     arrow-y: cw * 0.75 - 15px;
-    for s in root.shows: PosterCard {
+    for s[i] in root.shows: PosterCard {
+        nth: i;
         width: root.cw;
         height: root.ch;
         show: s;

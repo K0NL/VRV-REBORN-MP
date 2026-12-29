@@ -12,10 +12,12 @@ import { Drawer } from "drawer.slint";
 import { MatchModal, DeleteModal } from "modal.slint";
 import { RenameModal } from "rename.slint";
 import { Splash } from "splash.slint";
+import { Winter, FlakeView, WinterBehind, WinterFront, SnowCap } from "winter.slint";
 // The fullscreen controls' own window (src/overlay.rs).
 export { ControlsWindow } from "bar.slint";
-// For the Rust side: Theme.custom-bg follows Settings > Appearance.
-export { Theme }
+// For the Rust side: Theme.custom-bg follows Settings > Appearance, and so
+// does Winter (src/winter.rs).
+export { Theme, Winter, FlakeView }
 
 export { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView }
 
@@ -231,6 +233,9 @@ export component MainWindow inherits Window {
     callback bg-reset();
     // The dimming slider: the value, and whether it was let go (saved then).
     callback bg-dim(float, bool);
+    // The winter look: "", "snow" or "lights".
+    in property <string> winter;
+    callback winter-pick(string);
     // ---- Rename files (Settings > Library, Rename… on a show) ----
     // Deleting a show or a season (its page's menu).
     in-out property <DeleteView> deleting;
@@ -464,11 +469,12 @@ export component MainWindow inherits Window {
                 height: r * 2;
                 background: @radial-gradient(circle, #6fd3ff12 0%, #6fd3ff00 70%);
             }
+            if Winter.look != 0: WinterBehind { }
             HorizontalLayout {
                 // ---- sidebar ----
                 Rectangle {
                     width: Theme.sidebar-w;
-                    background: bg.on ? #080d18d9 : #0a0f1ce6;
+                    background: Winter.look == 2 ? @linear-gradient(180deg, #0a0f1ccc 0%, #0a0f1c40 45%, #0a0f1c40 100%) : Winter.look == 1 ? #0a0f1c80 : bg.on ? #080d18d9 : #0a0f1ce6;
                     Rectangle {
                         x: parent.width - 1px;
                         width: 1px;
@@ -566,6 +572,12 @@ export component MainWindow inherits Window {
                                         text: "Ctrl K";
                                     }
                                 }
+                            }
+                            if Winter.look == 1: SnowCap {
+                                radius: 11px;
+                                deep: 0.5;
+                                nth: 2;
+                                touched: search-ta.has-hover;
                             }
                             search-ta := TouchArea {
                                 mouse-cursor: pointer;
@@ -698,7 +710,7 @@ export component MainWindow inherits Window {
                     if page == "show": ShowPage {
                         show: detail;
                         episodes: detail-eps;
-                        custom-bg: bg.on;
+                        custom-bg: bg.on || Winter.look != 0;
                         scroll <=> root.show-scroll;
                         open-ep <=> root.show-open-ep;
                         desc-open <=> root.show-desc-open;
@@ -761,7 +773,7 @@ export component MainWindow inherits Window {
                     if page == "discover-show": DiscoverShowPage {
                         show: dshow;
                         episodes: dshow-eps;
-                        custom-bg: bg.on;
+                        custom-bg: bg.on || Winter.look != 0;
                         scroll <=> root.dshow-scroll;
                         desc-open <=> root.dshow-desc-open;
                         find(n) => {
@@ -912,6 +924,10 @@ export component MainWindow inherits Window {
                         bg-dim(v, done) => {
                             root.bg-dim(v, done);
                         }
+                        winter: root.winter;
+                        winter-pick(v) => {
+                            root.winter-pick(v);
+                        }
                         nv-setup => {
                             root.nv-setup();
                         }
@@ -1005,6 +1021,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+            if Winter.look != 0: WinterFront { }
         }
         // ---------------- player (kept alive so the video area stays measurable) ----------------
         player := PlayerPage {

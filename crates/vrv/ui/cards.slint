@@ -2,6 +2,7 @@
 import { Theme, Icons } from "theme.slint";
 import { ContinueCard, ShowCard, Spotlight } from "structs.slint";
 import { T, Icon, ProgressBar, Badge, Btn, Overline } from "widgets.slint";
+import { Winter, SnowCap } from "winter.slint";
 
 // Sizes cards share with the rows and grids that place them.
 export global CardSize {
@@ -154,6 +155,7 @@ component PlayDisc inherits Rectangle {
 // Continue watching card (16:9).
 export component WideCard inherits Rectangle {
     in property <ContinueCard> item;
+    in property <int> nth;
     callback clicked();
     width: 320px;
     height: 180px;
@@ -165,7 +167,7 @@ export component WideCard inherits Rectangle {
         border-radius: 14px;
         background: Theme.panel;
         drop-shadow-blur: ta.has-hover ? 26px : 0px;
-        drop-shadow-offset-y: 10px;
+        drop-shadow-offset-y: ta.has-hover ? 10px : 0px;
         drop-shadow-color: #00000099;
         Rectangle {
             border-radius: 14px;
@@ -243,6 +245,11 @@ export component WideCard inherits Rectangle {
             border-radius: 14px;
             border-width: 1px;
             border-color: ta.has-hover ? Theme.blue-ring : #ffffff12;
+        }
+        if Winter.look == 1: SnowCap {
+            radius: 14px;
+            nth: root.nth;
+            touched: ta.has-hover;
         }
     }
     ta := TouchArea {
@@ -408,6 +415,7 @@ export component SpotlightCard inherits Rectangle {
 // Discover a check when it is in your library.
 export component PosterCard inherits Rectangle {
     in property <ShowCard> show;
+    in property <int> nth;
     callback clicked();
     property <length> art-h: self.width * 1.5;
     Rectangle {
@@ -418,7 +426,7 @@ export component PosterCard inherits Rectangle {
         border-radius: Theme.radius;
         background: Theme.panel;
         drop-shadow-blur: ta.has-hover ? 28px : 0px;
-        drop-shadow-offset-y: 12px;
+        drop-shadow-offset-y: ta.has-hover ? 12px : 0px;
         drop-shadow-color: #000000a6;
         Art {
             width: parent.width;
@@ -494,6 +502,11 @@ export component PosterCard inherits Rectangle {
             border-width: 1px;
             border-color: ta.has-hover ? Theme.blue-ring : #ffffff12;
         }
+        if Winter.look == 1: SnowCap {
+            radius: Theme.radius;
+            nth: root.nth;
+            touched: ta.has-hover;
+        }
     }
     // The title takes two lines when it needs them, then ends in "…".
     VerticalLayout {
@@ -556,6 +569,7 @@ export component PosterGrid inherits Rectangle {
         width: cw;
         height: ch;
         show: s;
+        nth: i;
         clicked => {
             root.open(s.key);
         }

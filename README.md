@@ -91,6 +91,7 @@ A preset is a starting point. Settings can be kept for one show or for all.
 - **New episodes show up by themselves,** a couple of seconds after they're in the folder.
 - **Search from anywhere:** `Ctrl+K`.
 - **Your own background** behind the pages.
+- **Two winter looks,** if you like: Snowed in (snow on the covers, which falls off under the mouse) or Northern lights. Off until you pick one in **Settings → Appearance**, and at rest while a video is open.
 
 | | |
 |---|---|
@@ -146,7 +147,7 @@ It comes with VRV and is off until you turn it on (**Settings → Media server**
 - **One library, one progress:** stop on the iPad, go on at the PC.
 - **Videos go out as they are** when the device can play them. Only what it can't play is converted.
 - **RTX for every screen:** the PC upscales and raises the FPS while it streams, never more than that screen can show. Each can be turned off.
-- **The same features:** subtitles as they were made, skip buttons, Up next, Discover, torrents, renaming, deleting, your own background.
+- **The same features:** subtitles as they were made, skip buttons, Up next, Discover, torrents, renaming, deleting, your own background, the winter looks.
 - **On a PC of its own,** too, also one without a graphics card.
 - **Away from home:** through a private network such as [Tailscale](https://tailscale.com). Don't open a port in your router for it.
 

@@ -684,6 +684,8 @@ pub struct App {
     /// couldn't be.
     bg_busy: bool,
     bg_error: Option<String>,
+    /// ...and the winter look.
+    winter: crate::winter::Winter,
     /// The "Rename files" window, while it is open.
     renamer: Option<Renamer>,
     /// Counts its plans: one worked out for an earlier look is dropped.
@@ -1080,6 +1082,7 @@ pub fn run() {
             server_code: None,
             bg_busy: false,
             bg_error: None,
+            winter: crate::winter::Winter::new(),
             renamer: None,
             rename_seq: 0,
             renamed_here: rename::Told::read(&library::data_dir()),
@@ -1160,6 +1163,8 @@ fn wire(ui: &MainWindow) {
     });
     ui.on_bg_reset(|| with_app(|a| a.bg_reset()));
     ui.on_bg_dim(|v, done| with_app(move |a| a.bg_dim(v, done)));
+    ui.on_winter_pick(|v| with_app(move |a| a.winter_pick(&v)));
+    ui.global::<crate::Winter>().on_knock(|x, y, w| with_app(move |a| a.winter.knock(x, y, w)));
     ui.on_play(|f| with_app(move |a| a.play(f.as_str())));
     // File dialogs run their own message loop: open them outside the app.
     ui.on_add_folder(|| {
@@ -1724,6 +1729,8 @@ impl App {
         self.hwnd = hwnd;
         self.video = hwnd.and_then(|h| VideoWindow::create(h).ok());
         self.bg_load();
+        self.winter.wire(&ui);
+        self.winter_show();
         if self.placement.is_some_and(|p| p.maximized) {
             ui.window().set_maximized(true);
         }
@@ -1918,6 +1925,10 @@ impl App {
         }
         if let Some(v) = std::env::var("VRV_TEST_BG_DIM").ok().and_then(|v| v.parse::<f32>().ok()) {
             self.bg_dim(v, true);
+        }
+        // VRV_TEST_WINTER=<snow, lights or off>: Settings > Appearance > Winter look.
+        if let Ok(v) = std::env::var("VRV_TEST_WINTER") {
+            self.winter_pick(&v);
         }
         // VRV_TEST_RENAME=<steps>: the Rename to AniList names window, one
         // step every 3 s from 4 s in, split by ";": open (the whole library),
@@ -3945,7 +3956,7 @@ impl App {
         let Some(ui) = self.ui() else { return };
         let p = &self.store.ui;
         // The quieter text colours get lighter over a picture.
-        ui.global::<crate::Theme>().set_custom_bg(p.background);
+        ui.global::<crate::Theme>().set_custom_bg(p.background || p.winter == "lights");
         ui.set_bg(BgView {
             on: p.background,
             name: ss(&p.background_name),
@@ -3953,6 +3964,40 @@ impl App {
             busy: self.bg_busy,
             error: ss(self.bg_error.clone().unwrap_or_default()),
         });
+    }
+
+    /// Settings > Appearance > Winter look.
+    fn winter_pick(&mut self, word: &str) {
+        self.store.ui.winter = ::winter::Look::of(word).word().into();
+        self.store.save();
+        self.winter_show();
+    }
+
+    fn winter_show(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        self.winter.choose(::winter::Look::of(&self.store.ui.winter), &ui);
+        ui.set_winter(ss(&self.store.ui.winter));
+        self.render_bg();
+        self.winter_run();
+    }
+
+    /// It moves only while the pages are seen and VRV is what's used.
+    fn winter_run(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        // Tests: nothing is in front on the desktop nobody sees.
+        let test = std::env::var_os("VRV_TEST_WINTER").is_some();
+        let seen = self.winter.on() && !self.player_visible && ui.get_app_visible() && !ui.window().is_minimized();
+        if seen && (test || crate::winter::in_front()) && crate::winter::animations() {
+            if !self.winter.timer.running() {
+                self.winter.timer.start(TimerMode::Repeated, crate::winter::STEP, || with_app(|a| if let Some(ui) = a.ui() { a.winter.step(&ui) }));
+                tlog("winter: moves");
+            }
+        } else {
+            if self.winter.timer.running() {
+                tlog("winter: rests");
+            }
+            self.winter.rest(&ui);
+        }
     }
 
     // ---------------------------------------------------------------- rename
@@ -5909,6 +5954,7 @@ impl App {
         ui.set_video_hint(ss("Opening…"));
         self.player_visible = true;
         ui.set_player_visible(true);
+        self.winter_run();
         self.start_playback(file);
         self.update_track_buttons();
         self.update_next_button();
@@ -6091,6 +6137,7 @@ impl App {
         }
         self.place_video();
         self.render_library();
+        self.winter_run();
     }
 
     /// Puts the engine's window over the player's video area (physical pixels).
@@ -6112,6 +6159,7 @@ impl App {
 
     fn tick(&mut self) {
         self.remember_placement();
+        self.winter_run();
         self.preview.idle();
         self.torrent_ticks = self.torrent_ticks.wrapping_add(1);
         if self.torrent_ticks % 2 == 0 {
