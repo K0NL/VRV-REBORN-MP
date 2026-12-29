@@ -145,7 +145,7 @@ It comes with VRV and is off until you turn it on (**Settings → Media server**
 - **Nothing to install on the other device:** your library opens in its browser. A QR code lets it in.
 - **One library, one progress:** stop on the iPad, go on at the PC.
 - **Videos go out as they are** when the device can play them. Only what it can't play is converted.
-- **RTX for every screen:** the PC upscales and raises the FPS while it streams. Each can be turned off.
+- **RTX for every screen:** the PC upscales and raises the FPS while it streams, never more than that screen can show. Each can be turned off.
 - **The same features:** subtitles as they were made, skip buttons, Up next, Discover, torrents, renaming, deleting, your own background.
 - **On a PC of its own,** too, also one without a graphics card.
 - **Away from home:** through a private network such as [Tailscale](https://tailscale.com). Don't open a port in your router for it.
