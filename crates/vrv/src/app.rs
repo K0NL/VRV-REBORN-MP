@@ -525,6 +525,11 @@ pub struct App {
     volume: f32,
     muted: bool,
     fps_history: VecDeque<f64>,
+    /// How many looks at the player in a row it has been playing.
+    steady: u32,
+    skips: Skips,
+    /// The small line of the bar, as it was last told.
+    details: Vec<player::Detail>,
     /// The open file failed in the engine (its window stays hidden).
     failed: bool,
     tracks: Tracks,
@@ -977,6 +982,9 @@ pub fn run() {
             volume,
             muted,
             fps_history: VecDeque::new(),
+            steady: 0,
+            skips: Skips::default(),
+            details: Vec::new(),
             failed: false,
             tracks: Tracks::default(),
             sub_offset: 0,
@@ -1572,6 +1580,7 @@ fn wire(ui: &MainWindow) {
     ui.on_search_edited(|t| with_app(move |a| a.search_hits(t.as_str())));
     ui.on_global_search(|kind, t| with_app(move |a| a.global_search(kind.as_str(), t.trim().to_string())));
     ui.on_stats_toggle(|| with_app(|a| a.toggle_stats()));
+    ui.on_stats_bar_changed(|on| with_app(move |a| a.set_stats_bar(on)));
     ui.on_autoplay_changed(|on| {
         with_app(move |a| {
             a.store.playback.autoplay_next = on;
@@ -1724,6 +1733,7 @@ impl App {
         #[cfg(feature = "trial")]
         ui.set_test_version(crate::trial::folder().is_some());
         ui.set_player_stats(self.store.ui.player_stats);
+        ui.set_stats_bar(self.store.ui.stats_bar);
         ui.set_auto_subs(self.store.playback.auto_subs);
         ui.set_watch_folders(self.store.library.watch);
         self.render_update();
@@ -2805,14 +2815,54 @@ impl App {
         (img, has_img, w, c1, c2)
     }
 
-    /// The player's bars button and key I: the boxes under the video.
+    /// The player's bars button and key I: the boxes under the video, or the
+    /// bar across its top.
     fn toggle_stats(&mut self) {
         self.store.ui.player_stats = !self.store.ui.player_stats;
         self.store.save();
         if let Some(ui) = self.ui() {
             ui.set_player_stats(self.store.ui.player_stats);
         }
-        self.toast(if self.store.ui.player_stats { "Stats shown (I hides them)" } else { "Stats hidden (I shows them)" });
+        self.draw_bar();
+        self.toast(match (self.store.ui.player_stats, self.fullscreen && !self.store.ui.stats_bar) {
+            (true, false) => "Playback info shown (I hides it)",
+            // The boxes have no room there.
+            (true, true) => "Playback info shows once you leave full screen. For a bar in full screen, see Settings > Playback",
+            (false, _) => "Playback info hidden (I shows it)",
+        });
+    }
+
+    /// Settings > Playback > Playback info: the boxes, or the bar.
+    fn set_stats_bar(&mut self, on: bool) {
+        self.store.ui.stats_bar = on;
+        self.store.save();
+        if let Some(ui) = self.ui() {
+            ui.set_stats_bar(on);
+        }
+        self.draw_bar();
+    }
+
+    /// The bar with the numbers across the top of the picture, when that's
+    /// what is wanted. The engine draws it into the picture: a window over the
+    /// video would take the screen away from it, and G-SYNC with it.
+    fn draw_bar(&self) {
+        let (Some(e), Some(ui)) = (&self.engine, self.ui()) else { return };
+        let wanted = self.store.ui.player_stats && self.store.ui.stats_bar && self.player_visible && self.file.is_some();
+        let (dpi, w, h) = (ui.window().scale_factor(), ui.get_video_w(), ui.get_video_h());
+        if !wanted || w < 1.0 || h < 1.0 {
+            let _ = e.set_bar(None);
+            return;
+        }
+        let r = |l: f32| (l * dpi).round() as i32;
+        // As `place_video` has it.
+        let size = ((r(ui.get_video_x() + w) - r(ui.get_video_x())) as u32, (r(ui.get_video_y() + h) - r(ui.get_video_y())) as u32);
+        let mut bar = bar_of(self.stats.as_ref(), &self.fps_history, &self.sensors.now(), self.skips.now(), bar_scale(h) * dpi);
+        if self.stats.is_some() {
+            bar.details = self.details.clone();
+        }
+        if let Err(x) = e.set_bar(Some((&bar, size))) {
+            tlog(&format!("the bar couldn't be drawn: {x}"));
+        }
     }
 
     /// What a show of one or several folders is called.
@@ -5821,6 +5871,7 @@ impl App {
         self.stats = None;
         self.failed = false;
         self.fps_history.clear();
+        (self.steady, self.skips) = (0, Skips::default());
         // Chapters load from the file in the background (a container read).
         self.chapters_raw = None;
         self.chapters.clear();
@@ -6056,6 +6107,7 @@ impl App {
         let (w, h) = (r(ui.get_video_x() + ui.get_video_w()) - x, r(ui.get_video_y() + ui.get_video_h()) - y);
         v.place(x, y, w, h, true);
         self.place_overlay();
+        self.draw_bar();
     }
 
     fn tick(&mut self) {
@@ -6551,7 +6603,7 @@ impl App {
             (0, a) => kv("Bitrate", format!("audio {}", bitrate(a)), 0),
             (v, a) => kv("Bitrate", format!("{} + audio {}", bitrate(v), bitrate(a)), 0),
         };
-        ui.set_sig(model(vec![
+        let signal = vec![
             video,
             rate,
             kv("Content rate", if s.content_fps > 0 { format!("{} FPS", s.content_fps) } else { "not measured".into() }, 0),
@@ -6559,7 +6611,7 @@ impl App {
             screen,
             gsync,
             audio,
-        ]));
+        ];
         if self.drawer_open && self.drawer_tab == "motion" {
             self.render_gsync(&ui);
         }
@@ -6581,14 +6633,14 @@ impl App {
             late.extra = ss(format!(" · {} skipped", s.preview_skipped));
             late.extra_tone = 3;
         }
-        self.sensors.want(self.store.ui.player_stats && !self.fullscreen);
+        self.sensors.want(self.store.ui.player_stats && (self.store.ui.stats_bar || !self.fullscreen));
         let pc = self.sensors.now();
         let row = |name: &str, parts: [Option<String>; 3]| {
             let parts: Vec<String> = parts.into_iter().flatten().collect();
             if parts.is_empty() { kv(name, "–".into(), 2) } else { kv(name, parts.join(" · "), 0) }
         };
         let with = |v: Option<f64>, unit: &str| v.map(|v| format!("{v:.0} {unit}"));
-        ui.set_fx(model(vec![
+        let effects = vec![
             sr,
             fg,
             kv("RTX Video HDR", hdr_v, hdr_t),
@@ -6596,10 +6648,18 @@ impl App {
             late,
             row("CPU", [with(pc.load, "%"), pc.clock.map(|c| format!("{c:.2} GHz")), with(pc.draw, "W")]),
             row("GPU", [with(pc.card_load, "%"), with(pc.card_heat, "°C"), with(pc.card_draw, "W")]),
-        ]));
+        ];
+        let low = s.submission_low1_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into());
+        self.details = details_of(&signal, &effects, &low, [&s.status, &s.backend_warning]);
+        ui.set_sig(model(signal));
+        ui.set_fx(model(effects));
         ui.set_fps_now(ss(s.submission_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into())));
-        ui.set_fps_low(ss(s.submission_low1_fps.map(|f| format!("{f:.1}")).unwrap_or_else(|| "–".into())));
-        if let Some(f) = s.submission_fps {
+        ui.set_fps_low(ss(low));
+        // Not the first count after a pause or a jump: part of that time it
+        // stood still, which would look like a stutter.
+        self.steady = if s.transport == Transport::Playing && !s.waiting { self.steady.saturating_add(1) } else { 0 };
+        self.skips.count(s.preview_skipped, self.steady > 3, Instant::now());
+        if let Some(f) = s.submission_fps.filter(|_| self.steady > 3) {
             self.fps_history.push_back(f);
             while self.fps_history.len() > 120 {
                 self.fps_history.pop_front();
@@ -6644,6 +6704,7 @@ impl App {
             self.show_upnext();
         }
         self.stats = Some(s);
+        self.draw_bar();
         self.paint_chain();
     }
 
@@ -7453,6 +7514,115 @@ impl App {
 /// Where it's noted how the driver's G-SYNC setting was before VRV changed it.
 fn gsync_note() -> PathBuf {
     library::data_dir().join("driver-profiles").join("vrr.json")
+}
+
+/// Pictures the player had to leave out of late.
+#[derive(Default)]
+struct Skips {
+    all: u64,
+    new: u64,
+    at: Option<Instant>,
+}
+
+impl Skips {
+    /// For so long they are told of.
+    const TOLD: Duration = Duration::from_secs(5);
+
+    /// `all`: the player's own count. Those of a start or a jump say nothing
+    /// about how it plays, so they don't count.
+    fn count(&mut self, all: u64, steady: bool, now: Instant) {
+        let more = all.saturating_sub(std::mem::replace(&mut self.all, all));
+        if more > 0 && steady {
+            let lately = self.at.is_some_and(|t| now.duration_since(t) < Self::TOLD);
+            (self.new, self.at) = (more + if lately { self.new } else { 0 }, Some(now));
+        }
+    }
+
+    fn now(&self) -> u64 {
+        if self.at.is_some_and(|t| t.elapsed() < Self::TOLD) { self.new } else { 0 }
+    }
+}
+
+/// The bar's size for a video this high (logical pixels): larger on a whole
+/// screen, which is looked at from further away.
+fn bar_scale(height: f32) -> f32 {
+    (height / 1080.0 * 1.35).clamp(1.0, 2.5)
+}
+
+/// What the bar across the picture says.
+fn bar_of(s: Option<&player::Snapshot>, history: &VecDeque<f64>, pc: &crate::sensors::Pc, skipped: u64, scale: f32) -> player::Bar {
+    use player::{Tone, Transport};
+    let with = |v: Option<f64>, unit: &str| v.map(|v| format!("{v:.0}{unit}"));
+    let meter = |name: &str, load: Option<f64>, more: [Option<String>; 2]| player::Meter { name: name.into(), load: load.map(|v| (v / 100.0).clamp(0.0, 1.0) as f32), more: more.into_iter().flatten().collect::<Vec<_>>().join(" · ") };
+    // The last half minute. The bottom is half of the most there was, so that
+    // a dip is seen.
+    let most = history.iter().rev().take(60).copied().fold(1.0, f64::max);
+    let line = history.iter().skip(history.len().saturating_sub(60)).map(|f| (f / most * 2.0 - 1.0).clamp(0.0, 1.0) as f32).collect();
+    let (word, more, tone) = match s {
+        None => ("Opening".into(), String::new(), Tone::Plain),
+        Some(s) if s.transport == Transport::Paused => ("Paused".into(), String::new(), Tone::Plain),
+        Some(s) if s.transport == Transport::Ended => ("Ended".into(), String::new(), Tone::Plain),
+        Some(s) if s.waiting || s.transport != Transport::Playing => ("Loading".into(), String::new(), Tone::Plain),
+        Some(_) if skipped > 0 => (format!("{skipped} skipped"), "just now".into(), Tone::Warn),
+        Some(s) => ("On time".into(), if s.late_p95_ms > 0.0 { format!("within {:.1} ms", s.late_p95_ms) } else { String::new() }, Tone::Good),
+    };
+    let playing = s.filter(|s| s.transport == Transport::Playing);
+    player::Bar {
+        fps: playing.and_then(|s| s.submission_fps).map_or("–".into(), |f| format!("{f:.1}")),
+        line,
+        meters: vec![meter("GPU", pc.card_load, [with(pc.card_heat, "°C"), with(pc.card_draw, " W")]), meter("CPU", pc.load, [pc.clock.map(|c| format!("{c:.2} GHz")), with(pc.draw, " W")])],
+        word,
+        more,
+        tone,
+        details: Vec::new(),
+        scale,
+    }
+}
+
+/// What the boxes say, for the small line of the bar: all but what stands
+/// larger above it.
+fn details_of(signal: &[KV], effects: &[KV], low: &str, wrong: [&str; 2]) -> Vec<player::Detail> {
+    use player::Tone;
+    // By its name in the boxes: the one here, and which go first where there
+    // isn't room for all (the highest).
+    const SMALL: [(&str, &str, u8); 11] = [
+        ("Video file", "Video", 1),
+        ("Bitrate", "Bitrate", 6),
+        ("Content rate", "Content", 11),
+        ("Colour", "Colour", 8),
+        ("Audio", "Audio", 10),
+        ("Super resolution", "Upscaling", 2),
+        ("Frame generation", "Frame gen", 2),
+        ("RTX Video HDR", "HDR", 7),
+        ("Frames real / generated", "Real / made", 9),
+        ("Screen", "Screen", 4),
+        ("G-SYNC", "G-SYNC", 3),
+    ];
+    let tone = |t: i32| match t {
+        1 => Tone::Good,
+        2 => Tone::Off,
+        3 => Tone::Warn,
+        _ => Tone::Plain,
+    };
+    // What went wrong comes first; a sentence of that can be long.
+    let wrong = wrong.iter().filter(|w| !w.is_empty()).map(|w| {
+        let short: String = w.chars().take(70).collect();
+        player::Detail { name: String::new(), value: if short.len() < w.len() { short + "…" } else { short }, tone: Tone::Warn, rank: 0 }
+    });
+    let mut all: Vec<player::Detail> = wrong.collect();
+    for (long, name, rank) in SMALL {
+        let Some(k) = signal.iter().chain(effects).find(|k| k.k == long) else { continue };
+        let worst = if k.extra_tone == 3 { 3 } else { k.tone };
+        all.push(player::Detail { name: name.into(), value: format!("{}{}", k.v, k.extra), tone: tone(worst), rank });
+        if long == "Frames real / generated" {
+            all.push(player::Detail { name: "1% low".into(), value: low.into(), tone: Tone::Plain, rank: 5 });
+        }
+    }
+    // All that were left out since the start.
+    if let Some(k) = effects.iter().find(|k| k.k == "Late (p95)" && !k.extra.is_empty()) {
+        all.push(player::Detail { name: String::new(), value: k.extra.trim_start_matches(" · ").into(), tone: Tone::Warn, rank: 5 });
+    }
+    all
 }
 
 /// G-SYNC on the video's screen: a sentence for the panel, a word or two for
@@ -8805,6 +8975,7 @@ impl App {
             s if s.starts_with("off:") => self.field_bool(&s["off:".len()..], false),
             "shot" => self.screenshot(),
             "full" => self.toggle_fullscreen(None),
+            s if s.starts_with("bar:") => self.set_stats_bar(&s["bar:".len()..] == "1"),
             s if s.starts_with("rate:") => self.set_rate(s["rate:".len()..].parse().unwrap_or(1.0)),
             s if s.starts_with("key:") => {
                 self.key(&s["key:".len()..], false);
@@ -9151,5 +9322,68 @@ mod home_tests {
         assert_eq!(ago(now, now - 90 * 86_400), "3 months ago");
         // A file dated after now (the clock was changed): just now.
         assert_eq!(ago(now, now + 500), "just now");
+    }
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+    use player::{Tone, Transport};
+
+    #[test]
+    fn left_out_pictures() {
+        let (t, s) = (Instant::now(), Duration::from_secs(1));
+        let mut k = Skips::default();
+        // A start or a jump leaves some out; that's no stutter.
+        k.count(9, false, t);
+        k.count(9, true, t);
+        assert_eq!(k.now(), 0);
+        k.count(11, true, t);
+        k.count(12, true, t + s);
+        assert_eq!(k.now(), 3);
+        k.count(13, true, t + 20 * s);
+        assert_eq!(k.new, 1);
+        // Another film: its count begins at nothing.
+        k.count(0, true, t + 21 * s);
+        k.count(2, true, t + 40 * s);
+        assert_eq!(k.new, 2);
+    }
+
+    #[test]
+    fn the_details_of_the_bar() {
+        let kv = |k: &str, v: &str, tone, extra: &str, extra_tone| KV { k: ss(k), v: ss(v), tone, extra: ss(extra), extra_tone };
+        let signal = [kv("Video file", "1920×1080 · 23.98 FPS", 0, " · HEVC", 0), kv("Bitrate", "2.7 Mb/s", 0, "", 0), kv("Content rate", "24 FPS", 0, "", 0), kv("Colour", "SDR", 0, "", 0), kv("Screen", "1920×1080 · 240 Hz", 0, " · SDR", 0), kv("G-SYNC", "active", 1, "", 0), kv("Audio", "2 tracks", 0, " device error", 3)];
+        let mut effects = vec![kv("Super resolution", "on", 1, "", 0), kv("Frame generation", "VFG 3X", 1, "", 0), kv("RTX Video HDR", "off", 2, "", 0), kv("Frames real / generated", "2,410 / 4,820", 0, "", 0), kv("Late (p95)", "0.4 ms", 0, "", 0), kv("CPU", "9 %", 0, "", 0), kv("GPU", "41 %", 0, "", 0)];
+        let all = details_of(&signal, &effects, "71.6", ["", ""]);
+        let said: Vec<String> = all.iter().map(|d| format!("{} {}", d.name, d.value)).collect();
+        assert_eq!(said, ["Video 1920×1080 · 23.98 FPS · HEVC", "Bitrate 2.7 Mb/s", "Content 24 FPS", "Colour SDR", "Audio 2 tracks device error", "Upscaling on", "Frame gen VFG 3X", "HDR off", "Real / made 2,410 / 4,820", "1% low 71.6", "Screen 1920×1080 · 240 Hz · SDR", "G-SYNC active"]);
+        assert_eq!((all[4].tone, all[5].tone, all[7].tone), (Tone::Warn, Tone::Good, Tone::Off));
+        // What went wrong is first and isn't endless; what was left out, last.
+        effects[4].extra = ss(" · 3 skipped");
+        let all = details_of(&signal, &effects, "–", ["", &"é".repeat(200)]);
+        assert_eq!((all.len(), all[0].value.chars().count(), all[0].tone, all[0].rank), (14, 71, Tone::Warn, 0));
+        assert_eq!((all[13].value.as_str(), all[13].tone), ("3 skipped", Tone::Warn));
+    }
+
+    #[test]
+    fn what_the_bar_says() {
+        let mut s = player::Engine::new().unwrap().snapshot().unwrap();
+        let pc = crate::sensors::Pc { load: Some(9.2), clock: Some(4.449), draw: Some(48.4), card_load: Some(41.0), card_heat: Some(56.0), ..Default::default() };
+        let past: VecDeque<f64> = (0..100).map(|i| if i == 99 { 90.0 } else { 120.0 }).collect();
+        (s.transport, s.submission_fps, s.late_p95_ms, s.waiting) = (Transport::Playing, Some(119.96), 0.42, false);
+        let b = bar_of(Some(&s), &past, &pc, 0, 1.5);
+        assert_eq!((b.fps.as_str(), b.word.as_str(), b.more.as_str(), b.tone, b.scale), ("120.0", "On time", "within 0.4 ms", Tone::Good, 1.5));
+        assert_eq!((b.line.len(), b.line[0], b.line[59]), (60, 1.0, 0.5));
+        let m: Vec<_> = b.meters.iter().map(|m| (m.name.as_str(), m.load, m.more.as_str())).collect();
+        assert_eq!(m, [("GPU", Some(0.41), "56°C"), ("CPU", Some(0.092), "4.45 GHz · 48 W")]);
+        let b = bar_of(Some(&s), &past, &pc, 3, 1.0);
+        assert_eq!((b.word.as_str(), b.tone), ("3 skipped", Tone::Warn));
+        // Standing still it has no FPS, and nothing is late.
+        s.transport = Transport::Paused;
+        let b = bar_of(Some(&s), &past, &pc, 3, 1.0);
+        assert_eq!((b.fps.as_str(), b.word.as_str(), b.tone), ("–", "Paused", Tone::Plain));
+        let b = bar_of(None, &VecDeque::new(), &Default::default(), 0, 1.0);
+        assert_eq!((b.word.as_str(), b.line.len(), b.meters[0].load, b.meters[1].more.as_str()), ("Opening", 0, None, ""));
+        assert_eq!([400.0, 800.0, 1080.0, 1440.0, 4000.0].map(|h| (bar_scale(h) * 100.0).round()), [100.0, 100.0, 135.0, 180.0, 250.0]);
     }
 }

@@ -352,6 +352,10 @@ pub struct UiPrefs {
     /// (the bars button, key I). Off: more room for the picture.
     #[serde(default)]
     pub player_stats: bool,
+    /// They are one line across the top of the picture instead of the boxes
+    /// under it (Settings > Playback).
+    #[serde(default)]
+    pub stats_bar: bool,
     /// The Library page: how its shows are sorted (0 A to Z, 1 recently
     /// watched, 2 recently added, 3 release year) and which it shows (0 all,
     /// 1 in progress, 2 not started, 3 finished).
@@ -379,6 +383,7 @@ impl Default for UiPrefs {
             background_name: String::new(),
             background_dim: background_dim(),
             player_stats: false,
+            stats_bar: false,
             library_sort: 0,
             library_filter: 0,
             library_kind: 0,
@@ -1285,6 +1290,7 @@ mod tests {
             background_name: "wallpaper.jpg".into(),
             background_dim: 0.35,
             player_stats: true,
+            stats_bar: true,
             library_sort: 2,
             library_filter: 1,
             library_kind: 2,
@@ -1298,12 +1304,12 @@ mod tests {
         let w = back.ui.window.expect("window placement saved");
         assert_eq!((w.x, w.y, w.width, w.height, w.maximized), (40, 50, 1600, 900, true));
         assert_eq!((back.ui.background, back.ui.background_name.as_str(), back.ui.background_dim), (true, "wallpaper.jpg", 0.35));
-        assert_eq!((back.ui.player_stats, back.ui.library_sort, back.ui.library_filter, back.ui.library_kind), (true, 2, 1, 2));
+        assert_eq!((back.ui.player_stats, back.ui.stats_bar, back.ui.library_sort, back.ui.library_filter, back.ui.library_kind), (true, true, 2, 1, 2));
         // Settings saved before the background existed: VRV's own, dimmed 60% once you set one.
         let old: UiPrefs = serde_json::from_str(r#"{"volume":1.0,"muted":false,"window":null}"#).unwrap();
         assert_eq!((old.background, old.background_name.as_str(), old.background_dim), (false, "", 0.6));
         // ...and from before the UI rework: stats hidden, the library A to Z, all shows.
-        assert_eq!((old.player_stats, old.library_sort, old.library_filter), (false, 0, 0));
+        assert_eq!((old.player_stats, old.stats_bar, old.library_sort, old.library_filter), (false, false, 0, 0));
         // A show's own settings win over the global ones when its episode opens.
         assert_eq!(back.settings_for(r"D:\anime\ep 01.mkv"), Some(own));
         assert_eq!(back.settings_for(r"D:\other\ep 01.mkv").map(|s| s.multiplier), Some(3));

@@ -1286,6 +1286,8 @@ export component SettingsPage inherits Rectangle {
     // GPU priority row: the choice (0 Automatic, 1 Normal, 2 High, 3 Realtime),
     // what it does, and what is in effect now (gpu-warn: Windows refused it).
     in property <int> gpu-priority: 2;
+    in property <bool> stats-bar;
+    callback stats-bar-changed(bool);
     in property <string> gpu-help;
     in property <string> gpu-note;
     in property <bool> gpu-warn;
@@ -1599,6 +1601,22 @@ export component SettingsPage inherits Rectangle {
                                     checked: auto-subs;
                                     toggled(on) => {
                                         root.auto-subs-changed(on);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                label: "Playback info";
+                                help: "Window: boxes with all the numbers under the video. Bar: the same numbers across the top of the picture, in full screen too. The I key turns it on and off while you watch.";
+                                Select {
+                                    width: 160px;
+                                    options: [
+                                        { value: "window", label: "Window" },
+                                        { value: "bar", label: "Bar" },
+                                    ];
+                                    index: stats-bar ? 1 : 0;
+                                    selected(i) => {
+                                        root.stats-bar-changed(i == 1);
                                     }
                                 }
                             }

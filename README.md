@@ -110,7 +110,7 @@ A preset is a starting point. Settings can be kept for one show or for all.
 - **Tracks are remembered per show:** pick sound and subtitles once, and the next episodes open with them.
 - **Night mode** lifts quiet speech and holds explosions down. Stereo from 5.1 for headphones.
 - **Subtitles** in the size you like, straight from the player bar, with a delay and a box behind them if you want. Files beside the video load by themselves.
-- **Playback info** (`I`): file, bitrate, FPS and pacing, what's at work, and how hard the CPU and the GPU work, down to the watts they draw.
+- **Playback info** (`I`): file, bitrate, FPS and pacing, what's at work, and how hard the CPU and the GPU work, down to the watts they draw. As boxes under the video, or as a bar across the top of the picture, in full screen too, with the same details and a live line of the FPS (**Settings → Playback**).
 - **Open with** in File Explorer, and drag and drop.
 
 All keys are in [SETUP.txt](SETUP.txt).

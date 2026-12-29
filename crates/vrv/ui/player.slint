@@ -105,6 +105,8 @@ export component PlayerPage inherits Rectangle {
     in property <bool> fs;
     // The Signal / Effects / Frame rate boxes under the video (key I).
     in property <bool> stats;
+    // They are a bar across the picture instead, which the engine draws.
+    in property <bool> stats-bar;
     callback stats-toggle();
     in property <string> now-show;
     in property <string> now-title;
@@ -581,7 +583,7 @@ export component PlayerPage inherits Rectangle {
                                 background: Theme.line-hover;
                             }
                         }
-                        // Shows or hides the boxes under the video (in a window).
+                        // Shows or hides the boxes under the video (in a window), or the bar.
                         VerticalLayout {
                             alignment: center;
                             IconBtn {
@@ -636,7 +638,7 @@ export component PlayerPage inherits Rectangle {
                     }
                 }
             }
-            if !fs && stats: HorizontalLayout {
+            if !fs && stats && !stats-bar: HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
                 padding-bottom: 16px;

@@ -128,6 +128,7 @@ export component MainWindow inherits Window {
     in property <bool> fullscreen;
     // The Signal / Effects / Frame rate boxes under the video (key I).
     in property <bool> player-stats;
+    in property <bool> stats-bar;
     in property <string> now-show;
     in property <string> now-title;
     in property <string> video-hint;
@@ -294,6 +295,7 @@ export component MainWindow inherits Window {
     callback set-volume(float);
     callback toggle-fullscreen();
     callback stats-toggle();
+    callback stats-bar-changed(bool);
     callback controls-hover(bool);
     // The mouse wheel over the video or its controls (PlayerPage): volume.
     callback wheel(float);
@@ -934,6 +936,10 @@ export component MainWindow inherits Window {
                             root.auto-subs-changed(on);
                         }
                         gpu-priority: gpu-priority;
+                        stats-bar: stats-bar;
+                        stats-bar-changed(on) => {
+                            root.stats-bar-changed(on);
+                        }
                         gpu-help: gpu-help;
                         gpu-note: gpu-note;
                         gpu-warn: gpu-warn;
@@ -1005,6 +1011,7 @@ export component MainWindow inherits Window {
             visible: player-visible;
             fs: fullscreen;
             stats: player-stats;
+            stats-bar: stats-bar;
             stats-toggle => {
                 root.stats-toggle();
             }
