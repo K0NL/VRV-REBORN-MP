@@ -105,6 +105,7 @@ A preset is a starting point. Settings can be kept for one show or for all.
 
 - **Full screen belongs to the picture.** The controls come when the mouse moves and go after 5 seconds.
 - **Skip opening** and **Skip ending** (`S`), **Up next** at the end of an episode, chapters on the seek bar, a preview picture when you point at it.
+- **Half a minute ahead:** what comes next is loaded already, so a hard drive that is busy with something else doesn't stop the video, and skipping ahead in it is instant.
 - **Speed** from 0.5× to 2× without changing the pitch, screenshots (`P`), volume to 200 %.
 - **Tracks are remembered per show:** pick sound and subtitles once, and the next episodes open with them.
 - **Night mode** lifts quiet speech and holds explosions down. Stereo from 5.1 for headphones.
