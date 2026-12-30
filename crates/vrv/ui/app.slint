@@ -369,6 +369,8 @@ export component MainWindow inherits Window {
     callback dl-pick-stream();
     callback dl-pick-cancel();
     callback dl-pick-folder();
+    callback dl-pick-spot(int);
+    callback dl-there(bool);
     callback dl-clear-finished();
     callback dl-pause(int);
     callback dl-resume(int);
@@ -810,6 +812,12 @@ export component MainWindow inherits Window {
                         }
                         pick-folder => {
                             root.dl-pick-folder();
+                        }
+                        pick-spot(i) => {
+                            root.dl-pick-spot(i);
+                        }
+                        there(on) => {
+                            root.dl-there(on);
                         }
                         clear-finished => {
                             root.dl-clear-finished();

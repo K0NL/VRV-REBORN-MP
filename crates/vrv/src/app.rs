@@ -30,6 +30,7 @@ use crate::presets::{self, PRESETS};
 use crate::recycle;
 use crate::rename;
 use crate::series;
+use crate::there;
 use crate::tmdb;
 use crate::tmdb_meta;
 use crate::torrents::{self, Net};
@@ -649,6 +650,12 @@ pub struct App {
     torrents: torrents::Torrents,
     /// A link to add once the torrent engine runs.
     torrent_pending: Option<String>,
+    /// The connected server's downloads (Downloads > Download to).
+    there: there::There,
+    /// What the next link was looked for as, for the server.
+    torrent_aim: Option<(String, there::Aim)>,
+    /// The last link added, to add it again elsewhere.
+    dl_from: Option<(String, Option<crate::discover::Intent>, there::Aim)>,
     /// A file clicked while torrents were starting: played once they run.
     torrent_play_pending: Option<String>,
     /// Cancels the opening episode's "get its start from the torrent" step.
@@ -1104,6 +1111,9 @@ pub fn run() {
             screen: None,
             torrents: Default::default(),
             torrent_pending: None,
+            there: Default::default(),
+            torrent_aim: None,
+            dl_from: None,
             torrent_play_pending: None,
             torrent_prepare: None,
             torrent_lock: Arc::new(Mutex::new(())),
@@ -1274,6 +1284,9 @@ fn wire(ui: &MainWindow) {
             for id in done {
                 a.dl_remove(id, false);
             }
+            if a.there.items().iter().any(|i| i.finished) {
+                a.there_do(String::new(), "clear", 0, None);
+            }
         })
     });
     ui.on_dl_pick_folder(|| {
@@ -1288,15 +1301,30 @@ fn wire(ui: &MainWindow) {
     });
     ui.on_dl_pick_cancel(|| {
         with_app(|a| {
-            a.torrents.pick = None;
+            a.dl_pick_drop();
             a.render_downloads();
         })
     });
+    ui.on_dl_pick_spot(|i| {
+        with_app(move |a| {
+            if let Some(p) = &mut a.there.pick {
+                p.spot = usize::try_from(i).ok();
+            }
+            a.render_downloads();
+        })
+    });
+    ui.on_dl_there(|on| with_app(move |a| a.dl_there(on)));
     ui.on_dl_pause(|id| with_app(move |a| a.dl_pause(id, true)));
     ui.on_dl_resume(|id| with_app(move |a| a.dl_pause(id, false)));
     ui.on_dl_remove(|id, delete| with_app(move |a| a.dl_remove(id, delete)));
     ui.on_dl_expand(|id| {
         with_app(move |a| {
+            if let Some(hash) = a.there.hash(id).cloned() {
+                if !a.there.open.remove(&hash) {
+                    a.there.open.insert(hash);
+                }
+                return a.render_downloads();
+            }
             let id = id as usize;
             if !a.torrents.open.remove(&id) {
                 a.torrents.open.insert(id);
@@ -2023,6 +2051,25 @@ impl App {
                 far::join(address, word.trim().to_string());
             }
         }
+        // VRV_TEST_THERE=<s>:<step>;…: the server's downloads, by the seconds
+        // since the start: on, off (the switch), or for its first torrent
+        // pause, resume, want:<file>, remove, delete, open.
+        if let Ok(steps) = std::env::var("VRV_TEST_THERE") {
+            for (at, step) in steps.split(';').filter_map(|s| s.split_once(':')).filter_map(|(t, s)| Some((t.parse().ok()?, s.to_string()))) {
+                Timer::single_shot(Duration::from_secs(at), move || {
+                    with_app(move |a| {
+                        tlog(&format!("test: there {step}"));
+                        match step.as_str() {
+                            "on" | "off" => a.dl_there(step == "on"),
+                            "pause" | "resume" => a.dl_pause(-1, step == "pause"),
+                            "remove" | "delete" => a.dl_remove(-1, step == "delete"),
+                            "open" => a.there.open.extend(a.there.hash(-1).cloned()),
+                            s => a.dl_want(-1, s.strip_prefix("want:").and_then(|n| n.parse().ok()).unwrap_or(0)),
+                        }
+                    })
+                });
+            }
+        }
         // VRV_TEST_FAR_PLAY=<part of a path>: plays the first video from the
         // server that has it, 6 s in; VRV_TEST_FAR_CLOSE=<s> closes the player.
         if let Ok(part) = std::env::var("VRV_TEST_FAR_PLAY") {
@@ -2374,6 +2421,7 @@ impl App {
         if self.page == Page::Downloads {
             self.torrents.adapters = torrent::net::choices();
             self.finder.reload();
+            self.there_poll();
             self.render_downloads();
         }
         match self.page {
@@ -3941,6 +3989,8 @@ impl App {
                 }
                 tlog(&format!("connection: {was:?} -> {:?} {}", self.far.state.how, self.far.state.error));
                 self.render_far();
+                self.there_poll();
+                self.render_downloads();
             }
             far::News::Library(l) => {
                 self.far_take(&l);
@@ -3967,6 +4017,8 @@ impl App {
                 self.store.save();
                 self.show_library();
                 self.render_far();
+                self.there_play();
+                self.render_downloads();
             }
             far::News::Watched { progress, all } => {
                 if self.far_watched(progress, all) {
@@ -4020,6 +4072,12 @@ impl App {
         }
         far::leave();
         self.far = Far::default();
+        if let Some(c) = &self.there.adding {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.there = Default::default();
+        // Without a server there's nothing to choose: this PC downloads again.
+        self.store.torrents.there = false;
         self.store.far.clear();
         self.store.progress.retain(|f, _| !far::is_far(f));
         self.store.show_settings.retain(|k, _| !far::is_far(k));
@@ -5873,7 +5931,7 @@ impl App {
     /// (dl_resolved); Play downloads it and plays it while it downloads,
     /// Stream plays it without keeping it.
     fn find_get(&mut self, link: String, play: bool, stream: bool) {
-        if self.torrents.resolving.is_some() {
+        if self.torrents.resolving.is_some() || self.there.adding.is_some() {
             self.toast("Another torrent is still being added: try again in a moment");
             return;
         }
@@ -5881,6 +5939,15 @@ impl App {
         let anilist = self.find.as_ref().and_then(|f| f.anilist);
         let season = self.find.as_ref().filter(|f| f.tmdb).and_then(|f| f.season);
         let link = link.trim().trim_matches('"').to_string();
+        // The server ticks the files and finds the show's folder by this.
+        self.torrent_aim = self.find.as_ref().map(|f| {
+            let is = match (self.page.clone(), f.anilist) {
+                (Page::TmdbTitle(id), _) if f.tmdb => format!("{}-{}", id.kind.path(), id.id),
+                (_, Some(id)) => format!("anilist-{id}"),
+                _ => String::new(),
+            };
+            (link.clone(), there::Aim { title: f.show.clone(), is, films_tv: f.tmdb, season: f.season.filter(|_| !f.film), episode })
+        });
         self.find_close();
         self.torrent_intent = Some((link.clone(), discover::Intent { episode, play, anilist, stream, season }));
         self.navigate(Page::Downloads);
@@ -5899,6 +5966,7 @@ impl App {
             Ok(None) => "Searches and torrents may use any network (see the Downloads page).".into(),
             Err(_) => String::new(),
         };
+        let note = if self.to_server() { format!("{note}{}{} downloads what you pick; Stream plays on this PC, over its own network.", if note.is_empty() { "" } else { " " }, self.far_name()) } else { note };
         let hits: Vec<FindHit> = f
             .hits
             .iter()
@@ -6663,6 +6731,8 @@ impl App {
         }
         if self.torrent_ticks % 4 == 0 {
             self.torrent_health();
+            self.there_poll();
+            self.there_play();
         }
         if self.torrent_ticks % 90 == 0 {
             self.torrent_renew_port();
@@ -9032,7 +9102,7 @@ impl App {
                 self.torrents.net = Net::Running(interface);
                 self.torrent_poll();
                 if let Some(link) = self.torrent_pending.take() {
-                    self.dl_add(link);
+                    self.dl_add_here(link);
                 }
                 if let Some(f) = self.torrent_play_pending.take() {
                     if self.file.as_deref() == Some(f.as_str()) {
@@ -9138,11 +9208,20 @@ impl App {
             return;
         }
         let Some(ui) = self.ui() else { return };
-        let view = self.torrents.view(&self.store.torrents);
+        let mut view = self.torrents.view(&self.store.torrents);
+        if self.far.state.how != far::How::None {
+            let there = self.to_server();
+            let (say, tone) = self.there_line(there);
+            (view.server, view.there, view.there_say, view.there_tone) = (ss(self.far_name()), there, ss(say), tone);
+        }
+        view.busy |= self.there.adding.is_some();
+        // Where new ones go comes first.
+        let (here, mut rows) = (self.torrents.rows(), self.there.rows(&self.far.ids));
+        if view.there { rows.extend(here) } else { rows.splice(0..0, here); }
         ui.set_dl_view(view);
-        ui.set_dl_rows(model(self.torrents.rows()));
-        ui.set_dl_any_done(self.torrents.statuses.iter().any(|t| !t.stream && t.finished()));
-        ui.set_dl_pick(self.torrents.pick_view(&self.store.torrents));
+        ui.set_dl_rows(model(rows));
+        ui.set_dl_any_done(self.torrents.statuses.iter().any(|t| !t.stream && t.finished()) || self.there.items().iter().any(|i| i.finished));
+        ui.set_dl_pick(self.there.pick.as_ref().map_or_else(|| self.torrents.pick_view(&self.store.torrents), there::Pick::view));
         ui.set_dl_search(self.finder.view());
     }
 
@@ -9188,7 +9267,18 @@ impl App {
         if self.torrent_intent.as_ref().is_some_and(|(l, _)| *l != link) {
             self.torrent_intent = None;
         }
-        if link.is_empty() || self.torrents.resolving.is_some() {
+        let aim = self.torrent_aim.take().filter(|(l, _)| *l == link).map(|(_, a)| a).unwrap_or_default();
+        if link.is_empty() || self.torrents.resolving.is_some() || self.there.adding.is_some() {
+            return;
+        }
+        let intent = self.torrent_intent.as_ref().map(|(_, i)| *i);
+        self.dl_pick_drop();
+        self.dl_from = Some((link.clone(), intent, aim.clone()));
+        if self.to_server() && !intent.is_some_and(|i| i.stream) { self.there_add(link, aim) } else { self.dl_add_here(link) }
+    }
+
+    fn dl_add_here(&mut self, link: String) {
+        if self.torrents.resolving.is_some() {
             return;
         }
         let Some(engine) = self.torrents.engine.clone() else {
@@ -9291,8 +9381,245 @@ impl App {
         torrents::free_in(&dir, listing).then_some(dir)
     }
 
+    /// The torrent waiting for its files to be chosen isn't wanted after all.
+    fn dl_pick_drop(&mut self) {
+        self.torrents.pick = None;
+        if let Some(p) = self.there.pick.take() {
+            std::thread::spawn(move || there::forget(&p.key));
+        }
+    }
+
+    // ------------------------------------ Downloads > Download to: The server
+
+    /// The connected server downloads what's added. Also while it doesn't
+    /// answer: then nothing is downloaded, not on this PC either.
+    fn to_server(&self) -> bool {
+        self.store.torrents.there && (self.far.state.how != far::How::None || far::joined())
+    }
+
+    /// The switch. A torrent waiting for its files to be chosen goes along.
+    fn dl_there(&mut self, on: bool) {
+        if on == self.store.torrents.there {
+            return;
+        }
+        self.store.torrents.there = on;
+        self.store.save();
+        self.torrents.status = None;
+        if (self.torrents.pick.is_some() || self.there.pick.is_some())
+            && let Some((link, intent, aim)) = self.dl_from.clone()
+        {
+            self.torrent_intent = intent.map(|i| (link.clone(), i));
+            self.torrent_aim = Some((link.clone(), aim));
+            self.dl_add(link);
+        }
+        self.there_poll();
+        self.render_downloads();
+    }
+
+    /// What the page says beside the switch, and how good that is.
+    fn there_line(&self, there: bool) -> (String, i32) {
+        let name = self.far_name();
+        if !there {
+            return (format!("This PC downloads, over the network below. {name} can do it instead, also while this PC is off."), 2);
+        }
+        match (self.far.state.how, &self.there.list) {
+            (far::How::Joining, _) => (format!("Looking for {name}…"), 2),
+            (far::How::Off, _) => (format!("{name} doesn’t answer, so nothing new can be downloaded there. Is that PC on, and its media server running?"), 3),
+            (far::How::Stranger, _) => (far::Trouble::Stranger.say(&name), 3),
+            (_, None) => (format!("Asking {name}…"), 2),
+            (_, Some(Err(e))) => (e.say(&name), 3),
+            (_, Some(Ok(l))) => (format!("{name}: {}", l.say), match l.net.as_str() { "on" => 1, "start" => 2, _ => 3 }),
+        }
+    }
+
+    /// Asks the server for its downloads, while their page is open.
+    fn there_poll(&mut self) {
+        if self.page != Page::Downloads || self.far.state.how != far::How::On {
+            // What it did when it last answered says nothing about now.
+            if self.far.state.how != far::How::On {
+                self.there.list = None;
+            }
+            return;
+        }
+        if self.there.asking.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        let since = Instant::now();
+        self.there.asking = Some(since);
+        std::thread::spawn(move || {
+            let r = there::list();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    // Another one was asked for meanwhile, or VRV left the server.
+                    if a.there.asking != Some(since) {
+                        return;
+                    }
+                    a.there.asking = None;
+                    let r = Some(r);
+                    if a.there.list != r {
+                        a.there.list = r;
+                        a.render_downloads();
+                    }
+                })
+            });
+        });
+    }
+
+    fn there_say(&mut self, text: String, warn: bool) {
+        tlog(&format!("server's downloads: {text}"));
+        self.torrents.status = Some((text, warn));
+        self.render_downloads();
+    }
+
+    fn there_add(&mut self, link: String, aim: there::Aim) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.there.adding = Some(cancel.clone());
+        let text = format!("{} gets the torrent’s details…", self.far_name());
+        self.there_say(text, false);
+        std::thread::spawn(move || {
+            let r = there::add(&link, &aim, &|| cancel.load(Ordering::Relaxed));
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    // Of a server VRV has left since: nothing to say any more.
+                    if a.there.adding.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                        a.there_came(r);
+                    }
+                })
+            });
+        });
+    }
+
+    fn there_came(&mut self, r: Result<there::Pick, far::Trouble>) {
+        let cancelled = self.there.adding.take().is_some_and(|c| c.load(Ordering::Relaxed));
+        let intent = self.torrent_intent.take().map(|(_, i)| i);
+        let name = self.far_name();
+        if cancelled {
+            if let Ok(p) = r {
+                std::thread::spawn(move || there::forget(&p.key));
+            }
+            self.torrents.status = None;
+            return self.render_downloads();
+        }
+        let p = match r {
+            Ok(p) => p,
+            Err(e) => return self.there_say(format!("Nothing was downloaded. {}", e.say(&name)), true),
+        };
+        if let Some(ui) = self.ui() {
+            ui.set_dl_link(ss(""));
+        }
+        if p.listed() {
+            self.there.open.insert(p.hash);
+            self.there_poll();
+            return self.there_say(format!("{name} has that torrent in its list already."), false);
+        }
+        self.torrents.status = p.note.clone().map(|n| (n, false));
+        // Play in Find, when it's clear which file that is.
+        let mut take = intent.is_some_and(|i| i.play) && p.clear();
+        let mut play = take;
+        // Tests, as in dl_resolved.
+        if std::env::var_os("VRV_TEST_TORRENT").is_some() && std::env::var_os("VRV_TEST_TORRENT_PICK").is_none() {
+            (take, play) = (true, std::env::var_os("VRV_TEST_TORRENT_PLAY").is_some());
+        }
+        tlog(&format!("server's downloads: to choose from {p:?}"));
+        self.there.pick = Some(p);
+        if take { self.there_take(play) } else { self.render_downloads() }
+    }
+
+    /// The server downloads the ticked files to the picked place.
+    fn there_take(&mut self, play: bool) {
+        let Some(pick) = self.there.pick.take() else { return };
+        let Some(chosen) = pick.chosen() else {
+            self.there.pick = Some(pick);
+            return;
+        };
+        let text = format!("{} starts the download…", self.far_name());
+        self.there_say(text, false);
+        std::thread::spawn(move || {
+            let r = there::take(&pick.key, chosen);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| match r {
+                    Ok((hash, id)) => {
+                        tlog(&format!("server's downloads: started {hash} {id:?}"));
+                        a.torrents.status = None;
+                        a.there.open.insert(hash);
+                        a.there.play = id.filter(|_| play).map(|id| (id, Instant::now() + Duration::from_secs(45)));
+                        // Its library has the episodes from now on.
+                        far::look();
+                        a.there_poll();
+                        a.there_play();
+                        a.render_downloads();
+                    }
+                    Err(e) => {
+                        // Another place, or another try.
+                        if a.there.adding.is_none() && a.there.pick.is_none() && a.torrents.pick.is_none() {
+                            a.there.pick = Some(pick);
+                        }
+                        let text = format!("Nothing was downloaded. {}", e.say(&a.far_name()));
+                        a.there_say(text, true);
+                    }
+                })
+            });
+        });
+    }
+
+    /// "Download and play" goes on once the library here has the video.
+    fn there_play(&mut self) {
+        let Some((id, until)) = self.there.play.clone() else { return };
+        // You went on to something else meanwhile.
+        if self.file.is_some() {
+            self.there.play = None;
+            return;
+        }
+        if let Some(file) = self.far.ids.iter().find(|(_, x)| **x == id).map(|(f, _)| f.clone()) {
+            self.there.play = None;
+            tlog(&format!("server's downloads: plays {file}"));
+            self.play(&file);
+        } else if Instant::now() > until {
+            self.there.play = None;
+            let name = self.far_name();
+            self.toast(&format!("{name} is downloading it, but it isn’t in the library here yet"));
+        }
+    }
+
+    /// `done`: what to say once it did.
+    fn there_do(&mut self, hash: String, what: &'static str, i: i32, done: Option<String>) {
+        std::thread::spawn(move || {
+            let r = there::act(&hash, what, i);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    match r {
+                        Ok(()) => {
+                            if let Some(d) = done {
+                                a.toast(&d);
+                                far::look();
+                            }
+                        }
+                        Err(e) => {
+                            let text = e.say(&a.far_name());
+                            a.toast(&text);
+                        }
+                    }
+                    // The list from before that isn't waited for.
+                    a.there.asking = None;
+                    a.there_poll();
+                })
+            });
+        });
+    }
+
+    fn there_remove(&mut self, hash: String, delete: bool) {
+        let Some(item) = self.there.items().iter().find(|i| i.hash == hash) else { return };
+        let done = format!("Removed {} from the server’s downloads", item.name);
+        // The playing episode goes with it, unless it's whole and stays.
+        let id = self.file.as_ref().and_then(|f| self.far.ids.get(f));
+        if id.is_some_and(|id| item.files.iter().any(|f| f.id == *id && (delete || !f.whole()))) {
+            self.close_player();
+        }
+        self.there_do(hash, if delete { "delete" } else { "remove" }, 0, Some(done));
+    }
+
     fn dl_cancel(&mut self) {
-        if let Some(c) = &self.torrents.resolving {
+        if let Some(c) = self.torrents.resolving.as_ref().or(self.there.adding.as_ref()) {
             c.store(true, Ordering::Relaxed);
             self.torrents.status = Some(("Cancelling…".into(), false));
         }
@@ -9300,6 +9627,9 @@ impl App {
     }
 
     fn dl_pick_toggle(&mut self, index: i32) {
+        if let Some(p) = &mut self.there.pick {
+            p.toggle(index);
+        }
         if let Some(p) = &mut self.torrents.pick {
             if let Some(k) = p.listing.files.iter().position(|f| f.index as i32 == index) {
                 p.on[k] = !p.on[k];
@@ -9309,6 +9639,9 @@ impl App {
     }
 
     fn dl_pick_all(&mut self, on: bool) {
+        if let Some(p) = &mut self.there.pick {
+            p.all(on);
+        }
         if let Some(p) = &mut self.torrents.pick {
             for (f, o) in p.listing.files.iter().zip(p.on.iter_mut()) {
                 *o = on && torrents::is_video(&f.path);
@@ -9319,6 +9652,9 @@ impl App {
 
     /// Downloads the chosen files, with the subtitle files that go with them.
     fn dl_pick_confirm(&mut self, play: bool) {
+        if self.there.pick.is_some() {
+            return self.there_take(play);
+        }
         let (Some(pick), Some(engine)) = (self.torrents.pick.take(), self.torrents.engine.clone()) else { return };
         let files = torrents::with_subtitles(&pick.listing, &pick.on);
         if files.is_empty() {
@@ -9612,6 +9948,9 @@ impl App {
     }
 
     fn dl_pause(&mut self, id: i32, pause: bool) {
+        if let Some(hash) = self.there.hash(id).cloned() {
+            return self.there_do(hash, if pause { "pause" } else { "resume" }, 0, None);
+        }
         let Some(engine) = self.torrents.engine.clone() else { return };
         std::thread::spawn(move || {
             let id = torrent::Id(id as usize);
@@ -9630,6 +9969,9 @@ impl App {
 
     /// Adds one more file of a torrent to the download.
     fn dl_want(&mut self, id: i32, index: i32) {
+        if let Some(hash) = self.there.hash(id).cloned() {
+            return self.there_do(hash, "want", index, None);
+        }
         let Some(engine) = self.torrents.engine.clone() else { return };
         let id = torrent::Id(id as usize);
         let Some(st) = self.torrents.statuses.iter().find(|t| t.id == id) else { return };
@@ -9651,6 +9993,9 @@ impl App {
     /// Removes a torrent. Without `delete` its finished files stay (they're in
     /// the library) and the unfinished ones are deleted: they can't be played.
     fn dl_remove(&mut self, id: i32, delete: bool) {
+        if let Some(hash) = self.there.hash(id).cloned() {
+            return self.there_remove(hash, delete);
+        }
         let Some(engine) = self.torrents.engine.clone() else { return };
         let id = torrent::Id(id as usize);
         let Some(st) = self.torrents.statuses.iter().find(|t| t.id == id).cloned() else { return };

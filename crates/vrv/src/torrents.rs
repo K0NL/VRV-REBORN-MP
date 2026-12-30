@@ -205,6 +205,9 @@ fn name_key(s: &str) -> String {
 /// name. Only one show may fit, and it has to have the file's season (a
 /// file marked S02 doesn't go in a folder of season 1).
 pub fn show_folder_for(file: &str, anilist: Option<i64>, shows: &[LibraryShow]) -> Option<String> {
+    // Nothing from here can be saved in the connected server's folders; a
+    // show that's here and there is one show here.
+    let shows: Vec<&LibraryShow> = shows.iter().filter(|s| !crate::far::is_far(&s.folder)).collect();
     let season = crate::library::season_of(file);
     let has_season = |s: &LibraryShow| match season {
         None => true,
@@ -220,7 +223,7 @@ pub fn show_folder_for(file: &str, anilist: Option<i64>, shows: &[LibraryShow]) 
         }
     };
     if let Some(id) = anilist {
-        let by_id: Vec<&LibraryShow> = shows.iter().filter(|s| s.anilist == Some(id)).collect();
+        let by_id: Vec<&LibraryShow> = shows.iter().copied().filter(|s| s.anilist == Some(id)).collect();
         if !by_id.is_empty() {
             return only(by_id.into_iter().filter(|s| has_season(s)).collect());
         }
@@ -229,7 +232,7 @@ pub fn show_folder_for(file: &str, anilist: Option<i64>, shows: &[LibraryShow]) 
     if key.chars().count() < 2 {
         return None;
     }
-    only(shows.iter().filter(|s| s.names.iter().any(|n| name_key(n) == key) && has_season(s)).collect())
+    only(shows.iter().copied().filter(|s| s.names.iter().any(|n| name_key(n) == key) && has_season(s)).collect())
 }
 
 #[derive(Default)]
@@ -390,6 +393,7 @@ impl Torrents {
                 CACHE_SIZES.iter().map(|(v, l)| Opt { value: v.to_string().into(), label: (*l).into() }).collect::<Vec<_>>(),
             )),
             cache_index: CACHE_SIZES.iter().enumerate().min_by_key(|(_, (v, _))| v.abs_diff(p.stream_cache_mb)).map(|(i, _)| i as i32).unwrap_or(0),
+            ..DlView::default()
         }
     }
 
@@ -442,6 +446,7 @@ impl Torrents {
                     first_video,
                     done: t.finished(),
                     files: ModelRc::new(VecModel::from(files)),
+                    there: false,
                 }
             })
             .collect()
@@ -468,6 +473,7 @@ impl Torrents {
             count,
             single,
             files: ModelRc::new(VecModel::from(files)),
+            ..DlPick::default()
         }
     }
 }
@@ -683,6 +689,19 @@ mod tests {
         // A show you don't have, or no name to go by.
         assert_eq!(find("[SubsPlease] One Piece - 1100 (1080p).mkv", None), None);
         assert_eq!(find("05.mkv", None), None);
+    }
+
+    #[test]
+    fn a_show_thats_also_on_the_server() {
+        let mut shows = vec![
+            show("vrv:\\server\\Tv\\Frieren", Some(154587), &["Frieren"], &["Frieren - 01.mkv"]),
+            show("E:\\Tv\\Frieren", Some(154587), &["Frieren"], &["Frieren - 01.mkv"]),
+        ];
+        assert_eq!(show_folder_for("Frieren - 05.mkv", Some(154587), &shows).as_deref(), Some("E:\\Tv\\Frieren"));
+        assert_eq!(show_folder_for("Frieren - 05.mkv", None, &shows).as_deref(), Some("E:\\Tv\\Frieren"));
+        // Only there: nothing from here can go in its folder.
+        shows.pop();
+        assert_eq!(show_folder_for("Frieren - 05.mkv", Some(154587), &shows), None);
     }
 
     #[test]

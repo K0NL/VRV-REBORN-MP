@@ -127,6 +127,7 @@ A torrent client is built in ([rqbit](https://github.com/ikatson/rqbit), Rust).
 - **Tied to your VPN.** Choose the network torrents may use. Every connection is held to it; if the VPN drops, torrents pause.
 - **Watch while it downloads,** or **Stream**: only what you're about to watch is fetched, into a cache that's gone when you stop.
 - **Episodes join the show you have.** Tick the ones you want; the rest isn't even created.
+- **Let your server do it:** connected to a VRV Server, one switch sends your downloads to that PC. It fetches them over its own VPN, into its own library.
 - **Search plugins** are up to you: small text files that describe a site. VRV comes with none and recommends none.
 
 Only download what you have the right to.
@@ -151,7 +152,7 @@ It comes with VRV and is off until you turn it on (**Settings → Media server**
 - **RTX for every screen:** the PC upscales and raises the FPS while it streams, never more than that screen can show. Each can be turned off.
 - **The same features:** subtitles as they were made, skip buttons, Up next, Discover, torrents, renaming, deleting, your own background, the winter looks.
 - **On a PC of its own,** too, also one without a graphics card.
-- **VRV on another PC can use it as well:** under **Settings → Connect to a server** its shows join that PC's library and play with that PC's own engine and effects. The server only sends the files, and the progress is shared.
+- **VRV on another PC can use it as well:** under **Settings → Connect to a server** its shows join that PC's library and play with that PC's own engine and effects. The server only sends the files, and the progress is shared. It can download for that PC, too.
 - **Away from home:** through a private network such as [Tailscale](https://tailscale.com). Don't open a port in your router for it.
 
 | | |
@@ -210,7 +211,7 @@ Found a problem? Open an issue with your graphics card, what you did, and the lo
 
 ## Privacy
 
-VRV has no account and sends nothing about what you watch. To find covers and episode names it asks AniList, MyAnimeList (through Jikan), Kitsu and TMDB for a show by its name. When it starts, it looks on GitHub for a new version of itself, unless you turn that off in **Settings → Updates**. Torrents and plugin searches go only through the network you chose. The media server answers only devices you let in. If you connect VRV to a server of yours, VRV tells that server how far you watched its videos; it keeps no password, only a sign-in that Windows seals for your account.
+VRV has no account and sends nothing about what you watch. To find covers and episode names it asks AniList, MyAnimeList (through Jikan), Kitsu and TMDB for a show by its name. When it starts, it looks on GitHub for a new version of itself, unless you turn that off in **Settings → Updates**. Torrents and plugin searches go only through the network you chose. The media server answers only devices you let in. If you connect VRV to a server of yours, VRV tells that server how far you watched its videos, and hands it the torrents you want it to download; it keeps no password, only a sign-in that Windows seals for your account.
 
 ## Licence
 

@@ -227,6 +227,9 @@ pub struct TorrentPrefs {
     /// Windows shows (e.g. "ProtonVPN"). "" = not chosen yet, "*" = any.
     #[serde(default)]
     pub interface: String,
+    /// The connected server downloads what's added, not this PC (there.rs).
+    #[serde(default)]
+    pub there: bool,
     /// KiB/s; 0 = no limit.
     #[serde(default)]
     pub upload_limit_kib: u32,
@@ -271,6 +274,7 @@ impl Default for TorrentPrefs {
         Self {
             folder: String::new(),
             interface: String::new(),
+            there: false,
             upload_limit_kib: 0,
             download_limit_kib: 0,
             seed: true,

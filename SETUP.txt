@@ -220,7 +220,8 @@ switch, and it's off until you use it.
 5. The other PC has to be on. If it's off, its shows stay listed. If it
    goes away while something plays, VRV keeps trying for a while and goes
    on where it was when it's back in time.
-6. "Disconnect" takes the server's shows out of this library. Nothing on
+6. The server can download for you, too: see "Downloads (torrents)".
+7. "Disconnect" takes the server's shows out of this library. Nothing on
    the server changes.
 VRV doesn't keep the password, only a sign-in, sealed by Windows for your
 account.
@@ -244,6 +245,14 @@ Downloads (torrents)
    episodes ("Clear finished" does it for all finished ones). On a torrent
    still downloading the button says "Cancel": it stops the download and
    deletes the unfinished files.
+5. Connected to a server (see above), there's a switch at the top of the
+   page: "Download to: This PC / The server". On "The server", what you add
+   here, in Discover or in Find is downloaded by that PC, over the network
+   chosen in its own settings, into its own library. You choose the episodes
+   here, and one of its shows or folders. Its downloads are in the same
+   list, marked "On the server". Searches and Stream still use this PC and
+   its network. If the server is off, nothing is downloaded. Both PCs need
+   VRV 2026.12.30.3 or later.
 "Download settings" at the bottom of the page (click it to open them):
 download folder (for example the drive your shows are on), whether
 episodes of shows you have go in their folders, speed limits, sharing

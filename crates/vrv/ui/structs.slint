@@ -143,7 +143,9 @@ export struct NvView { gpu: string, note: string, parts: [NvPart], busy: bool, a
 // Downloads page (torrents). tone: 0 plain, 1 good, 2 faint, 3 warning.
 // One file of a torrent: pct 0..100; path: where it is on disk (Play takes it).
 export struct DlFile { index: int, name: string, size: string, pct: float, done: bool, wanted: bool, video: bool, path: string }
-export struct DlRow { id: int, name: string, state: string, tone: int, pct: float, detail: string, paused: bool, open: bool, files: [DlFile], has-video: bool, first-video: string, done: bool }
+export struct DlRow { id: int, name: string, state: string, tone: int, pct: float, detail: string, paused: bool, open: bool, files: [DlFile], has-video: bool, first-video: string, done: bool,
+    // The connected server downloads it.
+    there: bool }
 // Search plugins (Lua files you add): one result, and the search box's state.
 export struct DlHit { name: string, info: string, link: string, page: string }
 
@@ -223,11 +225,17 @@ export struct DlSearch { has-plugins: bool, folder: string, plugins: [Opt], plug
 // Choosing files after a torrent's details arrive.
 export struct DlPickFile { index: int, name: string, size: string, video: bool, on: bool }
 // show-folder: the folder is the one the show already has in your library.
-export struct DlPick { open: bool, name: string, files: [DlPickFile], total: string, count: int, single: bool, folder: string, show-folder: bool }
+// there: the server downloads it, to one of its places (spots); already: it
+// has the torrent, and what's ticked comes to it.
+export struct DlPick { open: bool, name: string, files: [DlPickFile], total: string, count: int, single: bool, folder: string, show-folder: bool,
+    there: bool, spots: [Opt], spot: int, already: bool }
 // The page's header: download folder, network (nets: interfaces to choose
 // from), the add flow's status line.
 export struct DlView { folder: string, net: string, net-tone: int, nets: [Opt], net-index: int, can-retry: bool, busy: bool, status: string, warn: bool,
-    limit-opts: [Opt], up-index: int, down-index: int, seed: bool, forward: bool, show-folders: bool, cache-opts: [Opt], cache-index: int }
+    limit-opts: [Opt], up-index: int, down-index: int, seed: bool, forward: bool, show-folders: bool, cache-opts: [Opt], cache-index: int,
+    // The connected server's name ("": none, so there's no choice); there: it
+    // downloads what's added; what it says about its network.
+    server: string, there: bool, there-say: string, there-tone: int }
 // A part of a torrent file that is on this PC, as fractions of the file (0..1):
 // the seek bar shows it while the file downloads or streams.
 export struct SeekPart { start: float, end: float }

@@ -32,6 +32,7 @@ mod sensors;
 mod server;
 mod shell;
 mod subs;
+mod there;
 mod tmdb;
 mod tmdb_meta;
 mod tmdb_names;

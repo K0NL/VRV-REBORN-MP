@@ -873,6 +873,67 @@ pub fn subtitles(o: &Opened) -> Vec<PathBuf> {
     out
 }
 
+// ---------------------------------------------------------------- its downloads (there.rs)
+
+/// Why the server didn't do something.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trouble {
+    /// It can't be reached.
+    Away,
+    /// Its VRV is from before this could be asked.
+    Old,
+    /// It doesn't know this PC any more.
+    Stranger,
+    /// Its own words.
+    Said(String),
+}
+
+impl Trouble {
+    pub fn say(&self, name: &str) -> String {
+        match self {
+            Trouble::Away => format!("{name} can’t be reached. Is that PC on, and its media server running?"),
+            Trouble::Old => format!("{name} can’t take downloads from here yet: update VRV on that PC first."),
+            Trouble::Stranger => format!("{name} doesn’t know this PC any more. Sign in again in Settings > Connect to a server."),
+            Trouble::Said(s) => s.clone(),
+        }
+    }
+}
+
+pub enum Body<'a> {
+    None,
+    Json(serde_json::Value),
+    Bytes(&'a [u8]),
+}
+
+/// A moment's patience while the server is being looked for.
+pub fn wait(wanted: &dyn Fn() -> bool) {
+    if line().is_none() {
+        again(wanted);
+    }
+}
+
+/// Asks the server something that VRV on this PC may ask.
+pub fn ask(method: &str, path: &str, query: &[(&str, String)], body: Body) -> Result<serde_json::Value, Trouble> {
+    let Some(l) = line().clone() else { return Err(Trouble::Away) };
+    let r = query.iter().fold(l.ask(method, path, 25), |r, (k, v)| r.query(k, v));
+    let r = match body {
+        Body::None => r.call(),
+        Body::Json(v) => r.set("Content-Type", "application/json").send_string(&v.to_string()),
+        Body::Bytes(b) => r.set("Content-Type", "application/octet-stream").send_bytes(b),
+    };
+    match r {
+        Ok(r) if r.status() == 204 => Ok(serde_json::Value::Null),
+        Ok(r) => read(r).map_err(|_| Trouble::Old),
+        Err(ureq::Error::Status(401, _)) => {
+            look();
+            Err(Trouble::Stranger)
+        }
+        Err(ureq::Error::Status(404 | 405, _)) => Err(Trouble::Old),
+        Err(ureq::Error::Status(_, r)) => Err(Trouble::Said(r.into_string().ok().filter(|t| !t.is_empty() && t.len() < 400).unwrap_or_else(|| "The server couldn’t do that.".into()))),
+        Err(_) => Err(Trouble::Away),
+    }
+}
+
 // ---------------------------------------------------------------- pictures
 
 fn posters() -> PathBuf {
