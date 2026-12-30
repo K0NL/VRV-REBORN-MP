@@ -89,7 +89,7 @@ A preset is a starting point. Settings can be kept for one show or for all.
 - **Continue watching** remembers where you stopped, everywhere. **Recently added** shows what's new.
 - **Rename files** in one form: the episode's name, the show, its number, like `The Day I Became a Shinigami - Bleach - S01E01.mkv`. You see every change first, and **Undo** puts all names back. Your progress and settings stay with the files.
 - **Files that move keep their progress,** also to another drive.
-- **Delete** a season or a show from its page, into the Recycle Bin.
+- **Delete** a season or a show from its page, or tick several in Settings › Library › Manage library, where every show has its size. What's deleted is gone for good, and its space is free at once.
 - **New episodes show up by themselves,** a couple of seconds after they're in the folder.
 - **Search from anywhere:** `Ctrl+K`.
 - **Your own background** behind the pages.
@@ -149,15 +149,18 @@ It comes with VRV and is off until you turn it on (**Settings → Media server**
 - **Nothing to install on the other device:** your library opens in its browser. A QR code lets it in.
 - **One library, one progress:** stop on the iPad, go on at the PC.
 - **Videos go out as they are** when the device can play them. Only what it can't play is converted.
+- **Made for each screen:** your shows in a list with the picked one beside it on a PC or an iPad held sideways, covers on a phone.
 - **RTX for every screen:** the PC upscales and raises the FPS while it streams, never more than that screen can show. Each can be turned off.
 - **The same features:** subtitles as they were made, skip buttons, Up next, Discover, torrents, renaming, deleting, your own background, the winter looks.
 - **On a PC of its own,** too, also one without a graphics card.
-- **VRV on another PC can use it as well:** under **Settings → Connect to a server** its shows join that PC's library and play with that PC's own engine and effects. The server only sends the files, and the progress is shared. It can download for that PC, too.
+- **VRV on another PC can use it as well:** under **Settings → Connect to a server** its shows join that PC's library and play with that PC's own engine and effects. The server only sends the files, and the progress is shared. It can download for that PC, too, and its shows can be deleted from there.
 - **Away from home:** through a private network such as [Tailscale](https://tailscale.com). Don't open a port in your router for it.
 
 | | |
 |---|---|
 | ![The server's Home on an iPad](docs/screenshots/13-server-home.jpg) | ![The server's player on an iPad](docs/screenshots/14-server-player.jpg) |
+
+![The server's library in a PC's browser](docs/screenshots/15-server-library.jpg)
 
 ---
 

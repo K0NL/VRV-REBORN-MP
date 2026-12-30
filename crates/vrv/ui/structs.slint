@@ -50,14 +50,34 @@ export struct ShowDetail {
 // The delete dialog: a season, or the whole show.
 export struct DeleteChoice {
     label: string, info: string,
-    // Where that is, a line each; what its drive's Recycle Bin can't do.
-    place: string, warn: string,
-    kept: bool,
+    // Where that is, a line each.
+    place: string,
+}
+
+// Settings > Library > Manage library: a show, how large it is and where.
+export struct ManageRow {
+    title: string, sub: string, size: string,
+    // On the connected server: what that's called.
+    at: string,
+    on: bool,
+    img: image, has-img: bool, c1: color, c2: color, initials: string,
+}
+export struct ManageView {
+    open: bool, rows: [ManageRow], sort: int,
+    // "23 shows, 412 GB"; "3 shows, 48 GB" ticked; what the server didn't say.
+    all: string, summary: string, note: string,
+    ticked: int,
+    // Looking at the files, deleting; what came of it.
+    busy: string, result: string, warn: bool,
+    // The question before anything goes, and what that is.
+    sure: bool, chosen: [DeleteChoice], places: string,
 }
 export struct DeleteView {
     open: bool, title: string, choices: [DeleteChoice], index: int,
     // Looking at the files, deleting; what went wrong; what else changes.
     busy: string, error: string, more: string,
+    // The server whose disks it's on, "" for this PC.
+    at: string,
 }
 
 export struct EpRow {

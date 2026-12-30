@@ -37,7 +37,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Gdi",
     # The sign-in to a server is sealed by Windows (src/far.rs).
     "Win32_Security_Cryptography",
-    # The Recycle Bin (src/recycle.rs).
+    # Deleting files (src/erase.rs).
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Registry",

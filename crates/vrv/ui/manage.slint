@@ -1,0 +1,378 @@
+// "Manage library" (Settings > Library): every show with its size, a tick for
+// each, and Delete, which asks once more. Layout only: src/manage.rs keeps the
+// list, app.rs deletes.
+import { Theme, Icons } from "theme.slint";
+import { ManageRow, ManageView, DeleteChoice } from "structs.slint";
+import { T, Icon, Btn, IconBtn, ScrollThumb, Divider, Select, SearchBox } from "widgets.slint";
+import { Art } from "cards.slint";
+
+component Tick inherits Rectangle {
+    in property <bool> on;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border-width: on ? 0px : 1.5px;
+    border-color: Theme.faint;
+    background: on ? Theme.bad : transparent;
+    if on: Icon {
+        d: Icons.check;
+        width: 14px;
+        height: 14px;
+        color: #1a0508;
+    }
+}
+
+component Row inherits Rectangle {
+    in property <ManageRow> show;
+    in property <bool> enabled: true;
+    callback clicked();
+    border-radius: 11px;
+    background: show.on ? #ff6b811f : ta.has-hover && enabled ? #ffffff0d : transparent;
+    Tick {
+        x: 12px;
+        on: show.on;
+    }
+    Rectangle {
+        x: 46px;
+        width: 32px;
+        height: 46px;
+        Art {
+            width: parent.width;
+            height: parent.height;
+            border-radius: 6px;
+            img: show.img;
+            has-img: show.has-img;
+            c1: show.c1;
+            c2: show.c2;
+            show-initials: false;
+        }
+        if !show.has-img: T {
+            text: show.initials;
+            font-size: 11px;
+            font-weight: 800;
+        }
+    }
+    VerticalLayout {
+        x: 90px;
+        width: parent.width - 90px - 110px;
+        height: parent.height;
+        alignment: center;
+        spacing: 3px;
+        T {
+            text: show.title;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            if show.at != "": VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Icon {
+                    d: Icons.server;
+                    width: 13px;
+                    height: 13px;
+                    color: Theme.blue;
+                }
+            }
+            T {
+                horizontal-stretch: 1;
+                text: show.at != "" ? show.at + " · " + show.sub : show.sub;
+                color: Theme.muted;
+                font-size: 12.5px;
+                overflow: elide;
+            }
+        }
+    }
+    T {
+        x: parent.width - 110px;
+        width: 96px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        text: show.size;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: show.on ? Theme.bad : Theme.text;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        accessible-role: checkbox;
+        accessible-label: show.title;
+        accessible-checked: show.on;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component ManageModal inherits Rectangle {
+    in property <ManageView> view;
+    in-out property <string> query;
+    callback edited(string);
+    callback sorted(int);
+    callback toggle(int);
+    callback none();
+    // Asks first; `go` is the answer.
+    callback ask();
+    callback back();
+    callback go();
+    callback close();
+    property <length> row-h: 60px;
+    background: #02060dc7;
+    // A click outside closes it, not while it deletes.
+    TouchArea {
+        clicked => {
+            if view.busy == "" || !view.sure {
+                root.close();
+            }
+        }
+    }
+    Rectangle {
+        width: Math.min(820px, root.width * 0.92);
+        height: Math.min(780px, root.height * 0.88);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.panel-2;
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: Theme.line-hover;
+        drop-shadow-blur: 80px;
+        drop-shadow-offset-y: 30px;
+        drop-shadow-color: #000000a6;
+        TouchArea { }
+        VerticalLayout {
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 14px;
+                padding-top: 16px;
+                padding-bottom: 12px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        border-radius: 11px;
+                        background: view.sure ? #ff6b8124 : Theme.blue-soft;
+                        Icon {
+                            d: view.sure ? Icons.trash : Icons.folder;
+                            width: 18px;
+                            height: 18px;
+                            color: view.sure ? Theme.bad : Theme.blue;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    T {
+                        text: !view.sure ? "Manage library" : view.ticked == 1 ? "Delete this show?" : "Delete these " + view.ticked + " shows?";
+                        font-family: Theme.font-display;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    T {
+                        text: view.sure ? (view.ticked == 1 ? "Its" : "Their") + " files are deleted from " + view.places + " for good. Nobody can put them back." : view.all;
+                        color: view.sure ? Theme.warn : Theme.muted;
+                        font-size: 12.5px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: Icons.close;
+                        clicked => {
+                            if view.busy == "" || !view.sure {
+                                root.close();
+                            }
+                        }
+                    }
+                }
+            }
+            if !view.sure: HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 10px;
+                spacing: 10px;
+                SearchBox {
+                    horizontal-stretch: 1;
+                    placeholder: "Find a show";
+                    text <=> root.query;
+                    edited(t) => {
+                        root.edited(t);
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Select {
+                        width: 210px;
+                        options: [
+                            { value: "size", label: "Largest first" },
+                            { value: "name", label: "A to Z" },
+                            { value: "done", label: "Watched ones first" },
+                            { value: "long", label: "Not watched for longest" },
+                            { value: "old", label: "Added first" },
+                        ];
+                        index: view.sort;
+                        selected(i) => {
+                            root.sorted(i);
+                        }
+                    }
+                }
+            }
+            if !view.sure && (view.result != "" || view.note != ""): VerticalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 10px;
+                spacing: 6px;
+                if view.result != "": T {
+                    text: view.result;
+                    color: view.warn ? Theme.warn : Theme.good;
+                    font-size: 13.5px;
+                    wrap: word-wrap;
+                }
+                if view.note != "": T {
+                    text: view.note;
+                    color: Theme.warn;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+            }
+            Divider { }
+            Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                if !view.sure: Rectangle {
+                    fl := Flickable {
+                        content-width: self.width;
+                        content-height: view.rows.length * root.row-h + 12px;
+                        changed content-height => {
+                            self.content-y = Math.min(0px, Math.max(self.content-y, self.height - self.content-height));
+                        }
+                        for r[i] in view.rows: Row {
+                            x: 12px;
+                            y: 6px + i * root.row-h;
+                            width: fl.width - 26px;
+                            height: root.row-h - 2px;
+                            show: r;
+                            clicked => {
+                                root.toggle(i);
+                            }
+                        }
+                    }
+                    if view.rows.length == 0: T {
+                        text: view.busy != "" ? view.busy : root.query != "" ? "No show has that in its name." : "There are no shows in your library.";
+                        color: Theme.faint;
+                    }
+                    ScrollThumb {
+                        x: parent.width - 9px;
+                        content-y: fl.content-y;
+                        content-height: fl.content-height;
+                        view-height: fl.height;
+                    }
+                }
+                if view.sure: Rectangle {
+                    cl := Flickable {
+                        content-width: self.width;
+                        content-height: ch.preferred-height;
+                        ch := VerticalLayout {
+                            width: cl.width;
+                            padding: 14px;
+                            padding-left: 22px;
+                            padding-right: 22px;
+                            spacing: 8px;
+                            for c in view.chosen: Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    padding-left: 15px;
+                                    spacing: 3px;
+                                    T {
+                                        text: c.label;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                    }
+                                    T {
+                                        text: c.info;
+                                        color: Theme.muted;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+                                    T {
+                                        text: c.place;
+                                        color: Theme.faint;
+                                        font-size: 12.5px;
+                                        wrap: char-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ScrollThumb {
+                        x: parent.width - 9px;
+                        content-y: cl.content-y;
+                        content-height: cl.content-height;
+                        view-height: cl.height;
+                    }
+                }
+            }
+            Divider { }
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 16px;
+                padding-top: 12px;
+                padding-bottom: 14px;
+                spacing: 8px;
+                T {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: view.busy != "" ? view.busy : view.ticked > 0 ? view.summary : "Tick what should go.";
+                    color: Theme.muted;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+                if !view.sure && view.ticked > 0: Btn {
+                    text: "Untick all";
+                    clicked => {
+                        root.none();
+                    }
+                }
+                if !view.sure: Btn {
+                    text: "Delete…";
+                    kind: "danger";
+                    icon: Icons.trash;
+                    enabled: view.busy == "" && view.ticked > 0;
+                    clicked => {
+                        root.ask();
+                    }
+                }
+                if view.sure: Btn {
+                    text: "Delete for good";
+                    kind: "danger";
+                    icon: Icons.trash;
+                    enabled: view.busy == "";
+                    clicked => {
+                        root.go();
+                    }
+                }
+                if view.sure: Btn {
+                    text: view.ticked == 1 ? "Keep it" : "Keep them";
+                    kind: "primary";
+                    enabled: view.busy == "";
+                    clicked => {
+                        root.back();
+                    }
+                }
+            }
+        }
+    }
+}

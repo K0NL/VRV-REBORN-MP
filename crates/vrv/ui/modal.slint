@@ -276,11 +276,9 @@ export component MatchModal inherits Rectangle {
 // back out is the button that stands out.
 export component DeleteModal inherits Rectangle {
     in property <DeleteView> view;
-    in-out property <bool> sure;
     callback pick(int);
     callback go();
     callback close();
-    property <bool> kept: view.choices.length == 0 || view.choices[view.index].kept;
     background: #02060dc7;
     TouchArea {
         clicked => {
@@ -335,8 +333,8 @@ export component DeleteModal inherits Rectangle {
                         overflow: elide;
                     }
                     T {
-                        text: root.kept ? "It goes to this PC’s Recycle Bin. You can put it back from there." : "It would be gone for good.";
-                        color: root.kept ? Theme.muted : Theme.warn;
+                        text: "Its files are deleted from " + (view.at == "" ? "this PC" : view.at) + " for good. Nobody can put them back.";
+                        color: Theme.warn;
                         font-size: 12.5px;
                         overflow: elide;
                     }
@@ -397,12 +395,6 @@ export component DeleteModal inherits Rectangle {
                                 font-size: 12.5px;
                                 wrap: char-wrap;
                             }
-                            if c.warn != "": T {
-                                text: c.warn;
-                                color: Theme.warn;
-                                font-size: 12.5px;
-                                wrap: word-wrap;
-                            }
                         }
                     }
                     pick-ta := TouchArea {
@@ -411,26 +403,6 @@ export component DeleteModal inherits Rectangle {
                         clicked => {
                             root.pick(i);
                         }
-                    }
-                }
-                if view.choices.length > 0 && !root.kept: HorizontalLayout {
-                    padding-top: 6px;
-                    spacing: 12px;
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            checked: root.sure;
-                            toggled(on) => {
-                                root.sure = on;
-                            }
-                        }
-                    }
-                    T {
-                        horizontal-stretch: 1;
-                        text: "Delete it for good. Nobody can put it back then.";
-                        font-size: 13.5px;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
                     }
                 }
                 if view.more != "": T {
@@ -460,10 +432,10 @@ export component DeleteModal inherits Rectangle {
                 spacing: 10px;
                 alignment: end;
                 Btn {
-                    text: root.kept ? "Move to the Recycle Bin" : "Delete for good";
+                    text: "Delete for good";
                     kind: "danger";
                     icon: Icons.trash;
-                    enabled: view.choices.length > 0 && view.busy == "" && (root.kept || root.sure);
+                    enabled: view.choices.length > 0 && view.busy == "";
                     clicked => {
                         root.go();
                     }

@@ -120,6 +120,11 @@ impl Library {
         Disk::made(self.roots().into_iter().map(|r| r.0).collect(), shows)
     }
 
+    /// Each show's id by its path.
+    pub fn show_ids(&self) -> HashMap<String, String> {
+        self.shows.iter().filter_map(|s| Some((self.key(s)?, s.id.clone()))).collect()
+    }
+
     /// Each video's id by its path.
     pub fn ids(&self) -> HashMap<String, String> {
         self.shows.iter().filter_map(|s| Some((self.key(s)?, s))).flat_map(|(k, s)| s.videos.iter().map(move |v| (self.file(&k, v), v.id.clone()))).collect()
@@ -905,6 +910,87 @@ pub enum Body<'a> {
     Bytes(&'a [u8]),
 }
 
+// ---------------------------------------------------------------- deleting there
+
+/// What can go from the server's disks, in its words.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Doomed {
+    pub title: String,
+    pub choices: Vec<Going>,
+    /// What else changes with it.
+    pub more: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Going {
+    which: String,
+    /// What was shown: when it's something else by then, nothing goes.
+    mark: String,
+    pub label: String,
+    pub info: String,
+    pub place: String,
+}
+
+/// One of its shows, for Settings > Library > Manage library.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Whole {
+    pub id: String,
+    pub title: String,
+    pub sub: String,
+    pub done: bool,
+    pub watched_at: u64,
+    pub added: u64,
+    pub bytes: u64,
+    #[serde(flatten)]
+    pub going: Going,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Went {
+    pub name: String,
+    pub bytes: u64,
+}
+
+impl Going {
+    pub fn whole(&self) -> bool {
+        self.which == "show"
+    }
+}
+
+/// The disks there may be asleep, and a large folder takes its time.
+const DISKS: u64 = 120;
+
+fn told<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T, Trouble> {
+    serde_json::from_value(v).map_err(|_| Trouble::Old)
+}
+
+pub fn delete_look(show: &str) -> Result<Doomed, Trouble> {
+    told(ask_for(DISKS, "GET", &format!("/app/delete/{show}"), &[], Body::None)?)
+}
+
+/// All its shows, and how large they are.
+pub fn manage() -> Result<Vec<Whole>, Trouble> {
+    #[derive(Deserialize)]
+    struct All {
+        shows: Vec<Whole>,
+    }
+    told::<All>(ask_for(DISKS, "GET", "/app/manage", &[], Body::None)?).map(|a| a.shows)
+}
+
+/// `more`: another one follows, so the library there isn't read yet.
+pub fn delete(show: &str, g: &Going, more: bool) -> Result<Went, Trouble> {
+    let r = ask_for(DISKS, "POST", &format!("/app/delete/{show}"), &[], Body::Json(serde_json::json!({ "which": g.which, "mark": g.mark, "more": more })));
+    if !more {
+        // Whatever came of it, the library there is looked at again.
+        look();
+    }
+    told(r?)
+}
+
 /// A moment's patience while the server is being looked for.
 pub fn wait(wanted: &dyn Fn() -> bool) {
     if line().is_none() {
@@ -914,8 +1000,12 @@ pub fn wait(wanted: &dyn Fn() -> bool) {
 
 /// Asks the server something that VRV on this PC may ask.
 pub fn ask(method: &str, path: &str, query: &[(&str, String)], body: Body) -> Result<serde_json::Value, Trouble> {
+    ask_for(25, method, path, query, body)
+}
+
+fn ask_for(seconds: u64, method: &str, path: &str, query: &[(&str, String)], body: Body) -> Result<serde_json::Value, Trouble> {
     let Some(l) = line().clone() else { return Err(Trouble::Away) };
-    let r = query.iter().fold(l.ask(method, path, 25), |r, (k, v)| r.query(k, v));
+    let r = query.iter().fold(l.ask(method, path, seconds), |r, (k, v)| r.query(k, v));
     let r = match body {
         Body::None => r.call(),
         Body::Json(v) => r.set("Content-Type", "application/json").send_string(&v.to_string()),

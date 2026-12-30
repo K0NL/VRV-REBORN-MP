@@ -794,6 +794,14 @@ component ShowPane inherits Rectangle {
                                             root.fix-match(show.key);
                                         }
                                     }
+                                    // What the server's shows are and are called is set there.
+                                    if show.far: MoreMenu {
+                                        menu-width: 240px;
+                                        items: [{ value: "delete", label: "Delete…" }];
+                                        chosen(v) => {
+                                            root.delete(show.key);
+                                        }
+                                    }
                                     if !show.far: MoreMenu {
                                         menu-width: 240px;
                                         items: show.source != "AniList"
@@ -1504,6 +1512,7 @@ export component SettingsPage inherits Rectangle {
     callback watch-folders-changed(bool);
     callback rescan();
     callback rename();
+    callback manage();
     callback update-check();
     callback update-install();
     callback update-page();
@@ -2162,6 +2171,17 @@ export component SettingsPage inherits Rectangle {
                                     checked: watch-folders;
                                     toggled(on) => {
                                         root.watch-folders-changed(on);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                label: "Manage library";
+                                help: "All your shows with their sizes, and the connected server’s: tick what should go and delete it, for good. You’re asked once more first.";
+                                Btn {
+                                    text: "Manage…";
+                                    clicked => {
+                                        root.manage();
                                     }
                                 }
                             }

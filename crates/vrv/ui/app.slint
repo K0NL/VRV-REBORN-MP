@@ -1,7 +1,7 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, DeleteView, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, ServerView, FarView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
+import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, DeleteView, ManageView, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, ServerView, FarView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
 import { T, Icon } from "widgets.slint";
 import { SearchPalette } from "search.slint";
 import { HomePage, LibraryPage, SettingsPage } from "pages.slint";
@@ -10,6 +10,7 @@ import { DiscoverPage, DiscoverShowPage, FindModal } from "discover.slint";
 import { PlayerPage } from "player.slint";
 import { Drawer } from "drawer.slint";
 import { MatchModal, DeleteModal } from "modal.slint";
+import { ManageModal } from "manage.slint";
 import { RenameModal } from "rename.slint";
 import { Splash } from "splash.slint";
 import { Winter, FlakeView, WinterBehind, WinterFront, SnowCap } from "winter.slint";
@@ -240,7 +241,16 @@ export component MainWindow inherits Window {
     // ---- Rename files (Settings > Library, Rename… on a show) ----
     // Deleting a show or a season (its page's menu).
     in-out property <DeleteView> deleting;
-    in-out property <bool> delete-sure;
+    in-out property <ManageView> managing;
+    in-out property <string> manage-query;
+    callback manage-open();
+    callback manage-edited(string);
+    callback manage-sorted(int);
+    callback manage-toggle(int);
+    callback manage-none();
+    callback manage-ask(bool);
+    callback manage-go();
+    callback manage-close();
     callback delete-open(string);
     callback delete-pick(int);
     callback delete-go();
@@ -949,6 +959,9 @@ export component MainWindow inherits Window {
                         rename => {
                             root.rename-open("");
                         }
+                        manage => {
+                            root.manage-open();
+                        }
                         server: root.server;
                         server-code-image: root.server-code-image;
                         server-on(on) => {
@@ -1209,10 +1222,38 @@ export component MainWindow inherits Window {
                 root.match-close();
             }
         }
+        // ---------------- Manage library ----------------
+        if managing.open: ManageModal {
+            view: managing;
+            query <=> root.manage-query;
+            edited(t) => {
+                root.manage-edited(t);
+            }
+            sorted(i) => {
+                root.manage-sorted(i);
+            }
+            toggle(i) => {
+                root.manage-toggle(i);
+            }
+            none => {
+                root.manage-none();
+            }
+            ask => {
+                root.manage-ask(true);
+            }
+            back => {
+                root.manage-ask(false);
+            }
+            go => {
+                root.manage-go();
+            }
+            close => {
+                root.manage-close();
+            }
+        }
         // ---------------- Delete ----------------
         if deleting.open: DeleteModal {
             view: deleting;
-            sure <=> root.delete-sure;
             pick(i) => {
                 root.delete-pick(i);
             }

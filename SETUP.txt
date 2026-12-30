@@ -123,6 +123,10 @@ digital signature and match the exact version VRV was tested with.
    download or delete show up about two seconds later. Settings -> Library
    has the switch ("Watch the folders for new episodes") and "Rescan now",
    which checks the folders right away.
+   "Manage library" there lists every show with its size, also those of a
+   server you're connected to (see below): tick what should go and delete
+   it. What you delete, there or in a show's "..." menu, doesn't go to the
+   Recycle Bin: it's gone for good. VRV asks once before that.
 6. A video that isn't in your library: "Open a file" (at the bottom left,
    above the gear) plays it, and so does dragging it onto VRV. Subtitle
    files dragged onto a playing video load too.
