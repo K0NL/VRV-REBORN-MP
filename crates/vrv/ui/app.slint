@@ -1,10 +1,10 @@
 // VRV (REBORN MP): the main window. Everything shown here is filled in by
 // the Rust side (src/view.rs); every action calls back into Rust.
 import { Theme, Icons } from "theme.slint";
-import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, DeleteView, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, ServerView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
-import { T, Icon, Btn, Kbd } from "widgets.slint";
+import { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, DeleteView, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView, NvView, UpdateView, DlRow, DlPick, DlView, DlSearch, DiscoverView, DiscoverDetail, DiscoverEp, FindView, BgView, ServerView, FarView, RenameView, SeekPart, TmdbInfo } from "structs.slint";
+import { T, Icon } from "widgets.slint";
 import { SearchPalette } from "search.slint";
-import { HomePage, LibraryPage, ShowPage, SettingsPage } from "pages.slint";
+import { HomePage, LibraryPage, SettingsPage } from "pages.slint";
 import { DownloadsPage } from "downloads.slint";
 import { DiscoverPage, DiscoverShowPage, FindModal } from "discover.slint";
 import { PlayerPage } from "player.slint";
@@ -21,48 +21,47 @@ export { Theme, Winter, FlakeView }
 
 export { Opt, ContinueCard, Spotlight, ShowCard, ShowDetail, EpRow, Feature, MetaInfo, KV, ChipItem, ChainRow, TrackItem, MatchResult, Enh, SubView, EpisodesHead, VrrView, AudioOut, UpNextView }
 
-// A sidebar row: an icon and a name; on: the page you're on (a gradient
-// mark at its left edge, as the logo's).
-component NavItem inherits Rectangle {
+// A place on the rail at the left: an icon; on: the page you're on (a
+// gradient mark at its left edge, as the logo's). Its name shows beside it
+// under the mouse (`tip`, drawn over the page by the window).
+component RailItem inherits Rectangle {
     in property <string> icon;
     in property <string> text;
     in property <bool> on;
     callback clicked();
-    height: 42px;
-    border-radius: 11px;
-    background: on ? Theme.blue-soft : ta.has-hover ? #ffffff0a : transparent;
+    callback tip(string, length);
+    height: 46px;
     Rectangle {
         x: 0;
         y: (parent.height - self.height) / 2;
         width: 3px;
-        height: on ? 20px : 0px;
+        height: on ? 22px : 0px;
         border-radius: 2px;
         background: Theme.grad;
         animate height { duration: 160ms; easing: ease-out; }
     }
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 12px;
-        spacing: 13px;
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                d: root.icon;
-                width: 19px;
-                height: 19px;
-                color: root.on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
-            }
-        }
-        T {
-            text: root.text;
-            font-size: 14px;
-            font-weight: root.on ? 650 : 550;
-            color: root.on || ta.has-hover ? Theme.text : #b3c0d9;
+    Rectangle {
+        width: 46px;
+        height: 46px;
+        border-radius: 13px;
+        background: on ? Theme.blue-soft : ta.has-hover ? #ffffff0f : transparent;
+        animate background { duration: 120ms; }
+        Icon {
+            d: root.icon;
+            width: 22px;
+            height: 22px;
+            color: root.on ? Theme.blue : ta.has-hover ? Theme.text : Theme.muted;
         }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.text;
+        changed has-hover => {
+            root.tip(self.has-hover ? root.text : "", root.absolute-position.y + root.height / 2);
+        }
         clicked => {
+            root.tip("", 0px);
             root.clicked();
         }
     }
@@ -99,6 +98,8 @@ export component MainWindow inherits Window {
     // Every show (cards); the Library page's, after its search and filter.
     in property <[ShowCard]> shows;
     in property <[ShowCard]> library-shows;
+    // Which of them the page shows (-1: none of these).
+    in property <int> library-on: -1;
     in property <int> library-sort;
     in property <int> library-filter;
     // The Library's kind switch (0 all, 1 anime, 2 films and TV), and whether
@@ -332,6 +333,11 @@ export component MainWindow inherits Window {
     callback server-allow(string);
     callback server-keep(bool);
     callback server-with-windows(bool);
+    in property <FarView> far;
+    in-out property <string> far-address;
+    in-out property <string> far-password;
+    callback far-join(string, string);
+    callback far-leave();
     callback update-check();
     callback update-install();
     callback update-page();
@@ -415,7 +421,17 @@ export component MainWindow inherits Window {
         keys.focus();
     }
 
-    // The sidebar's search (Ctrl+K), over the pages.
+    // The name beside a place on the rail.
+    property <string> rail-tip;
+    property <length> rail-tip-y;
+    function show-tip(text: string, y: length) {
+        root.rail-tip = text;
+        if text != "" {
+            root.rail-tip-y = y;
+        }
+    }
+
+    // The rail's search (Ctrl+K), over the pages.
     function open-search() {
         root.search-text = "";
         root.search-edited("");
@@ -481,54 +497,30 @@ export component MainWindow inherits Window {
                         background: Theme.line;
                     }
                     VerticalLayout {
-                        padding-left: 14px;
-                        padding-right: 15px;
                         padding-top: 18px;
                         padding-bottom: 16px;
-                        spacing: 4px;
+                        spacing: 6px;
                         // logo: home
                         Rectangle {
                             height: 46px;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                spacing: 10px;
-                                alignment: start;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 28px;
-                                        height: 32px;
-                                        Path {
-                                            width: parent.width;
-                                            height: parent.height;
-                                            viewbox-width: 140;
-                                            viewbox-height: 160;
-                                            commands: "M70 0L140 40L140 120L70 160L0 120L0 40Z";
-                                            fill: @linear-gradient(161deg, #6fd3ff 0%, #2f8bff 100%);
-                                        }
-                                        Path {
-                                            width: parent.width;
-                                            height: parent.height;
-                                            viewbox-width: 140;
-                                            viewbox-height: 160;
-                                            commands: "M28 76L70 98L112 76L112 106L70 128L28 106Z";
-                                            fill: #ffffff;
-                                        }
-                                    }
+                            Rectangle {
+                                width: 30px;
+                                height: 34px;
+                                Path {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewbox-width: 140;
+                                    viewbox-height: 160;
+                                    commands: "M70 0L140 40L140 120L70 160L0 120L0 40Z";
+                                    fill: @linear-gradient(161deg, #6fd3ff 0%, #2f8bff 100%);
                                 }
-                                T {
-                                    text: "VRV";
-                                    font-family: Theme.font-display;
-                                    font-size: 19px;
-                                    font-weight: 800;
-                                    letter-spacing: 0.8px;
-                                }
-                                T {
-                                    text: "REBORN";
-                                    font-size: 10.5px;
-                                    font-weight: 800;
-                                    letter-spacing: 2.4px;
-                                    color: Theme.blue;
+                                Path {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewbox-width: 140;
+                                    viewbox-height: 160;
+                                    commands: "M28 76L70 98L112 76L112 106L70 128L28 106Z";
+                                    fill: #ffffff;
                                 }
                             }
                             TouchArea {
@@ -539,84 +531,58 @@ export component MainWindow inherits Window {
                             }
                         }
                         Rectangle {
-                            height: 14px;
+                            height: 10px;
                         }
-                        // search
-                        Rectangle {
-                            height: 40px;
-                            border-radius: 11px;
-                            background: search-ta.has-hover ? Theme.panel-2 : Theme.panel;
-                            border-width: 1px;
-                            border-color: search-ta.has-hover ? Theme.line-hover : Theme.line;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 9px;
-                                spacing: 9px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Icon {
-                                        d: Icons.search;
-                                        width: 15px;
-                                        height: 15px;
-                                        color: Theme.muted;
-                                    }
-                                }
-                                T {
-                                    horizontal-stretch: 1;
-                                    text: "Search";
-                                    color: Theme.muted;
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    Kbd {
-                                        text: "Ctrl K";
-                                    }
-                                }
+                        RailItem {
+                            icon: Icons.search;
+                            text: "Search  ·  Ctrl K";
+                            tip(t, y) => {
+                                root.show-tip(t, y);
                             }
-                            if Winter.look == 1: SnowCap {
-                                radius: 11px;
-                                deep: 0.5;
-                                nth: 2;
-                                touched: search-ta.has-hover;
-                            }
-                            search-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.open-search();
-                                }
+                            clicked => {
+                                root.open-search();
                             }
                         }
-                        Rectangle {
-                            height: 14px;
-                        }
-                        NavItem {
+                        RailItem {
                             icon: Icons.home;
                             text: "Home";
                             on: page == "home";
+                            tip(t, y) => {
+                                root.show-tip(t, y);
+                            }
                             clicked => {
                                 root.navigate("home");
                             }
                         }
-                        NavItem {
+                        RailItem {
                             icon: Icons.library;
                             text: "Library";
                             on: page == "library" || page == "show";
+                            tip(t, y) => {
+                                root.show-tip(t, y);
+                            }
                             clicked => {
                                 root.navigate("library");
                             }
                         }
-                        NavItem {
+                        RailItem {
                             icon: Icons.discover;
                             text: "Discover";
                             on: page == "discover" || page == "discover-show";
+                            tip(t, y) => {
+                                root.show-tip(t, y);
+                            }
                             clicked => {
                                 root.navigate("discover");
                             }
                         }
-                        NavItem {
+                        RailItem {
                             icon: Icons.download;
                             text: "Downloads";
                             on: page == "downloads";
+                            tip(t, y) => {
+                                root.show-tip(t, y);
+                            }
                             clicked => {
                                 root.navigate("downloads");
                             }
@@ -624,21 +590,23 @@ export component MainWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                         }
-                        Btn {
-                            horizontal-stretch: 1;
-                            text: "Open file";
+                        RailItem {
                             icon: Icons.open-file;
+                            text: "Open a file";
+                            tip(t, y) => {
+                                root.show-tip(t, y);
+                            }
                             clicked => {
                                 root.open-file();
                             }
                         }
-                        Rectangle {
-                            height: 8px;
-                        }
-                        NavItem {
+                        RailItem {
                             icon: Icons.settings;
                             text: "Settings";
                             on: page == "settings";
+                            tip(t, y) => {
+                                root.show-tip(t, y);
+                            }
                             clicked => {
                                 root.settings-jump = "";
                                 root.navigate("settings");
@@ -675,8 +643,9 @@ export component MainWindow inherits Window {
                             root.open-file();
                         }
                     }
-                    if page == "library": LibraryPage {
+                    if page == "library" || page == "show": LibraryPage {
                         shows: library-shows;
+                        on: library-on;
                         total: shows.length;
                         folder-count: folders.length;
                         sort: library-sort;
@@ -684,8 +653,16 @@ export component MainWindow inherits Window {
                         kind: library-kind;
                         kinds: library-kinds;
                         query <=> root.library-query;
+                        show: detail;
+                        showing: page == "show";
+                        episodes: detail-eps;
+                        custom-bg: bg.on || Winter.look != 0;
+                        show-scroll <=> root.show-scroll;
+                        open-ep <=> root.show-open-ep;
+                        desc-open <=> root.show-desc-open;
                         open-show(k) => {
                             root.open-show(k);
+                            keys.focus();
                         }
                         add-folder => {
                             root.add-folder();
@@ -697,6 +674,9 @@ export component MainWindow inherits Window {
                         query-edited(t) => {
                             root.library-query-edited(t);
                         }
+                        done-typing => {
+                            keys.focus();
+                        }
                         sort-changed(i) => {
                             root.library-sort-changed(i);
                         }
@@ -706,14 +686,6 @@ export component MainWindow inherits Window {
                         kind-changed(i) => {
                             root.library-kind-changed(i);
                         }
-                    }
-                    if page == "show": ShowPage {
-                        show: detail;
-                        episodes: detail-eps;
-                        custom-bg: bg.on || Winter.look != 0;
-                        scroll <=> root.show-scroll;
-                        open-ep <=> root.show-open-ep;
-                        desc-open <=> root.show-desc-open;
                         play(f) => {
                             root.play(f);
                         }
@@ -731,9 +703,6 @@ export component MainWindow inherits Window {
                         }
                         season(i) => {
                             root.show-season(i);
-                        }
-                        library => {
-                            root.navigate("library");
                         }
                     }
                     if page == "discover": DiscoverPage {
@@ -992,6 +961,15 @@ export component MainWindow inherits Window {
                         }
                         server-with-windows(on) => {
                             root.server-with-windows(on);
+                        }
+                        far: root.far;
+                        far-address <=> root.far-address;
+                        far-password <=> root.far-password;
+                        far-join(a, p) => {
+                            root.far-join(a, p);
+                        }
+                        far-leave => {
+                            root.far-leave();
                         }
                         upd: upd;
                         update-check => {
@@ -1308,6 +1286,24 @@ export component MainWindow inherits Window {
             }
             close => {
                 root.close-search();
+            }
+        }
+        if rail-tip != "" && app-visible && !player-visible: Rectangle {
+            x: Theme.sidebar-w - 2px;
+            y: rail-tip-y - self.height / 2;
+            width: tip-text.preferred-width + 24px;
+            height: 32px;
+            border-radius: 9px;
+            background: Theme.panel-3;
+            border-width: 1px;
+            border-color: Theme.line-hover;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #000000a0;
+            tip-text := T {
+                text: rail-tip;
+                font-size: 13px;
+                font-weight: 600;
             }
         }
         // ---------------- toasts ----------------

@@ -134,6 +134,22 @@ export component Lede inherits T {
 }
 
 // A round play button in the logo's gradient.
+// It's on the connected server, not on this PC.
+component FarMark inherits Rectangle {
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: #070b14cc;
+    border-width: 1px;
+    border-color: #4cb8ff66;
+    Icon {
+        d: Icons.server;
+        width: 14px;
+        height: 14px;
+        color: Theme.blue;
+    }
+}
+
 component PlayDisc inherits Rectangle {
     in property <length> size: 52px;
     width: size;
@@ -203,6 +219,10 @@ export component WideCard inherits Rectangle {
                     font-weight: 700;
                     color: Theme.blue;
                 }
+            }
+            if item.far: FarMark {
+                x: parent.width - self.width - 12px;
+                y: 11px;
             }
             PlayDisc {
                 x: (parent.width - self.width) / 2;
@@ -339,7 +359,7 @@ export component SpotlightCard inherits Rectangle {
                 }
             }
             Overline {
-                text: item.next ? "UP NEXT" : "CONTINUE WATCHING";
+                text: (item.next ? "UP NEXT" : "CONTINUE WATCHING") + (item.far ? " · FROM YOUR SERVER" : "");
             }
         }
         T {
@@ -467,6 +487,10 @@ export component PosterCard inherits Rectangle {
                 height: 14px;
                 color: Theme.good;
             }
+        }
+        if show.far: FarMark {
+            x: 9px;
+            y: 9px;
         }
         if show.owned: Rectangle {
             x: 9px;

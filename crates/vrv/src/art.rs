@@ -142,6 +142,11 @@ impl ArtCache {
         }
     }
 
+    /// Files that weren't there may be now: they're looked for again.
+    pub fn retry(&mut self) {
+        self.slots.retain(|_, s| !matches!(s, Slot::Failed));
+    }
+
     /// Forget images of a show whose metadata was replaced (new cover files
     /// can have the same name).
     pub fn forget_prefix(&mut self, path_prefix: &str) {

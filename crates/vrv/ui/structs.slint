@@ -7,6 +7,8 @@ export struct ContinueCard {
     img: image, has-img: bool, c1: color, c2: color,
     // The next episode (not one you're part way through); its show's folder.
     next: bool, key: string,
+    // It plays from the connected server.
+    far: bool,
 }
 
 // Home's spotlight: the show watched last. label: its button ("Resume",
@@ -14,7 +16,7 @@ export struct ContinueCard {
 // a wide banner that fills the card (else a poster, shown at its right).
 export struct Spotlight {
     on: bool, file: string, key: string, show: string, ep: string,
-    label: string, left: string, pct: float, next: bool,
+    label: string, left: string, pct: float, next: bool, far: bool,
     img: image, has-img: bool, wide: bool, c1: color, c2: color,
 }
 
@@ -23,7 +25,10 @@ export struct ShowCard {
     img: image, has-img: bool, c1: color, c2: color, initials: string,
     // Library: how much of it is watched (0..100) and whether all of it is;
     // Discover: owned, it is in your library.
-    pct: float, done: bool, owned: bool,
+    // far: it is on the connected server.
+    pct: float, done: bool, owned: bool, far: bool,
+    // In the Library's list: "6 of 12", "Not started".
+    short: string,
 }
 
 export struct ShowDetail {
@@ -38,6 +43,8 @@ export struct ShowDetail {
     // The season menu: this show's folders (empty for just one), and how
     // much is in each.
     seasons: [Opt], season-notes: [string], season-index: int,
+    // On the connected server: its files and its match are changed there.
+    far: bool,
 }
 
 // The delete dialog: a season, or the whole show.
@@ -173,6 +180,10 @@ export struct BgView { on: bool, name: string, dim: float, busy: bool, error: st
 export struct ServerView {
     there: bool, on: bool, state: int, status: string, note: string, addresses: [string], watching: [string],
     code: bool, code-address: string, keep: bool, with-windows: bool }
+
+// Settings > Connect to a server. busy: a sign-in is being tried; error: why
+// the last one didn't work.
+export struct FarView { joined: bool, on: bool, warn: bool, busy: bool, status: string, note: string, error: string }
 
 // ---- Discover (AniList, TMDB) and finding a show's episodes with search plugins ----
 export struct DiscoverRow { title: string, shows: [ShowCard] }

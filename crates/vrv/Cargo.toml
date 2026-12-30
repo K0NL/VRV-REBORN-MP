@@ -35,6 +35,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    # The sign-in to a server is sealed by Windows (src/far.rs).
+    "Win32_Security_Cryptography",
     # The Recycle Bin (src/recycle.rs).
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
@@ -60,6 +62,7 @@ torrent = { path = "../torrent" }
 search = { path = "../search" }
 winter = { path = "../winter" }
 anyhow = "1"
+sha2 = "0.10"
 # The library folders' watcher (src/watch.rs), one VRV per data folder
 # (src/shell.rs), and how hard the PC works (src/sensors.rs).
 windows-sys = { version = "0.61", features = ["Wdk_Graphics_Direct3D", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Security", "Win32_System_Performance", "Win32_System_SystemInformation"] }

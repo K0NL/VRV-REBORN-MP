@@ -51,7 +51,8 @@ running the new installer once, as in step 2.
 NVIDIA licenses DLSS, the RTX Video SDK and Video Effects separately, so VRV
 can't include them. VRV fetches them from NVIDIA for you:
 
-1. In VRV, open Settings (bottom of the sidebar) and pick "NVIDIA features".
+1. In VRV, open Settings (the gear at the bottom left) and pick "NVIDIA
+   features".
 2. Click "Set up NVIDIA features". VRV then:
    - downloads NVIDIA DLSS (110 MB) from NVIDIA's GitHub,
    - downloads NVIDIA Video Effects (416 MB) from NVIDIA's package server,
@@ -84,8 +85,8 @@ digital signature and match the exact version VRV was tested with.
 3. Add your shows
 -----------------
 1. Click "Add a folder" on the Home page and pick the folder with your
-   anime or TV episodes. Your folders are listed in Settings > Library
-   ("Folders" on the Library page goes there): "Add folder" adds more,
+   anime or TV episodes. The + beside "Library" adds more of them. They're
+   listed in Settings > Library (the folder beside the + goes there):
    "Remove" takes one off the list (its files stay where they are).
    Each folder of episodes becomes a show, and seasons are sorted S01, S02,
    ... A show whose seasons, specials or extras are in folders of their own
@@ -110,24 +111,27 @@ digital signature and match the exact version VRV was tested with.
    arrows at its ends slide it along; "Up next" marks a show whose next
    episode is waiting), shows with episodes that came in during the last
    30 days, and shows you haven't started. The Library page has every
-   show: a search box (English or Japanese title, or the folder's name), a
-   sort menu (A to Z, recently watched, recently added, release year),
-   filters (In progress, Not started, Finished) and, with Films and TV
-   folders too, All / Anime / Films & TV. VRV remembers all three.
+   show in a list at the left, and beside it the one you picked, with its
+   episodes. Up and Down go through the list, Enter plays. Above the list
+   are a search box (English or Japanese title, or the folder's name;
+   Enter opens the first show found), a sort menu (A to Z, recently
+   watched, recently added, release year), filters (In progress, Not
+   started, Finished) and, with Films and TV folders too, All / Anime /
+   Films & TV. VRV remembers all three.
 5. New episodes appear by themselves: VRV reads your folders every time it
    starts, and while it is open it watches them, so episodes you add,
    download or delete show up about two seconds later. Settings -> Library
    has the switch ("Watch the folders for new episodes") and "Rescan now",
    which checks the folders right away.
-6. A video that isn't in your library: "Open file" (bottom of the sidebar)
-   plays it, and so does dragging it onto VRV. Subtitle files dragged onto a
-   playing video load too.
+6. A video that isn't in your library: "Open a file" (at the bottom left,
+   above the gear) plays it, and so does dragging it onto VRV. Subtitle
+   files dragged onto a playing video load too.
 7. From File Explorer: right-click a video > Open with > Choose another app
    > VRV (REBORN MP), and choose "Always" so a double click plays videos of
    that type in VRV (or set it in Windows Settings > Apps > Default apps >
    VRV (REBORN MP)). If VRV is already open, the video plays there.
-8. Search from anywhere: the search box at the top of the sidebar (or
-   Ctrl+K) lists your shows as you type. Enter opens the one picked, or
+8. Search from anywhere: the magnifying glass at the top left (or Ctrl+K)
+   lists your shows as you type. Enter opens the one picked, or
    sends the words on to your library, AniList, TMDB's films or TV shows,
    or your torrent search plugins. Up and Down pick, Esc closes.
 
@@ -200,6 +204,28 @@ The server is a program of its own with its own licence, in
 server\licenses next to the app, together with those of everything in it.
 
 
+Connect to a server (optional)
+------------------------------
+If your shows are on another PC that runs VRV Server, VRV on this one can
+show and play them too, with this PC's engine and effects. Both PCs need
+VRV 2026.12.30.2 or later. It has nothing to do with the "Media server"
+switch, and it's off until you use it.
+1. Settings > Connect to a server: type the address the other PC's pages
+   open at (for example 192.168.1.20:8780) and the server's password.
+2. Its shows join your library, with a small server sign. The other PC only
+   sends the files: nothing is converted, nothing is copied to this PC.
+3. How far you watched goes both ways, to everything else that uses that
+   server.
+4. Renaming, deleting and fixing a match are done on the server's own pages.
+5. The other PC has to be on. If it's off, its shows stay listed. If it
+   goes away while something plays, VRV keeps trying for a while and goes
+   on where it was when it's back in time.
+6. "Disconnect" takes the server's shows out of this library. Nothing on
+   the server changes.
+VRV doesn't keep the password, only a sign-in, sealed by Windows for your
+account.
+
+
 Downloads (torrents)
 --------------------
 1. Downloads > Network: choose the network torrents may use. With Proton VPN
@@ -237,9 +263,9 @@ torrents' network.
 
 Discover
 --------
-1. Discover (in the sidebar) shows what's trending, popular this season,
-   coming next season, all-time popular and top rated on AniList. Search
-   finds any show.
+1. Discover (the compass at the left) shows what's trending, popular this
+   season, coming next season, all-time popular and top rated on AniList.
+   Search finds any show.
    The filters under the search box narrow a search down, or browse without
    one: genres (shows with every genre you tick), year, season, format,
    status and the order. "Load more" at the bottom brings the next 30.
@@ -315,6 +341,7 @@ Keyboard
   - and =       smaller / bigger subtitles (also the A- / A+ buttons next
                 to the subtitle button; 10% a step)
   Enter / Esc   on the "Up next" card: play now / cancel
+In the library: Up / Down  the show above / below, Enter  play it
 
 Mouse: the wheel over the picture or the controls changes the volume (5%
 a notch), a click on the picture pauses and a double click is fullscreen.

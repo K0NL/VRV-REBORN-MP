@@ -13,11 +13,13 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::Value;
-use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::rc::Rc;
 use windows::Win32::Foundation::HWND;
 
 use crate::art::{self, ArtCache, Kind};
 use crate::delete;
+use crate::far;
 use crate::discover;
 use crate::find;
 use crate::library::{self, Store};
@@ -33,6 +35,7 @@ use crate::tmdb_meta;
 use crate::torrents::{self, Net};
 use crate::video::{VideoEvent, VideoWindow};
 use crate::{
+    FarView,
     AudioOut, BgView, ChainNode, ChainRow, ChipItem, ContinueCard, ControlsWindow, DiscoverDetail, DiscoverEp, DiscoverGenre, DiscoverRow, DiscoverView, Enh, EpRow, EpisodesHead,
     DeleteChoice, DeleteView, Feature, FindHit, FindView, KV, MainWindow, MatchResult, MetaInfo, Opt, RenameLine, RenameShow, RenameView, ShowCard, ShowDetail, Spotlight, SubView, TmdbInfo, TrackItem,
     ServerView, UpdateView,
@@ -391,6 +394,24 @@ enum Page {
     Settings,
 }
 
+/// How far you are with a show, in the Library's list.
+fn so_far(watched: usize, all: usize, begun: bool) -> String {
+    match watched {
+        0 if !begun => "Not started".into(),
+        w if w == all => format!("Watched · {all} episode{}", if all == 1 { "" } else { "s" }),
+        w => format!("{w} of {all}"),
+    }
+}
+
+fn film_so_far(done: bool, begun: bool) -> String {
+    match (done, begun) {
+        (true, _) => "Film · Watched",
+        (_, true) => "Film · Started",
+        _ => "Film",
+    }
+    .into()
+}
+
 /// A show on the Library page, with what its search, sort and filter read.
 #[derive(Clone)]
 struct LibCard {
@@ -578,6 +599,12 @@ pub struct App {
     shut_down: bool,
     // The Library page: its cards (render_library) and its search text.
     lib_cards: Vec<LibCard>,
+    /// The Library's list as it's shown (its rows stay where they are when
+    /// only something in them changes), and the shows' folders in each row.
+    lib_rows: Rc<VecModel<ShowCard>>,
+    lib_keys: Vec<Vec<String>>,
+    /// The show the Library showed last.
+    lib_show: String,
     lib_query: String,
     // G-SYNC (src/gsync.rs), asked on threads of its own: the driver can stall.
     /// What it said about each screen, and when it was asked, for which one.
@@ -699,6 +726,28 @@ pub struct App {
     /// What was in the library folders when they were last read.
     disk: library::Disk,
     reading: Reading,
+    far: Far,
+}
+
+/// The server VRV is connected to (Settings > Connect to a server, far.rs).
+#[derive(Default)]
+struct Far {
+    state: far::State,
+    /// An address and a password were typed: it's being asked.
+    asking: bool,
+    disk: library::Disk,
+    /// The videos' ids there, by their paths here.
+    ids: HashMap<String, String>,
+    /// The pictures from shows' own folders, by the shows' paths.
+    posters: HashMap<String, PathBuf>,
+    /// What plays from there.
+    open: Option<(String, far::Opened)>,
+    told: Option<Instant>,
+    /// Where it's opened again, and where that was done last.
+    from: Option<f64>,
+    again: Option<(String, f64)>,
+    /// The library's that was kept from last time.
+    mark: String,
 }
 
 /// Reading the library folders: it happens on a thread of its own, since a
@@ -758,12 +807,16 @@ fn follow(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta
 }
 
 fn follow_once(store: &mut Store, shows: &mut std::collections::BTreeMap<String, meta::ShowMeta>, titles: &mut std::collections::BTreeMap<String, String>, files: &[String]) -> moved::Moves {
+    // What's on the server isn't on this PC's drives, and never was.
+    let here: Vec<String> = files.iter().filter(|f| !far::is_far(f)).cloned().collect();
+    let files = here.as_slice();
     // A file whose title is all that's known of it goes along, too.
     let mut known = store.progress.clone();
-    for f in titles.keys() {
+    known.retain(|f, _| !far::is_far(f));
+    for f in titles.keys().filter(|f| !far::is_far(f)) {
         known.entry(f.clone()).or_default();
     }
-    let mut noted: Vec<String> = store.show_settings.keys().chain(store.show_tracks.keys()).chain(shows.keys()).cloned().collect();
+    let mut noted: Vec<String> = store.show_settings.keys().chain(store.show_tracks.keys()).chain(shows.keys()).filter(|k| !far::is_far(k)).cloned().collect();
     noted.sort_unstable();
     noted.dedup();
     // Your Fix match pick is worth more than what VRV matched by itself, and
@@ -1020,6 +1073,9 @@ pub fn run() {
             placement,
             shut_down: false,
             lib_cards: Vec::new(),
+            lib_rows: Rc::default(),
+            lib_keys: Vec::new(),
+            lib_show: String::new(),
             lib_query: String::new(),
             gsync_screens: Vec::new(),
             gsync_asked: None,
@@ -1061,6 +1117,7 @@ pub fn run() {
             library_changes: 0,
             disk: Default::default(),
             reading: Default::default(),
+            far: Far::default(),
             discover: Default::default(),
             discover_wait: 0,
             tmdb: Default::default(),
@@ -1370,6 +1427,18 @@ fn wire(ui: &MainWindow) {
         })
     });
     ui.on_server_on(|on| with_app(move |a| a.server_switch(on)));
+    ui.on_far_join(|address, password| {
+        with_app(move |a| {
+            if address.trim().is_empty() || password.is_empty() || a.far.asking {
+                return;
+            }
+            a.far.asking = true;
+            a.far.state.error.clear();
+            a.render_far();
+            far::join(address.to_string(), password.to_string());
+        })
+    });
+    ui.on_far_leave(|| with_app(|a| a.far_leave()));
     ui.on_server_open(|| with_app(|a| a.server_open()));
     ui.on_server_code(|| with_app(|a| a.server_new_code()));
     ui.on_server_allow(|code| {
@@ -1426,6 +1495,9 @@ fn wire(ui: &MainWindow) {
         with_app(move |a| {
             a.store.set_watched(&f, w);
             a.store.save();
+            if let Some(id) = a.far.ids.get(f.as_str()) {
+                far::set_watched(id.clone(), w);
+            }
             a.show_library();
         })
     });
@@ -1770,6 +1842,7 @@ impl App {
             3 => {
                 ui.set_boot_progress(0.8);
                 ui.set_boot_status(ss("Opening your library…"));
+                self.far_last();
                 match library::Disk::last(&self.store.folders) {
                     // As it was last time. What changed since shows as soon
                     // as the drives have answered.
@@ -1809,6 +1882,7 @@ impl App {
                         if torrents::has_saved_torrents() {
                             a.torrent_start();
                         }
+                        a.far_begin();
                         a.test_hook();
                         // A video from Explorer or the command line, or one
                         // handed over or dropped while VRV was starting.
@@ -1865,6 +1939,16 @@ impl App {
     /// For screenshots of each screen: VRV_TEST_PAGE = library | settings |
     /// show (first show) | show-details | match | play:<file> | drawer:<tab>:<file>.
     fn test_hook(&mut self) {
+        // VRV_TEST_HOVER=<x>,<y>: the mouse is there from the seventh second on
+        // (a window on a hidden desktop is told at once that it left).
+        if let Some((x, y)) = std::env::var("VRV_TEST_HOVER").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))) {
+            let ui = self.ui.clone();
+            Timer::single_shot(std::time::Duration::from_secs(7), move || {
+                if let Some(ui) = ui.upgrade() {
+                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+                }
+            });
+        }
         // VRV_TEST_TORRENT=<magnet, link or .torrent file>: adds it from the
         // Downloads page; VRV_TEST_TORRENT_PEER=<ip:port> gives it a peer to
         // start with (a local seeder) and VRV_TEST_TORRENT_PLAY=1 picks
@@ -1925,6 +2009,41 @@ impl App {
         }
         if let Some(v) = std::env::var("VRV_TEST_BG_DIM").ok().and_then(|v| v.parse::<f32>().ok()) {
             self.bg_dim(v, true);
+        }
+        // VRV_TEST_CONNECT=<address>, VRV_TEST_CONNECT_WORD=<a file with the
+        // password>: Settings > Connect to a server. "leave": Disconnect.
+        if let Ok(address) = std::env::var("VRV_TEST_CONNECT") {
+            if let Some(ui) = self.ui() {
+                ui.set_settings_jump(ss("connect"));
+            }
+            if address == "leave" {
+                self.far_leave();
+            } else if let Some(word) = std::env::var("VRV_TEST_CONNECT_WORD").ok().and_then(|f| std::fs::read_to_string(f).ok()) {
+                self.far.asking = true;
+                far::join(address, word.trim().to_string());
+            }
+        }
+        // VRV_TEST_FAR_PLAY=<part of a path>: plays the first video from the
+        // server that has it, 6 s in; VRV_TEST_FAR_CLOSE=<s> closes the player.
+        if let Ok(part) = std::env::var("VRV_TEST_FAR_PLAY") {
+            Timer::single_shot(Duration::from_secs(6), move || {
+                with_app(move |a| {
+                    let file = a.view.shows.iter().flat_map(|s| &s.episodes).map(|e| e.file.clone()).find(|f| far::is_far(f) && f.contains(&part));
+                    tlog(&format!("test: far play {file:?}"));
+                    if let Some(f) = file {
+                        a.play(&f);
+                    }
+                })
+            });
+        }
+        if let Some(t) = std::env::var("VRV_TEST_FAR_CLOSE").ok().and_then(|v| v.parse().ok()) {
+            Timer::single_shot(Duration::from_secs(t), || {
+                with_app(|a| {
+                    let s = a.engine.as_ref().and_then(|e| e.snapshot().ok());
+                    tlog(&format!("test: far close {:?}", s.map(|s| (s.running, s.failed, s.position_s, s.duration_s, s.source_size, s.status))));
+                    a.close_player();
+                })
+            });
         }
         // VRV_TEST_WINTER=<snow, lights or off>: Settings > Appearance > Winter look.
         if let Ok(v) = std::env::var("VRV_TEST_WINTER") {
@@ -2149,6 +2268,7 @@ impl App {
         self.store.ui.volume = self.volume;
         self.store.ui.muted = self.muted;
         self.stop_playback(false);
+        far::quit();
         if let Some(e) = self.torrents.engine.take() {
             let _guard = self.torrent_lock.lock();
             e.shutdown();
@@ -2346,9 +2466,16 @@ impl App {
     /// `fresh`: the folders were just read.
     fn show_disk(&mut self, fresh: bool) {
         let began = Instant::now();
-        let mut view = self.store.view_of(&self.disk);
+        let all = self.disk.and(&self.far.disk);
+        let mut view = self.store.view_of(&all);
         if fresh && self.follow_moved(&view) {
-            view = self.store.view_of(&self.disk);
+            view = self.store.view_of(&all);
+        }
+        for s in view.shows.iter_mut().filter(|s| far::is_far(&s.key)) {
+            s.poster = self.far.posters.get(&s.key).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned());
+        }
+        for c in view.continue_watching.iter_mut().filter(|c| far::is_far(&c.show_key)) {
+            c.poster = view.shows.iter().find(|s| s.key == c.show_key).and_then(|s| s.poster.clone());
         }
         // Files of a torrent you didn't choose exist on disk too, empty.
         for s in &mut view.shows {
@@ -2357,9 +2484,10 @@ impl App {
         view.shows.retain(|s| !s.episodes.is_empty());
         view.continue_watching.retain(|c| !self.torrents.hidden(&c.file));
         self.wanted.clear();
+        let roots = self.store.roots();
         for show in &mut view.shows {
             let files: Vec<(&str, Option<u32>)> = show.episodes.iter().map(|e| (e.file.as_str(), e.number)).collect();
-            let w = find::wanted(&show.key, &files, &self.store.folders);
+            let w = find::wanted(&show.key, &files, &roots);
             show.search = w.names.first().cloned().unwrap_or_default();
             self.wanted.insert(show.key.clone(), w);
         }
@@ -2468,19 +2596,22 @@ impl App {
     /// that of what you picked for its other seasons, else its library
     /// folder's kind (Settings > Library: Anime or Films and TV).
     fn wanted_source(&self, key: &str) -> meta::Source {
+        // The server found that out.
+        if let Some(m) = self.meta.shows.get(key).filter(|m| far::is_far(key) && m.is_matched()) {
+            return m.source;
+        }
         if let Some(m) = self.meta.shows.get(key).filter(|m| m.manual) {
             return m.source;
         }
         if let Some(s) = self.sources.get(key) {
             return *s;
         }
-        let films = library::root_of(&self.store.folders, key).is_some_and(|r| self.store.library.is_films_tv(r));
-        if films { meta::Source::Tmdb } else { meta::Source::Anilist }
+        if self.store.films_tv(key) { meta::Source::Tmdb } else { meta::Source::Anilist }
     }
 
     /// The shows whose info comes from AniList, and what their folders say.
     fn anilist_shows(&self) -> Vec<(String, find::Wanted)> {
-        let ask = |s: &&library::Show| self.wanted_source(&s.key) == meta::Source::Anilist && !series::extras_folder(&s.key);
+        let ask = |s: &&library::Show| !far::is_far(&s.key) && self.wanted_source(&s.key) == meta::Source::Anilist && !series::extras_folder(&s.key);
         self.view.shows.iter().filter(ask).filter_map(|s| Some((s.key.clone(), self.wanted.get(&s.key)?.clone()))).collect()
     }
 
@@ -2552,7 +2683,7 @@ impl App {
         let Some(auth) = self.tmdb_auth() else { return 0 };
         let now = library::now();
         let roots = self.store.folders.clone();
-        let picked: Vec<usize> = (0..self.view.shows.len()).filter(|&i| self.wanted_source(&self.view.shows[i].key) == meta::Source::Tmdb).collect();
+        let picked: Vec<usize> = (0..self.view.shows.len()).filter(|&i| !far::is_far(&self.view.shows[i].key) && self.wanted_source(&self.view.shows[i].key) == meta::Source::Tmdb).collect();
         let mut sent = 0;
         for i in picked {
             let s = &self.view.shows[i];
@@ -2593,7 +2724,7 @@ impl App {
     fn tmdb_names_queue(&mut self) -> usize {
         let Some(auth) = self.tmdb_auth().filter(|_| !self.tmdb.refused) else { return 0 };
         let anime: Vec<(String, std::collections::BTreeSet<u32>)> =
-            self.view.shows.iter().filter(|s| self.wanted_source(&s.key) == meta::Source::Anilist && !series::extras_folder(&s.key)).map(|s| (s.key.clone(), s.episodes.iter().filter_map(|e| e.number).collect())).collect();
+            self.view.shows.iter().filter(|s| !far::is_far(&s.key) && self.wanted_source(&s.key) == meta::Source::Anilist && !series::extras_folder(&s.key)).map(|s| (s.key.clone(), s.episodes.iter().filter_map(|e| e.number).collect())).collect();
         let (now, failed) = (library::now(), &self.tmdb_lib_failed);
         let wait = |key: &str| failed.get(key).is_some_and(|&t| now.saturating_sub(t) < tmdb_meta::RETRY);
         self.meta.queue_names(&anime, &wait, &auth, &self.meta_jobs, &self.tmdb_lib_jobs)
@@ -2674,7 +2805,17 @@ impl App {
                 }
             })
             .collect();
-        series::group(&folders, &self.view.folders)
+        // A show here and the same one on the server are two cards.
+        let (there, here): (Vec<_>, Vec<_>) = folders.into_iter().enumerate().partition(|(_, f)| far::is_far(&f.key));
+        let mut all = Vec::new();
+        for part in [here, there] {
+            let (at, part): (Vec<usize>, Vec<series::Folder>) = part.into_iter().unzip();
+            for mut g in series::group(&part, &self.view.folders) {
+                g.members.iter_mut().for_each(|m| *m = at[*m]);
+                all.push(g);
+            }
+        }
+        all
     }
 
     /// AniList matched this folder as a series (TV, TV short, ONA).
@@ -2706,7 +2847,9 @@ impl App {
             Some(f) => (if f.watched { 100.0 } else { 0.0 }, f.watched),
             None => (if n > 0 { watched as f32 * 100.0 / n as f32 } else { 0.0 }, n > 0 && watched == n),
         };
-        ShowCard { key: ss(&s.key), title: ss(&title), sub: ss(sub), preset: s.has_settings, img, has_img, c1, c2, initials: ss(art::initials(&title)), pct, done, owned: false }
+        let begun = s.episodes.iter().any(|e| e.pos > 0.0);
+        let short = if film.is_some() { film_so_far(done, begun) } else { so_far(watched, n, begun) };
+        ShowCard { key: ss(&s.key), title: ss(&title), sub: ss(sub), preset: s.has_settings, img, has_img, c1, c2, initials: ss(art::initials(&title)), pct, done, owned: false, far: far::is_far(&s.key), short: ss(short) }
     }
 
     /// The Library page's grid: the cards its search, filter and sort pick.
@@ -2741,16 +2884,65 @@ impl App {
             3 => picked.sort_by_key(|c| Reverse(c.year)),
             _ => {}
         }
-        ui.set_library_shows(model(picked.into_iter().map(|c| c.card.clone()).collect()));
+        self.lib_keys = picked.iter().map(|c| c.keys.clone()).collect();
+        let cards: Vec<ShowCard> = picked.into_iter().map(|c| c.card.clone()).collect();
+        if self.lib_rows.row_count() == cards.len() {
+            for (i, c) in cards.into_iter().enumerate() {
+                if self.lib_rows.row_data(i).as_ref() != Some(&c) {
+                    self.lib_rows.set_row_data(i, c);
+                }
+            }
+        } else {
+            self.lib_rows.set_vec(cards);
+        }
+        ui.set_library_shows(self.lib_rows.clone().into());
+        ui.set_library_on(self.lib_row().map_or(-1, |i| i as i32));
         ui.set_library_sort(self.store.ui.library_sort as i32);
         ui.set_library_filter(self.store.ui.library_filter as i32);
         ui.set_library_kind(kind as i32);
         ui.set_library_kinds(both);
     }
 
+    /// The row of the Library's list whose show is on the page.
+    fn lib_row(&self) -> Option<usize> {
+        let Page::Show(key) = &self.page else { return None };
+        self.lib_keys.iter().position(|k| k.contains(key))
+    }
+
+    /// The show the Library opens with: the one it showed last, else the one
+    /// you'd go on with, else the first; of those its list has.
+    fn lib_pick(&self) -> Option<String> {
+        let there = |k: &str| self.lib_keys.iter().flatten().any(|x| x == k);
+        let next = self.view.continue_watching.first().map(|c| c.show_key.clone());
+        Some(self.lib_show.clone())
+            .filter(|k| there(k))
+            .or_else(|| next.filter(|k| there(k)))
+            .or_else(|| self.lib_first(0))
+            .or_else(|| self.lib_cards.first().map(|c| c.card.key.to_string()))
+    }
+
+    fn lib_first(&self, row: usize) -> Option<String> {
+        self.lib_rows.row_data(row).map(|c| c.key.to_string())
+    }
+
+    /// The up and down keys: the show above or below in the list.
+    fn lib_step(&mut self, down: bool) {
+        let rows = self.lib_rows.row_count();
+        let to = match (self.lib_row(), down) {
+            (None, _) => 0,
+            (Some(i), true) => (i + 1).min(rows.saturating_sub(1)),
+            (Some(i), false) => i.saturating_sub(1),
+        };
+        if Some(to) != self.lib_row()
+            && let Some(key) = self.lib_first(to)
+        {
+            self.navigate(Page::Show(key));
+        }
+    }
+
     /// Whether a show's folder is in a Films and TV library folder.
     fn in_films_tv(&self, key: &str) -> bool {
-        library::root_of(&self.store.folders, key).is_some_and(|r| self.store.library.is_films_tv(r))
+        self.store.films_tv(key)
     }
 
     /// The sidebar search's list: up to six of your shows whose titles have
@@ -2926,7 +3118,7 @@ impl App {
         art.title = title.clone();
         let (img, has_img, c1, c2) = self.show_art(&art, Kind::Cover);
         let pct = if n > 0 { watched as f32 * 100.0 / n as f32 } else { 0.0 };
-        ShowCard { key: ss(key), title: ss(&title), sub: ss(sub), preset, img, has_img, c1, c2, initials: ss(art::initials(&title)), pct, done: n > 0 && watched == n, owned: false }
+        ShowCard { key: ss(&key), title: ss(&title), sub: ss(sub), preset, img, has_img, c1, c2, initials: ss(art::initials(&title)), pct, done: n > 0 && watched == n, owned: false, far: far::is_far(&key), short: ss(so_far(watched, n, episodes.iter().any(|e| e.pos > 0.0))) }
     }
 
     /// The show page's season menu: the folders of this show's series, how
@@ -3099,6 +3291,7 @@ impl App {
                     left: ss(&left),
                     pct: pct as f32,
                     next,
+                    far: far::is_far(&c.file),
                     img,
                     has_img,
                     wide,
@@ -3123,7 +3316,7 @@ impl App {
                     (Image::default(), false, c1, c2)
                 }
             };
-            cont.push(ContinueCard { file: ss(&c.file), show: ss(&show_name), ep: ss(ep), pct: pct as f32, img, has_img, c1, c2, next, key: ss(&c.show_key) });
+            cont.push(ContinueCard { file: ss(&c.file), show: ss(&show_name), ep: ss(ep), pct: pct as f32, img, has_img, c1, c2, next, key: ss(&c.show_key), far: far::is_far(&c.show_key) });
         }
         ui.set_spotlight(spot);
         ui.set_continue_items(model(cont));
@@ -3227,11 +3420,21 @@ impl App {
         ui.set_recent_items(model(recent.into_iter().map(|(_, c, _)| c).collect()));
         self.lib_cards = lib;
         self.render_library_grid();
-        ui.set_folders(model(view.folders.iter().map(ss).collect()));
-        ui.set_folder_kinds(model(view.folders.iter().map(|f| i32::from(self.store.library.is_films_tv(f))).collect()));
+        // The Library has a show beside its list as soon as there is one.
+        if self.page == Page::Library
+            && let Some(key) = self.lib_pick()
+        {
+            self.page = Page::Show(key);
+            ui.set_page(ss("show"));
+            ui.set_library_on(self.lib_row().map_or(-1, |i| i as i32));
+        }
+        // The server's folders are its own to change.
+        ui.set_folders(model(self.store.folders.iter().map(ss).collect()));
+        ui.set_folder_kinds(model(self.store.folders.iter().map(|f| i32::from(self.store.library.is_films_tv(f))).collect()));
 
-        // Show page
+        // The show beside the Library's list.
         if let Page::Show(key) = self.page.clone() {
+            self.lib_show = key.clone();
             match view.shows.iter().find(|s| s.key == key) {
                 None => ui.set_detail(ShowDetail { found: false, ..Default::default() }),
                 Some(s) => {
@@ -3282,6 +3485,9 @@ impl App {
                         facts.push(format!("{watched} of {total} watched"));
                         facts.push(format!("{} file{}", s.episodes.len(), if s.episodes.len() == 1 { "" } else { "s" }));
                     }
+                    if far::is_far(&s.key) {
+                        facts.push(format!("On {}", self.far_name()));
+                    }
                     let (img, has_img, c1, c2) = self.show_art(s, Kind::Cover);
                     let banner = m.as_ref().and_then(|m| self.meta_file(&m.banner)).and_then(|p| self.art.file(&p, Kind::Banner));
                     let (seasons, season_notes, season_index) = self.season_menu(&series, &s.key);
@@ -3307,6 +3513,7 @@ impl App {
                         play_label: ss(label),
                         play_file: ss(next.map(|e| e.file.clone()).unwrap_or_default()),
                         matched: m.is_some(),
+                        far: far::is_far(&s.key),
                         source: ss(self.wanted_source(&s.key).name()),
                     });
                     let rows: Vec<EpRow> = s.episodes.clone().iter().map(|e| self.ep_row(&s.key, e, false, &today)).collect();
@@ -3692,6 +3899,275 @@ impl App {
     // ---------------------------------------------------------------- media server
 
     /// Once VRV is up: starts the server if it's switched on, and follows it.
+    /// What the connected server had last time, before it answers.
+    fn far_last(&mut self) {
+        if let Some(l) = far::joined().then(far::Library::last).flatten() {
+            self.far_take(&l);
+            self.far.state.name = l.name;
+            self.far.mark = l.mark;
+        }
+    }
+
+    fn far_begin(&mut self) {
+        far::follow(self.far.mark.clone(), |n| {
+            let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.far_told(n)));
+        });
+    }
+
+    fn far_name(&self) -> String {
+        if self.far.state.name.is_empty() { "the server".into() } else { self.far.state.name.clone() }
+    }
+
+    fn far_take(&mut self, l: &far::Library) {
+        self.store.far = l.roots();
+        self.far.disk = l.disk();
+        self.far.ids = l.ids();
+        self.far.posters = l.shows.iter().filter(|s| s.poster).filter_map(|s| Some((l.key(s)?, far::poster(&s.id)?))).collect();
+    }
+
+    fn far_told(&mut self, n: far::News) {
+        match n {
+            far::News::State(s) => {
+                let was = std::mem::replace(&mut self.far.state, s).how;
+                if self.far.asking && (self.far.state.how == far::How::On || !self.far.state.error.is_empty()) {
+                    self.far.asking = false;
+                    if self.far.state.error.is_empty() {
+                        let name = self.far_name();
+                        self.toast(&format!("Connected to {name}"));
+                        if let Some(ui) = self.ui() {
+                            ui.set_far_password(ss(""));
+                        }
+                    }
+                }
+                tlog(&format!("connection: {was:?} -> {:?} {}", self.far.state.how, self.far.state.error));
+                self.render_far();
+            }
+            far::News::Library(l) => {
+                self.far_take(&l);
+                let mut infos: HashMap<String, meta::ShowMeta> = l.shows.iter().filter_map(|s| Some((l.key(s)?, s.info.clone()?))).collect();
+                let mut art = Vec::new();
+                for (key, m) in &infos {
+                    // Read again since: a picture may have changed under its name.
+                    let again = self.meta.shows.get(key).is_some_and(|had| had.fetched != m.fetched);
+                    art.extend(far::pictures(m).map(|(first, p)| far::Wanted { first, name: p.clone(), info: true, again: again && first < 2 }));
+                }
+                art.extend(l.shows.iter().filter(|s| s.poster).map(|s| far::Wanted { first: 0, name: s.id.clone(), info: false, again: false }));
+                self.meta.shows.retain(|k, _| !far::is_far(k));
+                self.meta.shows.extend(infos.drain());
+                self.meta.titles.retain(|f, _| !far::is_far(f));
+                for s in &l.shows {
+                    let Some(k) = l.key(s) else { continue };
+                    self.meta.titles.extend(s.videos.iter().filter_map(|v| Some((l.file(&k, v), v.title.clone()?))));
+                }
+                self.meta.save();
+                far::fetch(art, self.meta.cache_dir.clone(), |n| {
+                    let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.far_told(n)));
+                });
+                self.far_watched(l.progress, true);
+                self.store.save();
+                self.show_library();
+                self.render_far();
+            }
+            far::News::Watched { progress, all } => {
+                if self.far_watched(progress, all) {
+                    self.store.save();
+                    self.show_library();
+                }
+            }
+            far::News::Pictures => {
+                self.art.retry();
+                self.show_library();
+            }
+        }
+    }
+
+    /// Takes over what was watched elsewhere. `all`: it's everything the
+    /// server knows, so what's newer here goes there.
+    fn far_watched(&mut self, theirs: std::collections::BTreeMap<String, library::Progress>, all: bool) -> bool {
+        let paths: HashMap<&str, &str> = self.far.ids.iter().map(|(f, id)| (id.as_str(), f.as_str())).collect();
+        if all {
+            for (file, p) in self.store.progress.iter().filter(|(f, _)| far::is_far(f) && self.file.as_deref() != Some(f.as_str())) {
+                let Some(id) = self.far.ids.get(file) else { continue };
+                match theirs.get(id) {
+                    Some(t) if t.updated + 10 >= p.updated || t.watched == p.watched && (t.pos - p.pos).abs() < 1.0 => {}
+                    had => {
+                        // (In this order: "not watched" also sets it back to its start.)
+                        if had.is_some_and(|t| t.watched) != p.watched {
+                            far::set_watched(id.clone(), p.watched);
+                        }
+                        if p.dur > 0.0 {
+                            far::at(far::At { id: id.clone(), key: String::new(), pos: p.pos, dur: p.dur, end: false });
+                        }
+                    }
+                }
+            }
+        }
+        let theirs: Vec<(String, library::Progress)> = theirs.into_iter().filter_map(|(id, p)| Some((paths.get(id.as_str())?.to_string(), p))).collect();
+        far::merge(&mut self.store.progress, theirs.into_iter(), self.file.as_deref())
+    }
+
+    fn far_at(&self, file: &str, key: &str, (pos, dur): (f64, f64), end: bool) {
+        if let Some(id) = self.far.ids.get(file) {
+            far::at(far::At { id: id.clone(), key: key.into(), pos, dur, end });
+        }
+    }
+
+    /// Settings > Connect to a server > Disconnect: the server's shows go
+    /// from here; there, nothing changes.
+    fn far_leave(&mut self) {
+        if self.file.as_deref().is_some_and(far::is_far) {
+            self.close_player();
+        }
+        far::leave();
+        self.far = Far::default();
+        self.store.far.clear();
+        self.store.progress.retain(|f, _| !far::is_far(f));
+        self.store.show_settings.retain(|k, _| !far::is_far(k));
+        self.store.show_tracks.retain(|k, _| !far::is_far(k));
+        self.store.save();
+        self.meta.shows.retain(|k, _| !far::is_far(k));
+        self.meta.titles.retain(|f, _| !far::is_far(f));
+        self.meta.save();
+        self.show_library();
+        self.render_far();
+        self.toast("Disconnected. Nothing on the server was changed.");
+    }
+
+    fn render_far(&self) {
+        let Some(ui) = self.ui() else { return };
+        let s = &self.far.state;
+        let videos = self.far.ids.len();
+        let (status, note) = match s.how {
+            far::How::None => (String::new(), String::new()),
+            far::How::Joining => (format!("Looking for {}…", self.far_name()), String::new()),
+            far::How::On => (
+                format!("Connected to {}", self.far_name()),
+                format!("{videos} video{} · {}{}", if videos == 1 { "" } else { "s" }, s.address, if s.away { " · over a VPN, not your home network: big files may be too much for it" } else { " · on your home network" }),
+            ),
+            far::How::Off => (format!("{} doesn’t answer", self.far_name()), "Is that PC on, and its media server running? VRV keeps looking for it.".into()),
+            far::How::Stranger => (format!("{} doesn’t know this PC any more", self.far_name()), "Disconnect, then sign in again.".into()),
+        };
+        ui.set_far(FarView {
+            joined: s.how != far::How::None,
+            on: s.how == far::How::On,
+            warn: matches!(s.how, far::How::Off | far::How::Stranger) || s.how == far::How::On && s.away,
+            busy: self.far.asking,
+            status: ss(status),
+            note: ss(note),
+            error: ss(&s.error),
+        });
+    }
+
+    /// Plays a video that's on the server: it's opened there first, then the
+    /// engine reads its file from there.
+    fn far_play(&mut self, file: &str) {
+        let Some(id) = self.far.ids.get(file).cloned() else {
+            self.file = None;
+            self.place_video();
+            return self.toast("The server doesn’t have this video any more");
+        };
+        if let Some(ui) = self.ui() {
+            ui.set_video_hint(ss(format!("Opening it on {}…", self.far_name())));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.torrent_prepare = Some(cancel.clone());
+        let (path, subs) = (file.to_string(), self.store.playback.auto_subs);
+        std::thread::spawn(move || {
+            let r = far::open(&id, &|| !cancel.load(Ordering::Relaxed));
+            let opened = r.as_ref().ok().cloned();
+            let f = path.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if a.file.as_deref() != Some(path.as_str()) || cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    a.torrent_prepare = None;
+                    let from = a.far.from.take();
+                    match r {
+                        Ok(o) => {
+                            let url = o.file.clone();
+                            a.far.open = Some((path.clone(), o));
+                            a.far.told = None;
+                            a.load_chapters(&path, &url);
+                            a.open_source(&path, &url);
+                            if from.is_some() {
+                                a.resume = from;
+                            }
+                        }
+                        Err(e) => {
+                            a.file = None;
+                            a.place_video();
+                            if let Some(ui) = a.ui() {
+                                ui.set_video_hint(ss(&e));
+                            }
+                            a.toast(&e);
+                        }
+                    }
+                })
+            });
+            // The subtitle files beside it, once the video is on its way.
+            let Some(o) = opened.filter(|_| subs) else { return };
+            let found = far::subtitles(&o);
+            if found.is_empty() {
+                return;
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    if a.file.as_deref() != Some(f.as_str()) {
+                        return;
+                    }
+                    if let Some(e) = &a.engine {
+                        let n = found.iter().filter(|p| e.add_subtitle_file(&p.to_string_lossy()).is_ok()).count();
+                        if n > 0 {
+                            a.toast(&format!("Loaded {n} subtitle file{} from the server", if n == 1 { "" } else { "s" }));
+                        }
+                    }
+                })
+            });
+        });
+    }
+
+    /// The server was restarted while it sent a video, or was gone for longer
+    /// than the engine waits: what was read before has played out, and the
+    /// video is opened again where it stopped. True: so nothing ended.
+    fn far_again(&mut self, file: &str, s: &player::Snapshot) -> bool {
+        use player::Transport;
+        if self.far.open.as_ref().is_none_or(|o| o.0 != file) {
+            return false;
+        }
+        if self.far.from.is_some() {
+            return true;
+        }
+        let at = s.position_s;
+        let broke = matches!(s.transport, Transport::Ended | Transport::Failed) && !s.status.is_empty();
+        if !broke || !self.resumed || s.duration_s <= 0.0 || at > s.duration_s - 5.0 {
+            return false;
+        }
+        // Not twice at one place: then it's the file.
+        if self.far.again.as_ref().is_some_and(|(f, t)| f == file && (t - at).abs() < 3.0) {
+            return false;
+        }
+        tlog(&format!("connection: {} broke off at {at:.1} s, opened again: {}", file, s.status));
+        self.store.record(file, at, s.duration_s);
+        self.store.save();
+        self.far.again = Some((file.to_string(), at));
+        self.far.from = Some(at);
+        // Its tracks are picked anew, as `play` does it.
+        self.tracks = Tracks::default();
+        self.sub_offset = 0;
+        let kept = self.track_key.as_ref().and_then(|k| self.store.show_tracks.get(k));
+        self.audio_pick_pending = kept.is_some_and(|m| m.audio.is_some());
+        self.sub_pick_pending = kept.is_some_and(|m| m.subtitle.is_some());
+        self.toast(&format!("Connecting to {} again…", self.far_name()));
+        self.far_play(file);
+        true
+    }
+
+    /// Where a video is read from: its file, or its address on the server.
+    fn source_of<'a>(&'a self, file: &'a str) -> &'a str {
+        self.far.open.as_ref().filter(|o| o.0 == file).map_or(file, |o| o.1.file.as_str())
+    }
+
     fn server_begin(&mut self) {
         SERVER_ON.store(self.store.server.on, Ordering::Relaxed);
         if self.store.server.on {
@@ -4057,8 +4533,10 @@ impl App {
         }
         self.rename_seq += 1;
         let seq = self.rename_seq;
-        let series = self.series();
         let shows = self.to_rename();
+        // Files on the server are renamed on its own pages.
+        let mut series = self.series();
+        series.retain(|s| s.members.iter().all(|&i| !far::is_far(&shows[i].key)));
         // Folders that stay what they're called: the library's, and where
         // downloads go.
         let mut keep = self.view.folders.clone();
@@ -4662,6 +5140,7 @@ impl App {
             c1,
             c2,
             owned: self.library_key_for(s.id).is_some(),
+            far: false,
             ..Default::default()
         }
     }
@@ -4968,6 +5447,7 @@ impl App {
             c1,
             c2,
             owned: self.tmdb_library_key_for(t.id).is_some(),
+            far: false,
             ..Default::default()
         }
     }
@@ -5455,6 +5935,9 @@ impl App {
 
     /// The dialog that deletes a show, or the season its page is about.
     fn delete_open(&mut self, key: String) {
+        if far::is_far(&key) {
+            return;
+        }
         let all = self.series();
         let shows = &self.view.shows;
         let Some((g, n)) = all.iter().find_map(|g| g.members.iter().position(|&i| shows[i].key == key).map(|n| (g, n))) else { return };
@@ -5643,6 +6126,9 @@ impl App {
     // ---------------------------------------------------------------- Fix match
 
     fn open_match(&mut self, key: String) {
+        if far::is_far(&key) {
+            return;
+        }
         let Some(show) = self.view.shows.iter().find(|s| s.key == key).cloned() else { return };
         // It searches where the show's info comes from (the window can switch).
         self.match_source = self.wanted_source(&key);
@@ -5927,7 +6413,7 @@ impl App {
         ui.set_fetched_parts(model(Vec::new()));
         self.fetched_shown = false;
         ui.set_skip_label(ss(""));
-        if self.torrents.streaming(file).is_none() {
+        if self.torrents.streaming(file).is_none() && !far::is_far(file) {
             self.load_chapters(file, file);
         }
         self.tracks = Tracks::default();
@@ -5989,6 +6475,9 @@ impl App {
             return;
         }
         let _ = video_hwnd;
+        if far::is_far(file) {
+            return self.far_play(file);
+        }
         // A torrent file still downloading plays from the torrent's stream.
         if let Some(f) = self.torrents.streaming(file) {
             match self.torrents.engine.clone() {
@@ -6061,7 +6550,7 @@ impl App {
                     let _ = engine.set_playback_rate(self.rate);
                 }
                 // Subtitle files next to the video (looked up off the UI thread).
-                if self.store.playback.auto_subs {
+                if self.store.playback.auto_subs && !far::is_far(file) {
                     let f = file.to_string();
                     std::thread::spawn(move || {
                         let found = crate::subs::find(Path::new(&f));
@@ -6106,11 +6595,17 @@ impl App {
         self.say_waiting(false, false);
         self.preview.reset();
         if let (Some(e), Some(f)) = (&self.engine, self.file.take()) {
+            let mut at = (0.0, 0.0);
             if let Ok(s) = e.snapshot() {
                 self.store.record(&f, s.position_s, s.duration_s);
                 self.store.save();
+                at = (s.position_s, s.duration_s);
             }
             let _ = e.stop();
+            (self.far.from, self.far.again) = (None, None);
+            if let Some((_, o)) = self.far.open.take().filter(|o| o.0 == f) {
+                self.far_at(&f, &o.key, at, true);
+            }
         }
         self.place_video();
         // For tests: the card's memory is given back after so many seconds.
@@ -6189,7 +6684,11 @@ impl App {
         if self.torrent_ticks % 4 == 0 && self.page == Page::Settings {
             self.render_gpu_priority(false);
         }
-        let (Some(e), Some(file), Some(s)) = (&self.engine, self.file.clone(), snap) else { return };
+        let (Some(file), Some(s)) = (self.file.clone(), snap) else { return };
+        if self.far_again(&file, &s) {
+            return;
+        }
+        let Some(e) = &self.engine else { return };
         // Resume once the file is open and its duration known.
         if !self.resumed && s.running && s.duration_s > 0.0 {
             self.resumed = true;
@@ -6201,6 +6700,14 @@ impl App {
         if self.last_record.elapsed() > Duration::from_secs(5) && s.duration_s > 0.0 {
             self.last_record = Instant::now();
             self.store.record(&file, s.position_s, s.duration_s);
+            // The server hears every ten seconds, for the other devices.
+            if let Some((_, o)) = self.far.open.as_ref().filter(|o| o.0 == file)
+                && self.far.told.is_none_or(|t| t.elapsed() > Duration::from_millis(9500))
+            {
+                let key = o.key.clone();
+                self.far.told = Some(Instant::now());
+                self.far_at(&file, &key, (s.position_s, s.duration_s), false);
+            }
             if self.last_save.elapsed() > Duration::from_secs(20) {
                 self.last_save = Instant::now();
                 self.store.save();
@@ -6535,7 +7042,8 @@ impl App {
         if t < 0.0 || !self.player_visible || self.failed || self.torrents.streaming(&file).is_some() {
             return self.preview.hide();
         }
-        self.preview.hover(owner, &file, t, x * s, bar_top * s, s);
+        let source = self.source_of(&file).to_string();
+        self.preview.hover(owner, &source, t, x * s, bar_top * s, s);
     }
 
     fn current_show(&self) -> Option<library::Show> {
@@ -6644,7 +7152,11 @@ impl App {
             video.extra = ss(format!(" · {}", codec_name(&s.source_video_codec)));
         }
         // What the whole file has a second, where the engine doesn't measure.
-        let whole = || self.file.as_deref().and_then(|f| std::fs::metadata(f).ok()).filter(|_| s.duration_s > 1.0).map(|m| (m.len() as f64 * 8.0 / s.duration_s) as u64);
+        let size = |f: &str| match &self.far.open {
+            Some((file, o)) if file == f => Some(o.size),
+            _ => std::fs::metadata(f).ok().map(|m| m.len()),
+        };
+        let whole = || self.file.as_deref().and_then(size).filter(|_| s.duration_s > 1.0).map(|n| (n as f64 * 8.0 / s.duration_s) as u64);
         let rate = match (s.input_video_bps, s.input_audio_bps) {
             (0, 0) => whole().map_or_else(|| kv("Bitrate", "–".into(), 2), |b| kv("Bitrate", format!("{} on average", bitrate(b)), 0)),
             (v, 0) => kv("Bitrate", bitrate(v), 0),
@@ -7484,6 +7996,19 @@ impl App {
             }
             return false;
         }
+        if !self.player_visible && !modded && matches!(self.page, Page::Show(_)) {
+            if is_key(text, Key::UpArrow) || is_key(text, Key::DownArrow) {
+                self.lib_step(is_key(text, Key::DownArrow));
+                return true;
+            }
+            if is_key(text, Key::Return) {
+                let file = self.ui().map(|ui| ui.get_detail().play_file.to_string()).unwrap_or_default();
+                if !file.is_empty() {
+                    self.play(&file);
+                }
+                return true;
+            }
+        }
         if self.file.is_none() || !self.player_visible || modded {
             return false;
         }
@@ -8182,7 +8707,8 @@ impl App {
             return self.preview.hide();
         }
         let s = ui.window().scale_factor();
-        self.preview.hover(owner, &file, t, x * s, bar_top * s, s);
+        let source = self.source_of(&file).to_string();
+        self.preview.hover(owner, &source, t, x * s, bar_top * s, s);
     }
 
     /// Test runs (VRV_TEST_HOVER=<0..1>): hover the seek bar there, then log

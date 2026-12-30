@@ -17,6 +17,7 @@ mod find;
 mod finder;
 mod gsync;
 mod library;
+mod far;
 mod meta;
 mod moved;
 mod names;

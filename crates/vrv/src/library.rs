@@ -62,6 +62,10 @@ pub struct Store {
     /// Settings > Media server.
     #[serde(default)]
     pub server: ServerPrefs,
+    /// The folders of the server VRV is connected to (far.rs), and whether
+    /// each is for films and TV.
+    #[serde(skip)]
+    pub far: Vec<(String, bool)>,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -583,6 +587,20 @@ impl Store {
         (!p.watched && p.pos > 20.0 && p.pos < p.dur - 60.0).then_some(p.pos)
     }
 
+    /// Every folder the library is made of: this PC's, and the server's.
+    pub fn roots(&self) -> Vec<String> {
+        self.folders.iter().cloned().chain(self.far.iter().map(|f| f.0.clone())).collect()
+    }
+
+    /// A show's folder is in a library folder for films and TV.
+    pub fn films_tv(&self, key: &str) -> bool {
+        if crate::far::is_far(key) {
+            let roots: Vec<String> = self.far.iter().map(|f| f.0.clone()).collect();
+            return root_of(&roots, key).is_some_and(|r| self.far.iter().any(|f| f.0 == r && f.1));
+        }
+        root_of(&self.folders, key).is_some_and(|r| self.library.is_films_tv(r))
+    }
+
     /// Reads the folders, and what's in them as VRV shows it.
     #[cfg(test)]
     pub fn view(&self) -> View {
@@ -592,9 +610,10 @@ impl Store {
     /// What VRV shows of what was in the folders. Asks no drive.
     pub fn view_of(&self, disk: &Disk) -> View {
         let mut shows: Vec<Show> = Vec::new();
+        let roots = self.roots();
         for (key, found) in &disk.shows {
             // Its library folder was taken off the list since.
-            if root_of(&self.folders, key).is_none() {
+            if root_of(&roots, key).is_none() {
                 continue;
             }
             let dir = Path::new(key);
@@ -668,7 +687,7 @@ impl Store {
             }
         }
         cont.sort_by(|a, b| b.0.cmp(&a.0));
-        View { folders: self.folders.clone(), shows, continue_watching: cont.into_iter().map(|c| c.1).take(20).collect() }
+        View { folders: roots, shows, continue_watching: cont.into_iter().map(|c| c.1).take(20).collect() }
     }
 
     pub fn show_key_of(file: &str) -> String {
@@ -720,6 +739,19 @@ impl Disk {
             walk(Path::new(root), 0, &mut shows);
         }
         Disk { folders: folders.to_vec(), shows }
+    }
+
+    /// One that no drive was read for: folders, each with its videos' names
+    /// and when they came.
+    pub fn made(folders: Vec<String>, shows: impl Iterator<Item = (String, Vec<(String, u64)>)>) -> Disk {
+        Disk { folders, shows: shows.map(|(key, files)| (key, Found { poster: None, files })).collect() }
+    }
+
+    /// This one and another together.
+    pub fn and(&self, other: &Disk) -> Disk {
+        let mut all = self.clone();
+        all.shows.extend(other.shows.iter().map(|(k, f)| (k.clone(), f.clone())));
+        all
     }
 
     /// How it was when VRV last looked, so that the library is there at once

@@ -36,9 +36,10 @@ An optional media server brings the same library to an iPad, a phone or a TV.
 - **Smoother:** NVIDIA frame generation, 2X to 8X (24 FPS becomes up to 192), or DLSS up to 6X.
 - **HDR** from HDR films, and from ordinary ones with RTX Video HDR.
 - **Every picture on time:** made for 120, 144 and 240 Hz screens and for G-SYNC.
-- **A library that looks like a streaming app,** with covers, episode names and pictures, "Continue watching", and seasons on one card.
+- **A library that looks like a streaming app,** with covers, episode names and pictures, "Continue watching", and seasons in one place: every show in a list, the one you pick beside it.
 - **Torrents built in,** tied to your VPN: download, watch while it downloads, or stream and keep nothing.
 - **A media server** for the iPad, the phone and the TV, with RTX for them, too.
+- **Your shows are on another PC?** VRV here plays them from its server, with this PC's engine and effects.
 - **No RTX card?** The same files play, with VRV's own upscaling, denoising and sharpening.
 
 ---
@@ -83,6 +84,7 @@ A preset is a starting point. Settings can be kept for one show or for all.
 ## Your library
 
 - **Folders become shows.** Add a folder, and VRV finds covers, banners, descriptions, episode names and pictures: anime on AniList, MyAnimeList and Kitsu, with TMDB for the episode names they don't have; films and TV on TMDB. A wrong match is put right from the show's **⋯** menu.
+- **Every show in a list,** the one you pick beside it with its episodes. Search, sort and filter it, or go through it with the arrow keys; `Enter` plays.
 - **Seasons share one card,** with a dropdown that says how much is in each. Specials, OVAs and openings are in it, too.
 - **Continue watching** remembers where you stopped, everywhere. **Recently added** shows what's new.
 - **Rename files** in one form: the episode's name, the show, its number, like `The Day I Became a Shinigami - Bleach - S01E01.mkv`. You see every change first, and **Undo** puts all names back. Your progress and settings stay with the files.
@@ -95,10 +97,10 @@ A preset is a starting point. Settings can be kept for one show or for all.
 
 | | |
 |---|---|
-| ![Home with the last show over its banner, Continue watching and Recently added](docs/screenshots/03-home.jpg) | ![The library with search, filters and every show](docs/screenshots/04-library.jpg) |
+| ![Home with the last show over its banner, Continue watching and Recently added](docs/screenshots/03-home.jpg) | ![The library: every show in a list, the picked one beside it with its episodes](docs/screenshots/04-library.jpg) |
 | **Home** | **Library** |
-| ![A show's page with banner, description and episodes with their pictures](docs/screenshots/05-show-page.jpg) | ![The search box over Home](docs/screenshots/11-search.jpg) |
-| **A show** | **Search** |
+| ![Further down on a show: its episodes, with the mouse on one of them](docs/screenshots/05-show-page.jpg) | ![The search box over Home](docs/screenshots/11-search.jpg) |
+| **A show's episodes** | **Search** |
 
 ---
 
@@ -149,6 +151,7 @@ It comes with VRV and is off until you turn it on (**Settings → Media server**
 - **RTX for every screen:** the PC upscales and raises the FPS while it streams, never more than that screen can show. Each can be turned off.
 - **The same features:** subtitles as they were made, skip buttons, Up next, Discover, torrents, renaming, deleting, your own background, the winter looks.
 - **On a PC of its own,** too, also one without a graphics card.
+- **VRV on another PC can use it as well:** under **Settings → Connect to a server** its shows join that PC's library and play with that PC's own engine and effects. The server only sends the files, and the progress is shared.
 - **Away from home:** through a private network such as [Tailscale](https://tailscale.com). Don't open a port in your router for it.
 
 | | |
@@ -207,7 +210,7 @@ Found a problem? Open an issue with your graphics card, what you did, and the lo
 
 ## Privacy
 
-VRV has no account and sends nothing about what you watch. To find covers and episode names it asks AniList, MyAnimeList (through Jikan), Kitsu and TMDB for a show by its name. When it starts, it looks on GitHub for a new version of itself, unless you turn that off in **Settings → Updates**. Torrents and plugin searches go only through the network you chose. The media server answers only devices you let in.
+VRV has no account and sends nothing about what you watch. To find covers and episode names it asks AniList, MyAnimeList (through Jikan), Kitsu and TMDB for a show by its name. When it starts, it looks on GitHub for a new version of itself, unless you turn that off in **Settings → Updates**. Torrents and plugin searches go only through the network you chose. The media server answers only devices you let in. If you connect VRV to a server of yours, VRV tells that server how far you watched its videos; it keeps no password, only a sign-in that Windows seals for your account.
 
 ## Licence
 
