@@ -129,7 +129,7 @@ The server's website works in Safari. There's also a real app: it signs in to yo
 - **Both winter looks,** and your own background.
 - **Without a server, too:** it plays video files that are on the device.
 
-**[Download the app](../../releases/tag/ipad-v0.3.6)** (`.ipa`). It isn't in the App Store and the file is **unsigned**, so you need a signing app of your own to install it. It needs iPadOS or iOS 17 or later. For everything it can do, the PC with the server needs [VRV 2026.12.31.2](../../releases/tag/v2026.12.31.2) or later. If something plays badly, it can send its log to your own server. It looks here for updates; you sign and install them the same way.
+**[Download the app](../../releases/tag/ipad-v0.3.7)** (`.ipa`). It isn't in the App Store and the file is **unsigned**, so you need a signing app of your own to install it. It needs iPadOS or iOS 17 or later. For everything it can do, the PC with the server needs [VRV 2026.12.31.2](../../releases/tag/v2026.12.31.2) or later. If something plays badly, it can send its log to your own server. It looks here for updates; you sign and install them the same way.
 
 It has been tried on an iPad Pro 11" (M5) and in Apple's simulator, not yet on a real iPhone or an older iPad. How well extra FPS runs on them hasn't been measured.
 
