@@ -10,6 +10,7 @@ A player and library for Windows with a video engine of its own, written in Rust
 <p align="center">
 <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/K0NL/VRV-REBORN-MP?style=for-the-badge&label=Download&color=3f8cff" alt="Download the latest version"></a>
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-1b2a4a?style=for-the-badge" alt="For Windows 10 and 11">
+<a href="#on-ipad-and-iphone"><img src="https://img.shields.io/badge/iPad%20%7C%20iPhone-17%2B-1b2a4a?style=for-the-badge" alt="For iPad and iPhone with version 17 or later"></a>
 <img src="https://img.shields.io/badge/Price-free-1b2a4a?style=for-the-badge" alt="Free">
 </p>
 
@@ -23,6 +24,7 @@ A player and library for Windows with a video engine of its own, written in Rust
 <a href="#install"><b>Install</b></a> ·
 <a href="#what-it-does">What it does</a> ·
 <a href="#the-media-server">Media server</a> ·
+<a href="#on-ipad-and-iphone">iPad and iPhone</a> ·
 <a href="#which-graphics-card">Which card?</a> ·
 <a href="#questions">Questions</a> ·
 <a href="#credits">Credits</a>
@@ -114,6 +116,24 @@ It comes with VRV and is off until you turn it on (**Settings → Media server**
 
 ---
 
+## On iPad and iPhone
+
+![VRV on an iPad with the library open, and on an iPhone with a show's page](docs/screenshots/18-ipad-iphone.jpg)
+
+The server's website works in Safari. There's also a real app: it signs in to your server, and the iPad's own hardware plays the video.
+
+- **What's on your server:** your library, Discover, search, downloads and following shows. The server does the downloading.
+- **A full player:** sound tracks, two subtitles at once, skipping openings and endings, the next episode by itself, and a picture while you drag the seek bar.
+- **VRV's own picture effects:** upscaling, denoising, debanding, sharpening, and extra FPS with iPadOS or iOS 26.
+- **Both winter looks,** and your own background.
+- **Without a server, too:** it plays video files that are on the device.
+
+**[Download the app](../../releases/tag/ipad-v0.3.0)** (`.ipa`). It isn't in the App Store and the file is **unsigned**, so you need a signing app of your own to install it. It needs iPadOS or iOS 17 or later. For Discover, search and following shows, the PC with the server needs [VRV 2026.12.30.5](../../releases/tag/v2026.12.30.5) or later. It looks here for updates; you sign and install them the same way.
+
+It has been tried on an iPad Pro 11" (M5) and in Apple's simulator, not yet on a real iPhone or an older iPad. How well extra FPS runs on them hasn't been measured.
+
+---
+
 ## Install
 
 1. **Download `VRV-REBORN-MP-Setup.exe`** from [the latest release](../../releases/latest) and run it. It isn't code-signed, so Windows may ask: **More info → Run anyway**.
@@ -191,7 +211,7 @@ On one PC: Windows 11, RTX 5070, screens with 160 and 240 Hz.
 <summary><b>What does VRV send, and to whom?</b></summary>
 <br>
 
-VRV has no account and sends nothing about what you watch. To find covers and episode names it asks AniList, MyAnimeList (through Jikan), Kitsu and TMDB for a show by its name. When it starts, it looks on GitHub for a new version of itself, unless you turn that off in **Settings → Updates**. Torrents and plugin searches go only through the network you chose.
+VRV has no account and sends nothing about what you watch. To find covers and episode names it asks AniList, MyAnimeList (through Jikan), Kitsu and TMDB for a show by its name. When it starts, it looks on GitHub for a new version of itself, unless you turn that off in **Settings → Updates**; the iPad app does the same. Torrents and plugin searches go only through the network you chose.
 
 The media server answers only devices you let in. If you connect VRV to a server of yours, VRV tells that server how far you watched its videos, and hands it the torrents you want it to download. It keeps no password, only a sign-in that Windows seals for your account.
 </details>
@@ -209,7 +229,7 @@ Look in [SETUP.txt](SETUP.txt) first. Then [open an issue](../../issues) with yo
 
 **VRV (REBORN MP) © K0NL.** You're welcome to use it for anything that isn't commercial, and to read the source here. Copying it, changing it or passing it on needs my permission: [PolyForm Strict License 1.0.0](https://polyformproject.org/licenses/strict/1.0.0). It comes with no warranty.
 
-The video engine and the media server are part of VRV under the same licence; their source isn't in this repository, so VRV can't be built from here alone. Versions up to 2026.12.22.3 used Veyra's engine and stay under the GPL-3.0 they were released with.
+The video engine, the media server and the iPad app are part of VRV under the same licence; their source isn't published, so VRV can't be built from here alone. Versions up to 2026.12.22.3 used Veyra's engine and stay under the GPL-3.0 they were released with.
 
 ## Credits
 
