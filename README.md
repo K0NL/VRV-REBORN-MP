@@ -112,7 +112,7 @@ It comes with VRV and is off until you turn it on (**Settings → Media server**
 - **Only what a device can't play is converted.** Everything else goes out as it is.
 - **From VRV on another PC, too** (**Settings → Connect to a server**): the server's shows join that PC's library and play with that PC's own engine and effects.
 - **On a PC of its own,** also one without a graphics card.
-- **Away from home** through a private network such as [Tailscale](https://tailscale.com). Don't open a port in your router for it.
+- **Away from home** through a private network such as [Tailscale](https://tailscale.com). Don't open a port in your router for it. **[Step-by-step guide](docs/away-from-home.md)**: Tailscale, ProtonVPN for torrents only, and your own domain name.
 
 ---
 
