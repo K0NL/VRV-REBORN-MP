@@ -61,12 +61,17 @@ export struct ManageRow {
     at: string,
     on: bool,
     img: image, has-img: bool, c1: color, c2: color, initials: string,
+    // Where it is in the list. An episode of the show above it; else whether
+    // it can be opened, is open, and has some of its episodes ticked.
+    y: float, ep: bool, can-open: bool, open: bool, some: bool,
 }
 export struct ManageView {
     open: bool, rows: [ManageRow], sort: int,
     // "23 shows, 412 GB"; "3 shows, 48 GB" ticked; what the server didn't say.
     all: string, summary: string, note: string,
-    ticked: int,
+    // How high the list is. "this show", "these 3 episodes".
+    high: float,
+    ticked: int, what: string,
     // Looking at the files, deleting; what came of it.
     busy: string, result: string, warn: bool,
     // The question before anything goes, and what that is.

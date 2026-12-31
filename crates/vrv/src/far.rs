@@ -928,6 +928,9 @@ pub struct Going {
     which: String,
     /// What was shown: when it's something else by then, nothing goes.
     mark: String,
+    /// Only these of its episodes, by their ids there.
+    #[serde(skip)]
+    pub episodes: Vec<String>,
     pub label: String,
     pub info: String,
     pub place: String,
@@ -981,9 +984,37 @@ pub fn manage() -> Result<Vec<Whole>, Trouble> {
     told::<All>(ask_for(DISKS, "GET", "/app/manage", &[], Body::None)?).map(|a| a.shows)
 }
 
+/// One of its episodes, to tick it alone.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct One {
+    pub id: String,
+    pub number: Option<u32>,
+    pub title: String,
+    /// "Season 2" where there's more than one.
+    pub season: String,
+    pub watched: bool,
+    pub bytes: u64,
+}
+
+pub fn episodes(show: &str) -> Result<Vec<One>, Trouble> {
+    #[derive(Deserialize)]
+    struct All {
+        episodes: Vec<One>,
+    }
+    told::<All>(ask_for(DISKS, "GET", &format!("/app/delete/{show}/episodes"), &[], Body::None)?).map(|a| a.episodes)
+}
+
+/// What goes with these of its episodes.
+pub fn delete_look_some(show: &str, ids: &[String]) -> Result<Doomed, Trouble> {
+    let mut d: Doomed = told(ask_for(DISKS, "POST", &format!("/app/delete/{show}/look"), &[], Body::Json(serde_json::json!({ "episodes": ids })))?)?;
+    d.choices.iter_mut().for_each(|g| g.episodes = ids.to_vec());
+    Ok(d)
+}
+
 /// `more`: another one follows, so the library there isn't read yet.
 pub fn delete(show: &str, g: &Going, more: bool) -> Result<Went, Trouble> {
-    let r = ask_for(DISKS, "POST", &format!("/app/delete/{show}"), &[], Body::Json(serde_json::json!({ "which": g.which, "mark": g.mark, "more": more })));
+    let r = ask_for(DISKS, "POST", &format!("/app/delete/{show}"), &[], Body::Json(serde_json::json!({ "which": g.which, "mark": g.mark, "episodes": g.episodes, "more": more })));
     if !more {
         // Whatever came of it, the library there is looked at again.
         look();

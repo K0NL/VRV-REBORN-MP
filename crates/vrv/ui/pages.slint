@@ -457,10 +457,11 @@ component EpisodeRow inherits Rectangle {
     callback play();
     callback watched(bool);
     callback details();
+    callback delete();
     // The row's buttons show under the mouse (and while it is open). Their
     // own hover counts too, so they never flicker as the mouse reaches them.
     property <bool> details-hot;
-    property <bool> hot: ta.has-hover || watch-btn.hot || (ep.has-details && details-hot);
+    property <bool> hot: ta.has-hover || watch-btn.hot || delete-btn.hot || (ep.has-details && details-hot);
     border-radius: 10px;
     background: ep.now ? Theme.blue-soft : hot || open ? #ffffff0a : transparent;
     // A thin line between two of them.
@@ -632,6 +633,16 @@ component EpisodeRow inherits Rectangle {
                                 }
                             }
                         }
+                        VerticalLayout {
+                            alignment: center;
+                            delete-btn := SmallBtn {
+                                text: "Delete";
+                                icon: Icons.trash;
+                                clicked => {
+                                    root.delete();
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -656,6 +667,7 @@ component ShowPane inherits Rectangle {
     callback fix-match(string);
     callback rename(string);
     callback delete(string);
+    callback delete-episode(string, string);
     // The season menu picked another of this show's folders.
     callback season(int);
     property <length> banner-h: Math.max(150px, Math.min(root.width * 0.24, root.height * 0.36, 420px));
@@ -960,6 +972,9 @@ component ShowPane inherits Rectangle {
                         watched(w) => {
                             root.watched(e.file, w);
                         }
+                        delete => {
+                            root.delete-episode(show.key, e.file);
+                        }
                         details => {
                             root.open-ep = root.open-ep == e.file ? "" : e.file;
                         }
@@ -1103,6 +1118,7 @@ export component LibraryPage inherits Rectangle {
     callback fix-match(string);
     callback rename(string);
     callback delete(string);
+    callback delete-episode(string, string);
     callback season(int);
     property <length> row-h: 68px;
     property <length> list-w: root.width < 960px ? 264px : Theme.list-w;
@@ -1331,6 +1347,9 @@ export component LibraryPage inherits Rectangle {
                 }
                 delete(k) => {
                     root.delete(k);
+                }
+                delete-episode(k, e) => {
+                    root.delete-episode(k, e);
                 }
                 season(i) => {
                     root.season(i);

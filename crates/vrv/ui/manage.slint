@@ -1,5 +1,5 @@
 // "Manage library" (Settings > Library): every show with its size, a tick for
-// each, and Delete, which asks once more. Layout only: src/manage.rs keeps the
+// each or for some of its episodes, and Delete, which asks once more. Layout only: src/manage.rs keeps the
 // list, app.rs deletes.
 import { Theme, Icons } from "theme.slint";
 import { ManageRow, ManageView, DeleteChoice } from "structs.slint";
@@ -8,6 +8,8 @@ import { Art } from "cards.slint";
 
 component Tick inherits Rectangle {
     in property <bool> on;
+    // Some of its episodes.
+    in property <bool> some;
     width: 20px;
     height: 20px;
     border-radius: 6px;
@@ -20,19 +22,28 @@ component Tick inherits Rectangle {
         height: 14px;
         color: #1a0508;
     }
+    if some && !on: Rectangle {
+        width: 10px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.bad;
+    }
 }
 
 component Row inherits Rectangle {
     in property <ManageRow> show;
     in property <bool> enabled: true;
     callback clicked();
+    callback opened();
+    property <length> begin: show.ep ? 82px : 90px;
     border-radius: 11px;
-    background: show.on ? #ff6b811f : ta.has-hover && enabled ? #ffffff0d : transparent;
+    background: show.on ? #ff6b811f : (ta.has-hover || oa.has-hover) && enabled ? #ffffff0d : transparent;
     Tick {
-        x: 12px;
+        x: show.ep ? 48px : 12px;
         on: show.on;
+        some: show.some;
     }
-    Rectangle {
+    if !show.ep: Rectangle {
         x: 46px;
         width: 32px;
         height: 46px;
@@ -53,18 +64,18 @@ component Row inherits Rectangle {
         }
     }
     VerticalLayout {
-        x: 90px;
-        width: parent.width - 90px - 110px;
+        x: root.begin;
+        width: parent.width - root.begin - 154px;
         height: parent.height;
         alignment: center;
         spacing: 3px;
         T {
             text: show.title;
-            font-size: 14px;
-            font-weight: 600;
+            font-size: show.ep ? 13.5px : 14px;
+            font-weight: show.ep ? 500 : 600;
             overflow: elide;
         }
-        HorizontalLayout {
+        if !show.ep: HorizontalLayout {
             spacing: 6px;
             if show.at != "": VerticalLayout {
                 horizontal-stretch: 0;
@@ -86,15 +97,15 @@ component Row inherits Rectangle {
         }
     }
     T {
-        x: parent.width - 110px;
+        x: parent.width - 150px;
         width: 96px;
         height: parent.height;
         vertical-alignment: center;
         horizontal-alignment: right;
         text: show.size;
         font-size: 13.5px;
-        font-weight: 600;
-        color: show.on ? Theme.bad : Theme.text;
+        font-weight: show.ep ? 500 : 600;
+        color: show.on ? Theme.bad : show.ep ? Theme.muted : Theme.text;
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -106,6 +117,30 @@ component Row inherits Rectangle {
             root.clicked();
         }
     }
+    // Its episodes, to tick some of them.
+    Rectangle {
+        x: parent.width - 44px;
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        visible: show.can-open;
+        background: oa.has-hover ? #ffffff14 : transparent;
+        Icon {
+            d: show.open ? Icons.chevron-down : Icons.chevron-right;
+            width: 17px;
+            height: 17px;
+            color: oa.has-hover ? Theme.text : Theme.muted;
+        }
+        oa := TouchArea {
+            enabled: root.enabled && show.can-open;
+            mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: (show.open ? "Hide the episodes of " : "Show the episodes of ") + show.title;
+            clicked => {
+                root.opened();
+            }
+        }
+    }
 }
 
 export component ManageModal inherits Rectangle {
@@ -114,13 +149,13 @@ export component ManageModal inherits Rectangle {
     callback edited(string);
     callback sorted(int);
     callback toggle(int);
+    callback opened(int);
     callback none();
     // Asks first; `go` is the answer.
     callback ask();
     callback back();
     callback go();
     callback close();
-    property <length> row-h: 60px;
     background: #02060dc7;
     // A click outside closes it, not while it deletes.
     TouchArea {
@@ -170,7 +205,7 @@ export component ManageModal inherits Rectangle {
                     alignment: center;
                     spacing: 2px;
                     T {
-                        text: !view.sure ? "Manage library" : view.ticked == 1 ? "Delete this show?" : "Delete these " + view.ticked + " shows?";
+                        text: !view.sure ? "Manage library" : "Delete " + view.what + "?";
                         font-family: Theme.font-display;
                         font-size: 18px;
                         font-weight: 700;
@@ -251,18 +286,22 @@ export component ManageModal inherits Rectangle {
                 if !view.sure: Rectangle {
                     fl := Flickable {
                         content-width: self.width;
-                        content-height: view.rows.length * root.row-h + 12px;
+                        content-height: view.high * 1px + 12px;
                         changed content-height => {
                             self.content-y = Math.min(0px, Math.max(self.content-y, self.height - self.content-height));
                         }
                         for r[i] in view.rows: Row {
                             x: 12px;
-                            y: 6px + i * root.row-h;
+                            y: 6px + r.y * 1px;
                             width: fl.width - 26px;
-                            height: root.row-h - 2px;
+                            height: r.ep ? 38px : 58px;
                             show: r;
+                            enabled: view.busy == "";
                             clicked => {
                                 root.toggle(i);
+                            }
+                            opened => {
+                                root.opened(i);
                             }
                         }
                     }
@@ -335,7 +374,7 @@ export component ManageModal inherits Rectangle {
                 T {
                     horizontal-stretch: 1;
                     vertical-alignment: center;
-                    text: view.busy != "" ? view.busy : view.ticked > 0 ? view.summary : "Tick what should go.";
+                    text: view.busy != "" ? view.busy : view.ticked > 0 ? view.summary : "Tick what should go: a show, or with its arrow only some episodes.";
                     color: Theme.muted;
                     font-size: 13px;
                     overflow: elide;

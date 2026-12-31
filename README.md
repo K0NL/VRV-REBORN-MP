@@ -124,11 +124,12 @@ The server's website works in Safari. There's also a real app: it signs in to yo
 
 - **What's on your server:** your library, Discover, search, downloads and following shows. The server does the downloading.
 - **A full player:** sound tracks, two subtitles at once, skipping openings and endings, the next episode by itself, and a picture while you drag the seek bar.
+- **Quality:** the file as it is, or a smaller picture from the server while the connection is too slow for it.
 - **VRV's own picture effects:** upscaling, denoising, debanding, sharpening, and extra FPS with iPadOS or iOS 26.
 - **Both winter looks,** and your own background.
 - **Without a server, too:** it plays video files that are on the device.
 
-**[Download the app](../../releases/tag/ipad-v0.3.1)** (`.ipa`). It isn't in the App Store and the file is **unsigned**, so you need a signing app of your own to install it. It needs iPadOS or iOS 17 or later. For Discover, search and following shows, the PC with the server needs [VRV 2026.12.30.5](../../releases/tag/v2026.12.30.5) or later. It looks here for updates; you sign and install them the same way.
+**[Download the app](../../releases/tag/ipad-v0.3.2)** (`.ipa`). It isn't in the App Store and the file is **unsigned**, so you need a signing app of your own to install it. It needs iPadOS or iOS 17 or later. For everything it can do, the PC with the server needs [VRV 2026.12.31](../../releases/tag/v2026.12.31) or later. It looks here for updates; you sign and install them the same way.
 
 It has been tried on an iPad Pro 11" (M5) and in Apple's simulator, not yet on a real iPhone or an older iPad. How well extra FPS runs on them hasn't been measured.
 

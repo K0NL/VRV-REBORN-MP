@@ -20,7 +20,7 @@ use windows::Win32::Foundation::HWND;
 use crate::art::{self, ArtCache, Kind};
 use crate::delete;
 use crate::erase;
-use crate::manage::{At, Entry, Manage};
+use crate::manage::{At, Entry, Ep, Manage};
 use crate::far;
 use crate::discover;
 use crate::find;
@@ -894,6 +894,8 @@ struct Deleting {
     error: String,
     /// On the server's disks: the show's id there, and its own words.
     far: Option<(String, far::Doomed)>,
+    /// Only this file of it.
+    one: Option<String>,
 }
 
 impl Deleting {
@@ -948,6 +950,16 @@ fn what_goes(plan: &delete::Plan, seasons: usize, folders: &[String]) -> (String
         places.push(format!("and {more} more"));
     }
     (format!("{seasons}{}{others} · {}", count(plan.videos, "video"), torrents::size(plan.bytes())), places.join("\n"))
+}
+
+/// "2 shows and 3 episodes", "1 show", "3 episodes".
+fn shows_and_episodes(shows: usize, episodes: usize) -> String {
+    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    match (shows, episodes) {
+        (n, 0) => count(n, "show"),
+        (0, n) => count(n, "episode"),
+        (a, b) => format!("{} and {}", count(a, "show"), count(b, "episode")),
+    }
 }
 
 /// Why the server didn't delete something.
@@ -1273,11 +1285,13 @@ fn wire(ui: &MainWindow) {
     ui.on_manage_edited(|q| with_app(move |a| a.manage_do(|m| m.query = q.to_string())));
     ui.on_manage_sorted(|i| with_app(move |a| a.manage_do(|m| m.sort = i)));
     ui.on_manage_toggle(|i| with_app(move |a| a.manage_do(|m| m.toggle(i))));
-    ui.on_manage_none(|| with_app(|a| a.manage_do(|m| m.entries.iter_mut().for_each(|e| e.on = false))));
-    ui.on_manage_ask(|on| with_app(move |a| a.manage_do(|m| m.sure = on && m.waits == 0 && m.ticked().count() > 0)));
+    ui.on_manage_none(|| with_app(|a| a.manage_do(|m| m.untick())));
+    ui.on_manage_opened(|i| with_app(move |a| a.manage_opened(i)));
+    ui.on_manage_ask(|on| with_app(move |a| a.manage_ask(on)));
     ui.on_manage_go(|| with_app(|a| a.manage_go()));
     ui.on_manage_close(|| with_app(|a| a.manage_close()));
     ui.on_delete_open(|k| with_app(move |a| a.delete_open(k.to_string())));
+    ui.on_delete_episode(|k, f| with_app(move |a| a.delete_episode(k.to_string(), f.to_string())));
     ui.on_delete_pick(|i| with_app(move |a| a.delete_pick(i)));
     ui.on_delete_go(|| with_app(|a| a.delete_go()));
     ui.on_delete_close(|| with_app(|a| a.delete_close()));
@@ -2119,8 +2133,9 @@ impl App {
             }
         }
         // VRV_TEST_MANAGE=<s>:<step>;…: Manage library by the seconds since
-        // the start: open, sort:<n>, find:<text>, tick:<title>, ask, go, back,
-        // close; and a show's own Delete: del:<title>, delgo.
+        // the start: open, sort:<n>, find:<text>, tick:<title>, eps:<title>
+        // (its arrow), ep:<n of the episodes shown>, ask, go, back, close; and
+        // a show's own Delete: del:<title>, delgo; delep:<title>#<n>.
         if let Ok(steps) = std::env::var("VRV_TEST_MANAGE") {
             for (at, step) in steps.split(';').filter_map(|s| s.split_once(':')).filter_map(|(t, s)| Some((t.parse().ok()?, s.to_string()))) {
                 Timer::single_shot(Duration::from_secs(at), move || {
@@ -2130,9 +2145,23 @@ impl App {
                             "open" => a.manage_open(),
                             "sort" => a.manage_do(|m| m.sort = arg.parse().unwrap_or(0)),
                             "find" => a.manage_do(|m| m.query = arg.into()),
-                            "tick" => a.manage_do(|m| m.toggle(m.shown.iter().position(|&i| m.entries[i].title == arg).map_or(-1, |r| r as i32))),
-                            "ask" => a.manage_do(|m| m.sure = true),
-                            "back" => a.manage_do(|m| m.sure = false),
+                            "tick" => a.manage_do(|m| m.toggle(m.shown.iter().position(|&(i, ep)| ep.is_none() && m.entries[i].title == arg).map_or(-1, |r| r as i32))),
+                            "eps" => {
+                                let row = a.managing.as_ref().and_then(|m| m.shown.iter().position(|&(i, ep)| ep.is_none() && m.entries[i].title == arg));
+                                a.manage_opened(row.map_or(-1, |r| r as i32));
+                            }
+                            "ep" => a.manage_do(|m| m.toggle(m.shown.iter().enumerate().filter(|x| x.1.1.is_some()).nth(arg.parse().unwrap_or(0)).map_or(-1, |x| x.0 as i32))),
+                            "ask" => a.manage_ask(true),
+                            "back" => a.manage_ask(false),
+                            "delep" => {
+                                let (title, n) = arg.split_once('#').unwrap_or((arg, "0"));
+                                if let Some(k) = a.lib_cards.iter().find(|c| c.card.title == title).map(|c| c.card.key.to_string()) {
+                                    a.navigate(Page::Show(k.clone()));
+                                    if let Some(e) = a.view.shows.iter().find(|s| s.key == k).and_then(|s| s.episodes.get(n.parse().unwrap_or(0))).map(|e| e.file.clone()) {
+                                        a.delete_episode(k, e);
+                                    }
+                                }
+                            }
                             "go" => a.manage_go(),
                             "close" => a.manage_close(),
                             "del" => {
@@ -2145,10 +2174,18 @@ impl App {
                             _ => {}
                         }
                         if let Some(m) = &a.managing {
-                            let l: Vec<String> = m.shown.iter().map(|&i| &m.entries[i]).map(|e| format!("{}{}{} {}", if e.on { "x " } else { "" }, e.title, if e.there() { " @there" } else { "" }, e.bytes)).collect();
+                            let l: Vec<String> = m
+                                .shown
+                                .iter()
+                                .map(|&(i, ep)| (&m.entries[i], ep))
+                                .map(|(e, ep)| match ep.and_then(|k| e.eps.as_ref()?.get(k)) {
+                                    Some(x) => format!("{}  {} {} {}", if x.on { "x " } else { "" }, x.season, x.title, x.bytes),
+                                    None => format!("{}{}{} {}", if e.on { "x " } else { "" }, e.title, if e.there() { " @there" } else { "" }, e.bytes),
+                                })
+                                .collect();
                             tlog(&format!("test: manage {step}: {l:?} sure {} waits {} note {:?} result {:?}", m.sure, m.waits, m.note, m.result));
                         } else {
-                            tlog(&format!("test: manage {step}: dialog {:?}", a.deleting.as_ref().map(|d| (&d.title, d.busy, &d.error, d.far.as_ref().map(|f| f.1.choices.len()), d.choices.len()))));
+                            tlog(&format!("test: manage {step}: dialog {:?}", a.deleting.as_ref().map(|d| (&d.title, a.ui().map(|u| u.get_deleting().choices.iter().map(|c| format!("{} | {} | {}", c.label, c.info, c.place)).collect::<Vec<_>>()), d.busy, &d.error, d.far.as_ref().map(|f| f.1.choices.len()), d.choices.len()))));
                         }
                     })
                 });
@@ -6108,7 +6145,7 @@ impl App {
     /// The dialog that deletes a show, or the season its page is about.
     fn delete_open(&mut self, key: String) {
         if far::is_far(&key) {
-            return self.delete_far(key);
+            return self.delete_far(key, None);
         }
         let all = self.series();
         let shows = &self.view.shows;
@@ -6156,16 +6193,67 @@ impl App {
         });
     }
 
-    /// The same for one of the server's: it says what goes, and does it.
-    fn delete_far(&mut self, key: String) {
-        let Some(id) = self.far.shows.get(&key).cloned() else { return };
-        let title = self.view.shows.iter().find(|s| s.key == key).map_or(String::new(), |s| self.show_title(s));
-        let seq = self.delete_seq + 1;
+    /// "Episode 5", or its title with the number before it.
+    fn episode_name(&self, key: &str, e: &library::Episode) -> String {
+        let title = self.episode_title(key, e);
+        match e.number {
+            Some(n) if title == e.title => format!("Episode {n}"),
+            Some(n) => format!("{n} · {title}"),
+            None => title,
+        }
+    }
+
+    /// The same dialog for one episode, `file`, of the show `key`.
+    fn delete_episode(&mut self, key: String, file: String) {
+        let Some((s, e)) = self.view.shows.iter().find(|s| s.key == key).and_then(|s| Some((s, s.episodes.iter().find(|e| e.file == file)?))) else { return };
+        let (title, label) = (self.show_title(s), self.episode_name(&key, e));
+        let what = format!("{title}: {}", e.number.map_or(label.clone(), |n| format!("episode {n}")));
+        if far::is_far(&key) {
+            return self.delete_far(key, Some((file, what)));
+        }
+        let folders = Path::new(&file).parent().map(|p| p.to_string_lossy().into_owned()).into_iter().collect();
+        let mut c = Doomed { label, videos: vec![file.clone()], folders, ..Default::default() };
+        let (seq, roots) = (self.delete_seq + 1, self.view.folders.clone());
         self.delete_seq = seq;
-        self.deleting = Some(Deleting { key, title, busy: "Looking at the files…", far: Some((id.clone(), far::Doomed::default())), ..Default::default() });
+        self.deleting = Some(Deleting { key, title: what, busy: "Looking at the file…", one: Some(file), ..Default::default() });
         self.render_delete();
         std::thread::spawn(move || {
-            let r = far::delete_look(&id);
+            c.plan = delete::plan(&c.videos, &c.folders, &roots);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    let seq_now = a.delete_seq;
+                    let Some(d) = a.deleting.as_mut().filter(|_| seq_now == seq) else { return };
+                    d.busy = "";
+                    if c.plan.videos == 0 {
+                        d.error = "Its file isn’t there any more.".into();
+                    } else {
+                        d.choices = vec![c];
+                    }
+                    a.render_delete();
+                })
+            });
+        });
+    }
+
+    /// The same for one of the server's: it says what goes, and does it.
+    /// `one`: only this file, and what that's called.
+    fn delete_far(&mut self, key: String, one: Option<(String, String)>) {
+        let Some(id) = self.far.shows.get(&key).cloned() else { return };
+        let (one, what) = one.unzip();
+        let ep = match &one {
+            Some(f) => match self.far.ids.get(f) {
+                Some(i) => Some(i.clone()),
+                None => return,
+            },
+            None => None,
+        };
+        let title = what.unwrap_or_else(|| self.view.shows.iter().find(|s| s.key == key).map_or(String::new(), |s| self.show_title(s)));
+        let seq = self.delete_seq + 1;
+        self.delete_seq = seq;
+        self.deleting = Some(Deleting { key, title, busy: "Looking at the files…", far: Some((id.clone(), far::Doomed::default())), one, ..Default::default() });
+        self.render_delete();
+        std::thread::spawn(move || {
+            let r = ep.map_or_else(|| far::delete_look(&id), |e| far::delete_look_some(&id, &[e]));
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(move |a| {
                     let (seq_now, name) = (a.delete_seq, a.far_name());
@@ -6173,7 +6261,9 @@ impl App {
                     d.busy = "";
                     match r {
                         Ok(w) => {
-                            d.title = w.title.clone();
+                            if d.one.is_none() {
+                                d.title = w.title.clone();
+                            }
                             d.far = Some((id, w));
                         }
                         Err(e) => d.error = not_deleted(&e, &name),
@@ -6190,15 +6280,17 @@ impl App {
         let Some((id, g)) = d.far.as_ref().and_then(|(id, w)| Some((id.clone(), w.choices.get(d.index)?.clone()))) else { return };
         (d.busy, d.going) = ("Deleting…", true);
         d.error.clear();
-        let key = d.key.clone();
+        let (key, one) = (d.key.clone(), d.one.clone());
         self.render_delete();
         // What plays of it stops: its file is open.
         let mine = |s: &str| s == key || s.strip_prefix(key.as_str()).is_some_and(|r| r.starts_with('\\'));
         let shows: Vec<String> = if g.whole() { self.series().iter().find(|g| g.members.iter().any(|&i| self.view.shows[i].key == key)).map_or(Vec::new(), |g| g.members.iter().map(|&i| self.view.shows[i].key.clone()).collect()) } else { self.view.shows.iter().map(|s| s.key.clone()).filter(|k| mine(k)).collect() };
-        if self.file.as_ref().is_some_and(|f| self.view.shows.iter().any(|s| shows.contains(&s.key) && s.episodes.iter().any(|e| e.file == *f))) {
+        if self.file.as_ref().is_some_and(|f| self.view.shows.iter().any(|s| shows.contains(&s.key) && s.episodes.iter().any(|e| e.file == *f && one.as_ref().is_none_or(|o| o == f)))) {
             self.close_player();
         }
         self.preview.hide();
+        // Its page stays while there's more of it.
+        let stays = one.is_some() && self.view.shows.iter().any(|s| s.key == key && s.episodes.len() > 1);
         std::thread::spawn(move || {
             let r = far::delete(&id, &g, false);
             let _ = slint::invoke_from_event_loop(move || {
@@ -6207,7 +6299,7 @@ impl App {
                         a.deleting = None;
                         a.toast(&format!("{} is deleted: {} are free again on {name}", w.name, torrents::size(w.bytes)));
                         // Its library comes in a moment, without this.
-                        if matches!(&a.page, Page::Show(k) if shows.contains(k)) {
+                        if !stays && matches!(&a.page, Page::Show(k) if shows.contains(k)) {
                             a.navigate(Page::Library);
                         }
                         a.render_delete();
@@ -6301,7 +6393,8 @@ impl App {
         } else {
             self.refresh_library_now();
         }
-        let name = if c.whole { title } else { format!("{title}, {}", c.label) };
+        let one = self.deleting.as_ref().is_some_and(|d| d.one.is_some());
+        let name = if c.whole || one { title } else { format!("{title}, {}", c.label) };
         match r {
             Ok(()) => {
                 self.deleting = None;
@@ -6340,8 +6433,9 @@ impl App {
         let mut here: Vec<Entry> = Vec::new();
         for c in self.lib_cards.iter().filter(|c| !c.card.far) {
             let shows = || self.view.shows.iter().filter(|s| c.keys.contains(&s.key));
+            let videos = shows().map(|s| s.episodes.len()).sum();
             let at = At::Here { videos: shows().flat_map(|s| &s.episodes).map(|e| e.file.clone()).collect(), folders: shows().map(|s| s.key.clone()).collect(), plan: Default::default() };
-            here.push(Entry { title: c.card.title.to_string(), sub: c.card.sub.to_string(), done: c.card.done, watched_at: c.watched_at, added: c.added, card: Some(c.card.key.to_string()), at, bytes: 0, on: false });
+            here.push(Entry { title: c.card.title.to_string(), sub: c.card.sub.to_string(), done: c.card.done, watched_at: c.watched_at, added: c.added, card: Some(c.card.key.to_string()), at, bytes: 0, on: false, videos, open: false, eps: None, part: None });
         }
         let there = far::joined();
         let Some(m) = self.managing.as_mut() else { return };
@@ -6369,8 +6463,14 @@ impl App {
                     with_app(move |a| {
                         let name = a.far_name();
                         let r = r.map_err(|e| not_deleted(&e, &name)).map(|l| {
-                            let card = |id: &str| a.lib_cards.iter().find(|c| c.card.far && c.keys.iter().any(|k| a.far.shows.get(k).is_some_and(|i| i == id))).map(|c| c.card.key.to_string());
-                            l.into_iter().map(|w| Entry { card: card(&w.id), title: w.title, sub: w.sub, done: w.done, watched_at: w.watched_at, added: w.added, bytes: w.bytes, at: At::There { id: w.id, going: w.going }, on: false }).collect()
+                            let card = |id: &str| a.lib_cards.iter().find(|c| c.card.far && c.keys.iter().any(|k| a.far.shows.get(k).is_some_and(|i| i == id)));
+                            let videos = |c: &LibCard| a.view.shows.iter().filter(|s| c.keys.contains(&s.key)).map(|s| s.episodes.len()).sum();
+                            l.into_iter()
+                                .map(|w| {
+                                    let c = card(&w.id);
+                                    Entry { card: c.map(|c| c.card.key.to_string()), videos: c.map_or(0, videos), title: w.title, sub: w.sub, done: w.done, watched_at: w.watched_at, added: w.added, bytes: w.bytes, at: At::There { id: w.id, going: w.going }, on: false, open: false, eps: None, part: None }
+                                })
+                                .collect()
                         });
                         a.manage_came(seq, r);
                     })
@@ -6389,6 +6489,107 @@ impl App {
         }
         m.arrange();
         self.render_manage();
+    }
+
+    /// A show's arrow: its episodes come below it, or go.
+    fn manage_opened(&mut self, row: i32) {
+        let seq = self.manage_seq;
+        let Some(m) = self.managing.as_mut().filter(|m| m.free() && m.waits == 0) else { return };
+        let Some((i, None)) = m.row(row) else { return };
+        let e = &mut m.entries[i];
+        if e.eps.is_some() {
+            e.open = !e.open;
+            m.arrange();
+            return self.render_manage();
+        }
+        m.waits = 1;
+        m.result = None;
+        let at = e.at.clone();
+        self.render_manage();
+        let mut here: Vec<Ep> = Vec::new();
+        if let At::Here { folders, .. } = &at {
+            for g in self.series().iter().filter(|g| g.members.iter().any(|&i| folders.contains(&self.view.shows[i].key))) {
+                for (p, &s) in g.members.iter().enumerate() {
+                    let s = &self.view.shows[s];
+                    let season = if g.members.len() > 1 { g.labels[p].clone() } else { String::new() };
+                    here.extend(s.episodes.iter().map(|e| Ep { id: e.file.clone(), title: self.episode_name(&s.key, e), season: season.clone(), watched: e.watched, ..Default::default() }));
+                }
+            }
+        }
+        std::thread::spawn(move || {
+            let r = match &at {
+                At::Here { .. } => {
+                    here.iter_mut().for_each(|e| e.bytes = std::fs::metadata(&e.id).map_or(0, |m| m.len()));
+                    Ok(here)
+                }
+                At::There { id, .. } => far::episodes(id).map(|l| {
+                    let title = |e: &far::One| match e.number {
+                        Some(n) if e.title != format!("Episode {n}") => format!("{n} · {}", e.title),
+                        _ => e.title.clone(),
+                    };
+                    l.into_iter().map(|e| Ep { title: title(&e), id: e.id, season: e.season, watched: e.watched, bytes: e.bytes, on: false }).collect()
+                }),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    let (now, name) = (a.manage_seq, a.far_name());
+                    let Some(m) = a.managing.as_mut().filter(|_| now == seq) else { return };
+                    m.waits = 0;
+                    match r {
+                        Ok(l) => {
+                            let e = &mut m.entries[i];
+                            e.open = true;
+                            e.eps = Some(l.into_iter().map(|x| Ep { on: e.on, ..x }).collect());
+                        }
+                        Err(e) => m.result = Some((not_deleted(&e, &name), true)),
+                    }
+                    m.arrange();
+                    a.render_manage();
+                })
+            });
+        });
+    }
+
+    /// The question before anything goes: what the ticked episodes take is
+    /// looked for first.
+    fn manage_ask(&mut self, on: bool) {
+        let seq = self.manage_seq;
+        let roots = self.view.folders.clone();
+        let Some(m) = self.managing.as_mut().filter(|m| m.free() && m.waits == 0) else { return };
+        m.sure = false;
+        let some: Vec<(usize, Option<String>, Vec<String>)> = m.entries.iter().enumerate().filter(|x| x.1.some().next().is_some()).map(|(i, e)| (i, if let At::There { id, .. } = &e.at { Some(id.clone()) } else { None }, e.some().map(|x| x.id.clone()).collect())).collect();
+        if !on || some.is_empty() {
+            m.sure = on && m.ticked().next().is_some();
+            return self.render_manage();
+        }
+        (m.waits, m.result) = (1, None);
+        self.render_manage();
+        std::thread::spawn(move || {
+            let look = |there: &Option<String>, videos: &Vec<String>| match there {
+                Some(id) => far::delete_look_some(id, videos).and_then(|d| d.choices.into_iter().next().ok_or(far::Trouble::Old)).map(|going| At::There { id: id.clone(), going }),
+                None => {
+                    let mut folders: Vec<String> = videos.iter().filter_map(|v| Path::new(v).parent()).map(|p| p.to_string_lossy().into_owned()).collect();
+                    folders.dedup();
+                    let plan = delete::plan(videos, &folders, &roots);
+                    if plan.videos == 0 { Err(far::Trouble::Said("Their files aren’t there any more.".into())) } else { Ok(At::Here { videos: videos.clone(), folders, plan }) }
+                }
+            };
+            let found: Vec<(usize, Result<At, far::Trouble>)> = some.iter().map(|(i, there, videos)| (*i, look(there, videos))).collect();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(move |a| {
+                    let (now, name) = (a.manage_seq, a.far_name());
+                    let Some(m) = a.managing.as_mut().filter(|_| now == seq) else { return };
+                    (m.waits, m.sure) = (0, true);
+                    for (i, r) in found {
+                        match r {
+                            Ok(at) => m.entries[i].part = Some(at),
+                            Err(e) => (m.sure, m.result) = (false, Some((format!("{}: {}", m.entries[i].title, not_deleted(&e, &name)), true))),
+                        }
+                    }
+                    a.render_manage();
+                })
+            });
+        });
     }
 
     /// Something in the list was changed by hand.
@@ -6416,22 +6617,23 @@ impl App {
     fn manage_go(&mut self) {
         let Some(m) = self.managing.as_mut().filter(|m| m.free() && m.sure && m.waits == 0) else { return };
         // The server's last: it reads its library again after them.
-        let mut all: Vec<Entry> = m.ticked().cloned().collect();
+        let mut all: Vec<Entry> = m.ticked().filter(|e| e.goes().is_some()).cloned().collect();
         all.sort_by_key(Entry::there);
         if all.is_empty() {
             return;
         }
         m.going = "Deleting…".into();
         m.result = None;
-        let open = self.file.as_ref().and_then(|f| self.view.shows.iter().find(|s| s.episodes.iter().any(|e| e.file == *f))).map(|s| s.key.clone());
-        let plays = open.is_some_and(|k| all.iter().any(|e| self.manage_has(e, &k)));
+        let open = self.file.as_ref().and_then(|f| self.view.shows.iter().find(|s| s.episodes.iter().any(|e| e.file == *f)).map(|s| (f, s.key.clone())));
+        // One of the ticked episodes, or anything of a show that goes whole.
+        let plays = open.is_some_and(|(f, k)| all.iter().any(|e| if e.on { self.manage_has(e, &k) } else { e.some().any(|x| x.id == *f || self.far.ids.get(f) == Some(&x.id)) }));
         if plays {
             self.close_player();
         }
         self.preview.hide();
         self.render_manage();
         let (engine, roots, name) = (self.torrents.engine.clone(), self.view.folders.clone(), self.far_name());
-        let sharing: Vec<Vec<torrent::Status>> = all.iter().map(|e| if let At::Here { videos, .. } = &e.at { self.torrents_with(videos) } else { Vec::new() }).collect();
+        let sharing: Vec<Vec<torrent::Status>> = all.iter().map(|e| if let Some(At::Here { videos, .. }) = e.goes() { self.torrents_with(videos) } else { Vec::new() }).collect();
         std::thread::spawn(move || {
             let (n, mut went, mut errors) = (all.len(), Vec::new(), Vec::new());
             for (i, e) in all.iter().enumerate() {
@@ -6445,13 +6647,14 @@ impl App {
                         })
                     });
                 }
-                let r = match &e.at {
-                    At::Here { videos, folders, plan } => erase_here(engine.as_deref(), &sharing[i], videos, folders, &roots, plan),
-                    At::There { id, going } => far::delete(id, going, i + 1 < n).map(|_| ()).map_err(|e| not_deleted(&e, &name)),
+                let r = match e.goes() {
+                    Some(At::Here { videos, folders, plan }) => erase_here(engine.as_deref(), &sharing[i], videos, folders, &roots, plan),
+                    Some(At::There { id, going }) => far::delete(id, going, i + 1 < n).map(|_| ()).map_err(|e| not_deleted(&e, &name)),
+                    None => continue,
                 };
                 match r {
                     Ok(()) => went.push(e.clone()),
-                    Err(why) => errors.push(format!("{}: {why}", e.title)),
+                    Err(why) => errors.push(format!("{}: {why}", e.name())),
                 }
             }
             let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.manage_done(went, errors)));
@@ -6468,11 +6671,12 @@ impl App {
 
     fn manage_done(&mut self, went: Vec<Entry>, errors: Vec<String>) {
         self.torrent_poll();
-        let bytes: u64 = went.iter().map(|e| e.bytes).sum();
+        let bytes: u64 = went.iter().map(Entry::going).sum();
+        let parts: usize = went.iter().map(|e| e.some().count()).sum();
         let mut text = match went.as_slice() {
             [] => "Nothing was deleted.".to_string(),
-            [one] => format!("{} is deleted: {} are free again.", one.title, torrents::size(bytes)),
-            l => format!("{} shows are deleted: {} are free again.", l.len(), torrents::size(bytes)),
+            [one] => format!("{} {} deleted: {} are free again.", one.name(), if parts > 1 { "are" } else { "is" }, torrents::size(bytes)),
+            l => format!("{} are deleted: {} are free again.", shows_and_episodes(l.iter().filter(|e| e.on).count(), parts), torrents::size(bytes)),
         };
         for e in errors.iter().take(4) {
             text.push(' ');
@@ -6482,16 +6686,20 @@ impl App {
             text.push_str(&format!(" And {} more.", errors.len() - 4));
         }
         tlog(&format!("manage: {text}"));
-        if matches!(&self.page, Page::Show(k) if went.iter().any(|e| self.manage_has(e, k))) {
+        if matches!(&self.page, Page::Show(k) if went.iter().any(|e| e.on && self.manage_has(e, k))) {
             self.page = Page::Library;
         }
         // Known without asking the drive; it's read after this.
-        let gone: Vec<PathBuf> = went.iter().filter_map(|e| if let At::Here { plan, .. } = &e.at { Some(plan.paths.iter().map(|p| p.0.clone())) } else { None }).flatten().collect();
+        let gone: Vec<PathBuf> = went.iter().filter_map(|e| if let Some(At::Here { plan, .. }) = e.goes() { Some(plan.paths.iter().map(|p| p.0.clone())) } else { None }).flatten().collect();
         if !gone.is_empty() {
             self.reading.turn += 1;
             self.disk.forget(&gone);
             self.show_library();
             self.refresh_library();
+            // Its last episodes went, one by one.
+            if matches!(&self.page, Page::Show(k) if !far::is_far(k) && !self.view.shows.iter().any(|s| s.key == *k)) {
+                self.page = Page::Library;
+            }
         }
         self.manage_seq += 1;
         if let Some(m) = self.managing.as_mut() {
@@ -6507,37 +6715,55 @@ impl App {
         let Some(m) = &self.managing else { return ui.set_managing(ManageView::default()) };
         let name = self.far_name();
         let count = |n: usize| format!("{n} show{}", if n == 1 { "" } else { "s" });
+        let mut high = 0.0;
         let rows: Vec<ManageRow> = m
             .shown
             .iter()
-            .map(|&i| {
+            .map(|&(i, ep)| {
                 let e = &m.entries[i];
+                let y = high;
+                high += if ep.is_some() { 40.0 } else { 60.0 };
+                if let Some(x) = ep.and_then(|k| e.eps.as_ref()?.get(k)) {
+                    let title = if x.season.is_empty() { x.title.clone() } else { format!("{} · {}", x.season, x.title) };
+                    return ManageRow { title: ss(title), size: ss(torrents::size(x.bytes)), on: x.on, y, ep: true, ..Default::default() };
+                }
                 let card = self.lib_cards.iter().map(|c| &c.card).find(|c| Some(c.key.as_str()) == e.card.as_deref()).cloned().unwrap_or_default();
-                ManageRow { title: ss(&e.title), sub: ss(&e.sub), size: ss(torrents::size(e.bytes)), at: ss(if e.there() { name.as_str() } else { "" }), on: e.on, img: card.img, has_img: card.has_img, c1: card.c1, c2: card.c2, initials: ss(art::initials(&e.title)) }
+                ManageRow { title: ss(&e.title), sub: ss(&e.sub), size: ss(torrents::size(e.bytes)), at: ss(if e.there() { name.as_str() } else { "" }), on: e.on, img: card.img, has_img: card.has_img, c1: card.c1, c2: card.c2, initials: ss(art::initials(&e.title)), y, ep: false, can_open: e.videos > 1, open: e.open, some: e.some().next().is_some() }
             })
             .collect();
         let (here, there) = (m.ticked().any(|e| !e.there()), m.ticked().any(Entry::there));
         let chosen: Vec<DeleteChoice> = if m.sure {
             m.ticked()
-                .map(|e| match &e.at {
+                .filter_map(|e| Some((e, e.goes()?)))
+                .map(|(e, at)| match at {
                     At::Here { folders, plan, .. } => {
                         let (info, place) = what_goes(plan, 0, folders);
-                        DeleteChoice { label: ss(&e.title), info: ss(info), place: ss(place) }
+                        DeleteChoice { label: ss(e.name()), info: ss(info), place: ss(place) }
                     }
-                    At::There { going, .. } => DeleteChoice { label: ss(&e.title), info: ss(&going.info), place: ss(format!("{name}: {}", going.place)) },
+                    At::There { going, .. } => DeleteChoice { label: ss(e.name()), info: ss(&going.info), place: ss(format!("{name}: {}", going.place)) },
                 })
                 .collect()
         } else {
             Vec::new()
         };
-        let ticked = m.ticked().count();
+        let (whole, parts) = m.count();
+        let ticked = whole + parts;
+        let what = match (whole, parts) {
+            (1, 0) => "this show".into(),
+            (0, 1) => "this episode".into(),
+            (n, 0) => format!("these {}", count(n)),
+            (0, n) => format!("these {n} episodes"),
+            (n, k) => shows_and_episodes(n, k),
+        };
         let busy = if !m.going.is_empty() { m.going.clone() } else if m.waits > 0 { "Looking at the files…".into() } else { String::new() };
         ui.set_managing(ManageView {
             open: true,
             rows: model(rows),
             sort: m.sort,
             all: ss(format!("{}, {} together", count(m.entries.len()), torrents::size(m.entries.iter().map(|e| e.bytes).sum()))),
-            summary: ss(format!("{} · {}", count(ticked), torrents::size(m.bytes()))),
+            summary: ss(format!("{} · {}", shows_and_episodes(whole, parts), torrents::size(m.bytes()))),
+            high,
+            what: ss(what),
             note: ss(&m.note),
             ticked: ticked as i32,
             busy: ss(busy),

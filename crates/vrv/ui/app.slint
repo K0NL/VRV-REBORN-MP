@@ -247,11 +247,14 @@ export component MainWindow inherits Window {
     callback manage-edited(string);
     callback manage-sorted(int);
     callback manage-toggle(int);
+    callback manage-opened(int);
     callback manage-none();
     callback manage-ask(bool);
     callback manage-go();
     callback manage-close();
     callback delete-open(string);
+    // One episode: the show it's in, and its file.
+    callback delete-episode(string, string);
     callback delete-pick(int);
     callback delete-go();
     callback delete-close();
@@ -712,6 +715,9 @@ export component MainWindow inherits Window {
                         }
                         delete(k) => {
                             root.delete-open(k);
+                        }
+                        delete-episode(k, e) => {
+                            root.delete-episode(k, e);
                         }
                         season(i) => {
                             root.show-season(i);
@@ -1234,6 +1240,9 @@ export component MainWindow inherits Window {
             }
             toggle(i) => {
                 root.manage-toggle(i);
+            }
+            opened(i) => {
+                root.manage-opened(i);
             }
             none => {
                 root.manage-none();
